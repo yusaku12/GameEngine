@@ -291,7 +291,8 @@ namespace Engine
 			return false;
 		}
 		list->CopyBufferRegion(m_readback.get(), 0, m_output->get(), 0, outputBytes);
-		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_GENERIC_READ))
+		// GENERIC_READ includes graphics-only states; hand off through COMMON after the compute fence.
+		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
 		{
 			if (!m_commands.close())
 				m_available.store(false, std::memory_order_release);

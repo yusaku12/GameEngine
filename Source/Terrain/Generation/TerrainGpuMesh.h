@@ -12,7 +12,10 @@
 
 namespace Engine
 {
-	/** @brief GPU-resident full-resolution terrain grid retained for direct renderer use. */
+	/**
+	 * @brief GPU-resident full-resolution terrain grid retained for direct renderer use.
+	 * @details Published in COMMON after compute completion; buffer reads on the direct queue use implicit promotion.
+	 */
 	struct TerrainGpuMeshData
 	{
 		std::shared_ptr<DX12Resource> resource;

@@ -2135,6 +2135,9 @@ Shader の変更を反映するには再ビルドして再起動してくださ�
 
 **制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
 GPU mesh は単一 chunk・LOD level 0 の場合に Renderer が直接参照し、CPU upload を省略します。
+Compute queue の出力は readback copy 後に `COMMON` へ戻し、compute fence の完了後に公開します。
+Direct queue の頂点・インデックス読み取りには buffer の暗黙的な state promotion を使います。
+`GENERIC_READ` は描画専用 state を含むため、Compute Command List の遷移先には指定しません。
 複数 chunk または LOD を使う Terrain は既存 CPU model upload 経路を使います。画像デコード、
 chunk/LOD 構築、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
 GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
