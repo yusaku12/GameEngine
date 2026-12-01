@@ -2060,7 +2060,8 @@ namespace Engine
 					continue;
 				}
 
-				ModelGpuResource* const gpuModel = m_modelGpuCache.getOrCreate(submission.model, submission.modelSnapshot);
+				ModelGpuResource* const gpuModel = m_modelGpuCache.getOrCreate(
+					submission.model, submission.modelSnapshot, submission.terrainGpuMesh);
 				if (gpuModel == nullptr || gpuModel->source == nullptr)
 					continue;
 				if (submission.terrainLod && (submission.terrainLod->chunks.size() != gpuModel->meshes.size()

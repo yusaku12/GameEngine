@@ -7,12 +7,14 @@
 #include "Core\Scene\LayerManager.h"
 #include "Graphics\Material\MaterialPropertyBlock.h"
 #include "Graphics\Renderer\SkinningPaletteSnapshot.h"
+#include <memory>
 
 namespace Engine
 {
 	struct ModelResource;
 	struct MaterialAsset;
 	struct TerrainLodSnapshot;
+	struct TerrainGpuMeshData;
 
 	/** @brief Allocates a nonzero object ID shared by all model-rendering component types. */
 	std::uint32_t allocateModelRenderObjectID() noexcept;
@@ -26,6 +28,7 @@ namespace Engine
 		std::shared_ptr<const ModelResource> modelSnapshot;              //!< Keeps regenerated procedural geometry alive until consumed.
 		std::shared_ptr<const MaterialAsset> materialSnapshot;            //!< Optional immutable slot-zero procedural material.
 		std::shared_ptr<const TerrainLodSnapshot> terrainLod;             //!< Optional procedural chunk LOD ranges matching modelSnapshot.
+		std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh;         //!< Optional GPU-resident full-resolution terrain grid.
 		std::shared_ptr<const std::vector<Matrix>> instanceTransforms;   //!< Optional immutable static local instances; composed with worldMatrix.
 		std::shared_ptr<const std::vector<std::shared_ptr<const MaterialAsset>>> materialSnapshots; //!< Optional immutable per-slot materials.
 		std::vector<MaterialHandle> materials;                          //!< 優先順位を解決済みのSlot IndexごとのMaterial

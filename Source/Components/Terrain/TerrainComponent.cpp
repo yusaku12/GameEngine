@@ -10,6 +10,7 @@
 #include "Generated\FlatBuffers\TerrainComponent_generated.h"
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Terrain\Serialization\TerrainMaterialSerialization.h"
+#include "Terrain\Generation\TerrainGpuMesh.h"
 #include "Graphics\Texture\TextureManager.h"
 #include "Components\Physics\Collider\TerrainColliderComponent.h"
 #include <imgui.h>
@@ -254,6 +255,11 @@ namespace Engine
 		const bool updateNoise = !submittedDrafts || m_editNoiseSettings == submittedDrafts->noise;
 		const bool updateErosion = !submittedDrafts || m_editErosionSettings == submittedDrafts->erosion;
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
+		const bool useGpuMesh = result.gpuMesh != nullptr && result.model.meshes.size() == 1
+			&& result.chunks.size() == 1 && result.lod != nullptr && result.lod->chunks.size() == 1
+			&& result.lod->chunks[0].levelCount == 1
+			&& result.gpuMesh->vertexCount == result.model.meshes[0].vertices.size()
+			&& result.gpuMesh->indexCount == result.model.meshes[0].indices.size();
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)
 		{
@@ -336,6 +342,7 @@ namespace Engine
 		m_vegetationSettings = std::move(request.vegetation);
 		m_vegetationPlacement = std::move(result.vegetation);
 		m_vegetationSubmissions = std::move(vegetationSubmissions);
+		m_gpuMesh = useGpuMesh ? std::move(result.gpuMesh) : nullptr;
 		if (updateVegetation)
 			m_editVegetationSettings = std::move(editVegetation);
 		if (updateMesh)
@@ -602,6 +609,7 @@ namespace Engine
 		submission.model = m_model;
 		submission.modelSnapshot = std::move(source);
 		submission.terrainLod = m_lodSnapshot;
+		submission.terrainGpuMesh = m_gpuMesh;
 		submission.materials.push_back(m_materialSettings.enabled
 			? m_material : MaterialManager::instance().getDefaultMaterial());
 		if (m_materialSettings.enabled)

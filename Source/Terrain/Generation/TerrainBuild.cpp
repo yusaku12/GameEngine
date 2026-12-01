@@ -121,7 +121,7 @@ namespace Engine
 		if (TerrainGpuMesh::instance().isInitialized())
 		{
 			if (!TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
-				prepared.model, cancelled, stage))
+				prepared.model, prepared.gpuMesh, cancelled, stage))
 				return false;
 		}
 		else if (!buildTerrainModel(request.heightmap, request.mesh, prepared.model)
@@ -138,9 +138,28 @@ namespace Engine
 			return false;
 		prepared.lod = std::make_shared<TerrainLodSnapshot>();
 		if (!buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod)
-			|| !enter(TerrainGenerationStage::Vegetation)
-			|| !buildTerrainVegetation(request.heightmap, request.mesh, request.vegetation, prepared.vegetation, cancelled)
-			|| (cancelled && cancelled->load(std::memory_order_acquire)))
+			|| !enter(TerrainGenerationStage::Vegetation))
+			return false;
+		if (request.vegetation.enabled && TerrainGpuMesh::instance().isVegetationAvailable())
+		{
+			std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS> candidates;
+			for (std::size_t index = 0; index < request.vegetation.layers.size(); ++index)
+			{
+				const auto& layer = request.vegetation.layers[index];
+				if (layer.enabled && !TerrainGpuMesh::instance().generateVegetationCandidates(
+					request.heightmap, request.mesh, layer, candidates[index], cancelled))
+					return false;
+			}
+			if (!buildTerrainVegetationFromCandidates(
+				request.mesh, request.vegetation, candidates, prepared.vegetation, cancelled))
+				return false;
+		}
+		else if (!buildTerrainVegetation(
+			request.heightmap, request.mesh, request.vegetation, prepared.vegetation, cancelled))
+		{
+			return false;
+		}
+		if (cancelled && cancelled->load(std::memory_order_acquire))
 			return false;
 		prepared.applied = std::move(request);
 		result = std::move(prepared);

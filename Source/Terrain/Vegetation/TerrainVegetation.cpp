@@ -62,30 +62,21 @@ namespace Engine
 		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
 		if (stopped())
 			return false;
-		TerrainVegetationPlacement prepared;
 		auto normalizedMesh = mesh;
 		normalizedMesh.heightScale = 1;
 		normalizedMesh.heightOffset = 0;
+		std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS> candidates;
 		for (std::size_t index = 0; index < settings.layers.size(); ++index)
 		{
 			const auto& layer = settings.layers[index];
 			if (!settings.enabled || !layer.enabled)
 				continue;
-			const double candidates = std::ceil(static_cast<double>(mesh.sizeX) * mesh.sizeZ * layer.density);
-			auto transforms = std::make_shared<std::vector<Matrix>>();
-			transforms->reserve(std::min(layer.maxInstances, static_cast<std::uint32_t>(candidates)));
-			std::vector<Vector2> positions;
-			positions.reserve(transforms->capacity());
-			std::unordered_map<std::uint64_t, std::vector<std::size_t>> cells;
-			const auto key = [](const std::int32_t x, const std::int32_t z)
-				{
-					return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32)
-						| static_cast<std::uint32_t>(z);
-				};
-			const double spacingSquared = static_cast<double>(layer.minimumSpacing) * layer.minimumSpacing;
+			const auto candidateCount = static_cast<std::uint32_t>(
+				std::ceil(static_cast<double>(mesh.sizeX) * mesh.sizeZ * layer.density));
+			candidates[index].resize(candidateCount);
 			std::mt19937 random(layer.seed);
 			const auto unit = [&] { return static_cast<double>(random()) / 4294967296.0; };
-			for (std::uint32_t candidate = 0; candidate < static_cast<std::uint32_t>(candidates); ++candidate)
+			for (std::uint32_t candidateIndex = 0; candidateIndex < candidateCount; ++candidateIndex)
 			{
 				if (stopped())
 					return false;
@@ -111,8 +102,90 @@ namespace Engine
 				if (normalizedHeight < layer.minimumHeight || normalizedHeight > layer.maximumHeight
 					|| slope < layer.minimumSlope || slope > layer.maximumSlope)
 					continue;
-				const auto cellX = static_cast<std::int32_t>(std::floor(static_cast<double>(x) / layer.minimumSpacing));
-				const auto cellZ = static_cast<std::int32_t>(std::floor(static_cast<double>(z) / layer.minimumSpacing));
+				candidates[index][candidateIndex] = {
+					x, z, surface->position.y,
+					surface->normal.x, surface->normal.y, surface->normal.z,
+					yaw, scale, 1
+				};
+			}
+		}
+		if (stopped())
+			return false;
+		return buildTerrainVegetationFromCandidates(mesh, settings, candidates, destination, cancelled);
+	}
+
+	bool buildTerrainVegetationFromCandidates(const TerrainMeshSettings& mesh,
+		const TerrainVegetationSettings& settings,
+		const std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS>& candidates,
+		TerrainVegetationPlacement& destination, const std::atomic<bool>* cancelled)
+	{
+		if (!validateTerrainVegetation(settings, mesh))
+			return false;
+		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
+		TerrainVegetationPlacement prepared;
+		for (std::size_t layerIndex = 0; layerIndex < settings.layers.size(); ++layerIndex)
+		{
+			const auto& layer = settings.layers[layerIndex];
+			const auto& layerCandidates = candidates[layerIndex];
+			if (!settings.enabled || !layer.enabled)
+			{
+				if (!layerCandidates.empty())
+				{
+					LOG_ERROR("[TerrainVegetation] Disabled layer received GPU candidates.");
+					return false;
+				}
+				continue;
+			}
+			const auto expectedCount = static_cast<std::size_t>(std::ceil(
+				static_cast<double>(mesh.sizeX) * mesh.sizeZ * layer.density));
+			if (layerCandidates.size() != expectedCount
+				|| layerCandidates.size() > TERRAIN_VEGETATION_MAX_CANDIDATES)
+			{
+				LOG_ERROR("[TerrainVegetation] GPU candidate count does not match the validated recipe.");
+				return false;
+			}
+
+			auto transforms = std::make_shared<std::vector<Matrix>>();
+			transforms->reserve(std::min<std::size_t>(layer.maxInstances, layerCandidates.size()));
+			std::vector<Vector2> positions;
+			positions.reserve(transforms->capacity());
+			std::unordered_map<std::uint64_t, std::vector<std::size_t>> cells;
+			const auto key = [](const std::int32_t x, const std::int32_t z)
+				{
+					return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32)
+						| static_cast<std::uint32_t>(z);
+				};
+			const double spacingSquared = static_cast<double>(layer.minimumSpacing) * layer.minimumSpacing;
+			for (std::size_t candidateIndex = 0; candidateIndex < layerCandidates.size(); ++candidateIndex)
+			{
+				if (stopped())
+					return false;
+				const auto& candidate = layerCandidates[candidateIndex];
+				if (candidate.valid == 0)
+					continue;
+				if (candidate.valid != 1 || !std::isfinite(candidate.x) || !std::isfinite(candidate.z)
+					|| !std::isfinite(candidate.y) || !std::isfinite(candidate.normalX)
+					|| !std::isfinite(candidate.normalY) || !std::isfinite(candidate.normalZ)
+					|| !std::isfinite(candidate.yaw) || !std::isfinite(candidate.scale)
+					|| candidate.x < -mesh.sizeX * 0.5f || candidate.x > mesh.sizeX * 0.5f
+					|| candidate.z < -mesh.sizeZ * 0.5f || candidate.z > mesh.sizeZ * 0.5f
+					|| candidate.scale < layer.minimumScale || candidate.scale > layer.maximumScale)
+				{
+					LOG_ERROR("[TerrainVegetation] GPU returned an invalid placement candidate.");
+					return false;
+				}
+				Vector3 surfaceNormal(candidate.normalX, candidate.normalY, candidate.normalZ);
+				if (surfaceNormal.LengthSquared() < 1e-8f)
+				{
+					LOG_ERROR("[TerrainVegetation] GPU returned a degenerate surface normal.");
+					return false;
+				}
+				const Vector3 up = layer.alignToNormal ? surfaceNormal : Vector3::UnitY;
+
+				const auto cellX = static_cast<std::int32_t>(
+					std::floor(static_cast<double>(candidate.x) / layer.minimumSpacing));
+				const auto cellZ = static_cast<std::int32_t>(
+					std::floor(static_cast<double>(candidate.z) / layer.minimumSpacing));
 				bool occupied = false;
 				for (int dz = -1; dz <= 1 && !occupied; ++dz)
 					for (int dx = -1; dx <= 1 && !occupied; ++dx)
@@ -122,8 +195,8 @@ namespace Engine
 							continue;
 						for (const auto other : found->second)
 						{
-							const double deltaX = static_cast<double>(positions[other].x) - x;
-							const double deltaZ = static_cast<double>(positions[other].y) - z;
+							const double deltaX = static_cast<double>(positions[other].x) - candidate.x;
+							const double deltaZ = static_cast<double>(positions[other].y) - candidate.z;
 							if (deltaX * deltaX + deltaZ * deltaZ < spacingSquared)
 							{
 								occupied = true;
@@ -133,27 +206,28 @@ namespace Engine
 					}
 				if (occupied)
 					continue;
-				const Vector3 up = layer.alignToNormal ? surface->normal : Vector3::UnitY;
+
 				Vector3 right = Vector3::UnitZ.Cross(up);
 				if (right.LengthSquared() < 1e-8f)
 					right = Vector3::UnitX.Cross(up);
 				right.Normalize();
 				const Vector3 forward = right.Cross(up);
-				const Vector3 rotatedRight = right * std::cos(yaw) + forward * std::sin(yaw);
+				const Vector3 rotatedRight = right * std::cos(candidate.yaw) + forward * std::sin(candidate.yaw);
 				const Vector3 rotatedForward = rotatedRight.Cross(up);
-				const Vector3 position = surface->position + up * layer.heightOffset;
+				const Vector3 position(candidate.x, candidate.y, candidate.z);
+				const Vector3 rootPosition = position + up * layer.heightOffset;
 				const Matrix transform(
-					rotatedRight.x * scale, rotatedRight.y * scale, rotatedRight.z * scale, 0,
-					up.x * scale, up.y * scale, up.z * scale, 0,
-					rotatedForward.x * scale, rotatedForward.y * scale, rotatedForward.z * scale, 0,
-					position.x, position.y, position.z, 1);
+					rotatedRight.x * candidate.scale, rotatedRight.y * candidate.scale, rotatedRight.z * candidate.scale, 0,
+					up.x * candidate.scale, up.y * candidate.scale, up.z * candidate.scale, 0,
+					rotatedForward.x * candidate.scale, rotatedForward.y * candidate.scale, rotatedForward.z * candidate.scale, 0,
+					rootPosition.x, rootPosition.y, rootPosition.z, 1);
 				cells[key(cellX, cellZ)].push_back(positions.size());
-				positions.emplace_back(x, z);
+				positions.emplace_back(candidate.x, candidate.z);
 				transforms->push_back(transform);
 				if (transforms->size() == layer.maxInstances)
 					break;
 			}
-			prepared[index] = std::move(transforms);
+			prepared[layerIndex] = std::move(transforms);
 		}
 		if (stopped())
 			return false;

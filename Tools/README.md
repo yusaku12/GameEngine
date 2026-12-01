@@ -2126,14 +2126,18 @@ Queue shutdown は renderer/device shutdown より前に worker を join し、�
 `DX12Renderer::finalize` がこの順序を保証します。独自／headless caller も同じ順序にし、
 backend の initialize/shutdown を同時に呼び出さないでください。
 
-通常の shader build は固定 DXC と Shader Model 6.0 で `TerrainNoise_csMain_cs.cso` をコンパイルします。
+通常の shader build は固定 DXC と Shader Model 6.0 で Terrain noise、mesh、vegetation candidate
+Compute Shader をコンパイルします。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
-明示します。Terrain PSO は処理中不変であり、この段階では hot reload しません。
+明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
+Terrain PSO は処理中不変であり、この段階では hot reload しません。
 Shader の変更を反映するには再ビルドして再起動してください。
 
-**制限:** ここで GPU 化するのは Perlin/FBM による高さ生成のみです。画像デコード、
-mesh/layer/chunk/LOD 構築、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
-GPU 常駐 Terrain mesh、GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
+**制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
+GPU mesh は単一 chunk・LOD level 0 の場合に Renderer が直接参照し、CPU upload を省略します。
+複数 chunk または LOD を使う Terrain は既存 CPU model upload 経路を使います。画像デコード、
+chunk/LOD 構築、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
+GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
 GPU 作業は同じ hardware 上の描画と競合します。独立 queue でも同時実行、速度向上、特定 frame budget は
 保証されません。Readback と旧／置換 Terrain によってメモリ使用量が増えます。
 PhysX shape の最終接続と Renderer の初回 upload では、依然として適用時に負荷が発生する場合があります。
@@ -2173,6 +2177,13 @@ layer ごとに独立して判定します。layer 間や Model bounding box 間
 したがって `density` が決めるのは**候補数の上限**であり、最終的な配置数ではありません。
 Filter／間隔条件により配置数は減少します。`maxInstances` に達すると配置を終了します。
 同じ seed／規則の layer は意図的に同じ配置になります。分布を変えるには異なる seed を使用してください。
+
+Renderer の GPU vegetation candidate pipeline が利用できる場合、seed から候補位置・向き・scale を作り、
+三角形 surface sample、height/slope filter を Compute Shader で評価します。候補は安定した index 順で CPU に
+readback し、Minimum Spacing の逐次判定、`maxInstances` 上限、最終 Matrix 作成を行ってから既存の GPU
+instancing に提出します。このため最終 transforms の GPU 常駐化ではなく、CPU readback が残ります。
+GPU と CPU の浮動小数点演算差により、filter 境界付近の採否や CPU fallback と配置結果が異なる場合があります。
+GPU submission／readback の失敗は build を失敗させ、適用済み Terrain を保持します。
 
 範囲は、local XZ 面積あたり density **0..100**、spacing **0.1..10000**、
 layer ごとの最大 instance 数 **1..25000** (Terrain 全体で **100000**)、

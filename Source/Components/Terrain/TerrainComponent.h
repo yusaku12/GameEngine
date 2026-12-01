@@ -218,6 +218,7 @@ namespace Engine
 		TerrainVegetationSettings m_editVegetationSettings;
 		TerrainVegetationPlacement m_vegetationPlacement;
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> m_vegetationSubmissions;
+		std::shared_ptr<const TerrainGpuMeshData> m_gpuMesh;
 		ModelHandle m_model;
 		MaterialHandle m_material;
 		std::uint32_t m_objectID = 0;

@@ -15,6 +15,7 @@
 namespace Engine
 {
 	class PhysicsMeshAsset;
+	struct TerrainGpuMeshData;
 
 	/** @brief Background request source; all settings are captured when requested. */
 	enum class TerrainBuildSource { Heightmap, Noise, Flat, Image };
@@ -53,6 +54,7 @@ namespace Engine
 		std::shared_ptr<TerrainLodSnapshot> lod;
 		std::vector<std::shared_ptr<const PhysicsMeshAsset>> collision;
 		TerrainVegetationPlacement vegetation;
+		std::shared_ptr<const TerrainGpuMeshData> gpuMesh;
 	};
 
 	/** @brief Validates input settings without image I/O, generation or manager registration; logs failures. */

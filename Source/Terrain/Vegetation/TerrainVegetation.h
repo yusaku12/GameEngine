@@ -43,6 +43,21 @@ namespace Engine
 		bool operator==(const TerrainVegetationSettings&) const = default;
 	};
 
+	/** @brief GPU-evaluated, deterministically ordered surface candidate for one vegetation layer. */
+	struct TerrainVegetationCandidate
+	{
+		float x = 0;
+		float z = 0;
+		float y = 0;
+		float normalX = 0;
+		float normalY = 1;
+		float normalZ = 0;
+		float yaw = 0;
+		float scale = 1;
+		std::uint32_t valid = 0;
+	};
+	static_assert(sizeof(TerrainVegetationCandidate) == 36);
+
 	/** @brief Immutable local model transforms; references remain valid across terrain replacement. */
 	using TerrainVegetationPlacement = std::array<std::shared_ptr<const std::vector<Matrix>>, TERRAIN_VEGETATION_LAYERS>;
 
@@ -71,4 +86,17 @@ namespace Engine
 	bool buildTerrainVegetation(const Heightmap& heights, const TerrainMeshSettings& mesh,
 		const TerrainVegetationSettings& settings, TerrainVegetationPlacement& destination,
 		const std::atomic<bool>* cancelled = nullptr);
+	/**
+	 * @brief Applies deterministic spacing and transform construction to GPU-filtered candidates.
+	 * @param mesh Applied local terrain dimensions.
+	 * @param settings Captured recipes.
+	 * @param candidates Per-layer candidates in stable candidate-index order.
+	 * @param destination Replaced only on success.
+	 * @param cancelled Optional flag checked during placement.
+	 * @return False on invalid input or cancellation; destination remains unchanged.
+	 */
+	bool buildTerrainVegetationFromCandidates(const TerrainMeshSettings& mesh,
+		const TerrainVegetationSettings& settings,
+		const std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS>& candidates,
+		TerrainVegetationPlacement& destination, const std::atomic<bool>* cancelled = nullptr);
 }

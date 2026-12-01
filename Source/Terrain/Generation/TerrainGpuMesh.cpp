@@ -22,7 +22,16 @@ namespace Engine
 			float minimumSlope, maximumSlope, slopeBlend, strength;
 		};
 		struct Recipe { std::uint32_t width, height, enabled, layerCount; };
+		struct VegetationRecipe
+		{
+			std::uint32_t width, height, candidateCount, seed;
+			float sizeX, sizeZ, heightScale, heightOffset;
+			float minimumHeight, maximumHeight, minimumSlope, maximumSlope;
+			float minimumScale, maximumScale;
+			std::uint32_t padding0, padding1;
+		};
 		static_assert(sizeof(Sample) == 8 && sizeof(Axis) == 8 && sizeof(Layer) == 28 && sizeof(Recipe) == 16);
+		static_assert(sizeof(VegetationRecipe) == 64);
 		static_assert(sizeof(ModelVertex) == 96 && offsetof(ModelVertex, position) == 0
 			&& offsetof(ModelVertex, normal) == 12 && offsetof(ModelVertex, tangent) == 24
 			&& offsetof(ModelVertex, bitangent) == 36 && offsetof(ModelVertex, texCoord) == 48
@@ -91,6 +100,7 @@ namespace Engine
 		const std::scoped_lock lock(m_mutex);
 		m_device = &device;
 		DX12Shader shader;
+		DX12Shader vegetationShader;
 		std::array<D3D12_ROOT_PARAMETER, 5> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[0].Constants = { 0, 0, sizeof(Recipe) / sizeof(std::uint32_t) };
@@ -100,6 +110,12 @@ namespace Engine
 			parameters[index + 1].Descriptor.ShaderRegister = index;
 		}
 		parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		std::array<D3D12_ROOT_PARAMETER, 3> vegetationParameters{};
+		vegetationParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		vegetationParameters[0].Constants = { 0, 0, sizeof(VegetationRecipe) / sizeof(std::uint32_t) };
+		vegetationParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		vegetationParameters[1].Descriptor.ShaderRegister = 0;
+		vegetationParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
 		if (!shader.load({ "Assets\\Shaders\\Compiled\\TerrainMesh_csMain_cs.cso" })
 			|| !m_pipeline.initialize(device, shader, parameters)
 			|| !m_queue.initialize(device, DX12CommandQueueType::COMPUTE)
@@ -107,6 +123,16 @@ namespace Engine
 		{
 			LOG_ERROR("[TerrainGpuMesh] Cannot initialize compute pipeline/queue.");
 			return false;
+		}
+		if (vegetationShader.load({ "Assets\\Shaders\\Compiled\\TerrainVegetation_csMain_cs.cso" })
+			&& m_vegetationPipeline.initialize(device, vegetationShader, vegetationParameters))
+		{
+			m_vegetationAvailable.store(true, std::memory_order_release);
+		}
+		else
+		{
+			m_vegetationPipeline.finalize();
+			LOG_WARNING("[TerrainGpuMesh] GPU vegetation candidate pipeline is unavailable; CPU placement remains active.");
 		}
 		m_available.store(true, std::memory_order_release);
 		m_initialized.store(true, std::memory_order_release);
@@ -132,13 +158,17 @@ namespace Engine
 	bool TerrainGpuMesh::shutdown()
 	{
 		m_available.store(false, std::memory_order_release);
+		m_vegetationAvailable.store(false, std::memory_order_release);
 		const std::scoped_lock lock(m_mutex);
 		if (!drain() || !m_readback.finalize() || !m_samples.finalize()
-			|| !m_axes.finalize() || !m_layers.finalize())
+			|| !m_axes.finalize() || !m_layers.finalize()
+			|| !m_vegetationInput.finalize() || !m_vegetationReadback.finalize())
 			return false;
+		m_vegetationOutput.finalize();
 		m_initialized.store(false, std::memory_order_release);
-		m_output.finalize();
+		m_output.reset();
 		m_commands.finalize();
+		m_vegetationPipeline.finalize();
 		m_pipeline.finalize();
 		m_fence.finalize();
 		m_queue.finalize();
@@ -148,6 +178,7 @@ namespace Engine
 
 	bool TerrainGpuMesh::generate(const Heightmap& heights, const TerrainMeshSettings& settings,
 		const TerrainMaterialSettings& material, ModelResource& destination,
+		std::shared_ptr<const TerrainGpuMeshData>& gpuDestination,
 		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage)
 	{
 		if (!validateTerrainMeshSettings(settings) || !validateTerrainMaterial(material))
@@ -220,6 +251,15 @@ namespace Engine
 		description.SampleDesc = { 1, 0 };
 		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		try
+		{
+			m_output = std::make_shared<DX12Resource>();
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainGpuMesh] Cannot allocate the GPU-resident terrain resource.");
+			return false;
+		}
 		if (!m_samples.initialize(*m_device.Get(), m_fence, samples.size() * sizeof(Sample))
 			|| !m_samples.write(std::as_bytes(std::span(samples)))
 			|| !m_axes.initialize(*m_device.Get(), m_fence, axes.size() * sizeof(Axis))
@@ -227,10 +267,10 @@ namespace Engine
 			|| !m_layers.initialize(*m_device.Get(), m_fence, sizeof(layers))
 			|| !m_layers.write(std::as_bytes(std::span(layers)))
 			|| !m_readback.initialize(*m_device.Get(), m_fence, outputBytes)
-			|| !m_output.initialize(*m_device.Get(), { .description = description })
+			|| !m_output->initialize(*m_device.Get(), { .description = description })
 			|| !m_commands.begin(m_fence))
 			return false;
-		if (!m_pipeline.bind(m_commands) || !m_output.transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+		if (!m_pipeline.bind(m_commands) || !m_output->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 		{
 			if (!m_commands.close())
 				m_available.store(false, std::memory_order_release);
@@ -242,15 +282,21 @@ namespace Engine
 		list->SetComputeRootShaderResourceView(1, m_samples.getGpuVirtualAddress());
 		list->SetComputeRootShaderResourceView(2, m_axes.getGpuVirtualAddress());
 		list->SetComputeRootShaderResourceView(3, m_layers.getGpuVirtualAddress());
-		list->SetComputeRootUnorderedAccessView(4, m_output.get()->GetGPUVirtualAddress());
+		list->SetComputeRootUnorderedAccessView(4, m_output->get()->GetGPUVirtualAddress());
 		list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-		if (!m_output.transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 		{
 			if (!m_commands.close())
 				m_available.store(false, std::memory_order_release);
 			return false;
 		}
-		list->CopyBufferRegion(m_readback.get(), 0, m_output.get(), 0, outputBytes);
+		list->CopyBufferRegion(m_readback.get(), 0, m_output->get(), 0, outputBytes);
+		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_GENERIC_READ))
+		{
+			if (!m_commands.close())
+				m_available.store(false, std::memory_order_release);
+			return false;
+		}
 		if (!m_commands.close())
 		{
 			m_available.store(false, std::memory_order_release);
@@ -299,7 +345,147 @@ namespace Engine
 		node.name = "Terrain";
 		node.meshIndices.push_back(0);
 		model.nodes.push_back(std::move(node));
+		auto gpuData = std::make_shared<TerrainGpuMeshData>();
+		gpuData->resource = m_output;
+		gpuData->vertexCount = static_cast<std::uint32_t>(width * height);
+		gpuData->indexCount = static_cast<std::uint32_t>(indexCount);
+		const D3D12_GPU_VIRTUAL_ADDRESS address = m_output->get()->GetGPUVirtualAddress();
+		gpuData->vertexBufferView = {
+			.BufferLocation = address,
+			.SizeInBytes = static_cast<UINT>(vertexBytes),
+			.StrideInBytes = sizeof(ModelVertex),
+		};
+		gpuData->indexBufferView = {
+			.BufferLocation = address + vertexBytes,
+			.SizeInBytes = static_cast<UINT>(indexCount * sizeof(std::uint32_t)),
+			.Format = DXGI_FORMAT_R32_UINT,
+		};
 		destination = std::move(model);
+		gpuDestination = std::move(gpuData);
+		return true;
+	}
+
+	bool TerrainGpuMesh::generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
+		const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
+		const std::atomic<bool>* cancelled)
+	{
+		if (!validateTerrainMeshSettings(mesh) || !isVegetationAvailable())
+		{
+			LOG_ERROR("[TerrainGpuMesh] GPU vegetation candidate generation is unavailable or has invalid mesh settings.");
+			return false;
+		}
+		const std::uint32_t width = heights.width();
+		const std::uint32_t height = heights.height();
+		if (width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
+			|| heights.samples().size() != static_cast<std::size_t>(width) * height)
+		{
+			LOG_ERROR("[TerrainGpuMesh] Invalid heightmap for GPU vegetation candidate generation.");
+			return false;
+		}
+		const double candidateCountValue = std::ceil(
+			static_cast<double>(mesh.sizeX) * mesh.sizeZ * layer.density);
+		if (!std::isfinite(candidateCountValue) || candidateCountValue < 0
+			|| candidateCountValue > TERRAIN_VEGETATION_MAX_CANDIDATES)
+		{
+			LOG_ERROR("[TerrainGpuMesh] GPU vegetation candidate count exceeds the validated budget.");
+			return false;
+		}
+		const auto candidateCount = static_cast<std::uint32_t>(candidateCountValue);
+		std::vector<TerrainVegetationCandidate> prepared;
+		try
+		{
+			prepared.resize(candidateCount);
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainGpuMesh] Cannot allocate GPU vegetation candidate readback.");
+			return false;
+		}
+		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
+		if (stopped())
+			return false;
+		if (candidateCount == 0)
+		{
+			destination = std::move(prepared);
+			return true;
+		}
+
+		const std::scoped_lock lock(m_mutex);
+		if (!m_available.load(std::memory_order_acquire) || !m_vegetationAvailable.load(std::memory_order_acquire)
+			|| !drain() || !m_vegetationInput.finalize() || !m_vegetationReadback.finalize())
+		{
+			LOG_ERROR("[TerrainGpuMesh] Cannot prepare GPU vegetation resources.");
+			return false;
+		}
+		m_vegetationOutput.finalize();
+		const std::uint64_t outputBytes = static_cast<std::uint64_t>(candidateCount) * sizeof(TerrainVegetationCandidate);
+		D3D12_RESOURCE_DESC description{};
+		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		description.Width = outputBytes;
+		description.Height = 1;
+		description.DepthOrArraySize = description.MipLevels = 1;
+		description.SampleDesc = { 1, 0 };
+		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		if (!m_vegetationInput.initialize(*m_device.Get(), m_fence, heights.samples().size_bytes())
+			|| !m_vegetationInput.write(std::as_bytes(heights.samples()))
+			|| !m_vegetationOutput.initialize(*m_device.Get(), { .description = description })
+			|| !m_vegetationReadback.initialize(*m_device.Get(), m_fence, outputBytes)
+			|| !m_commands.begin(m_fence))
+		{
+			LOG_ERROR("[TerrainGpuMesh] Cannot allocate GPU vegetation buffers.");
+			return false;
+		}
+		if (!m_vegetationPipeline.bind(m_commands)
+			|| !m_vegetationOutput.transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+		{
+			if (!m_commands.close())
+				m_vegetationAvailable.store(false, std::memory_order_release);
+			return false;
+		}
+		const VegetationRecipe recipe{
+			width, height, candidateCount, layer.seed,
+			mesh.sizeX, mesh.sizeZ, mesh.heightScale, mesh.heightOffset,
+			layer.minimumHeight, layer.maximumHeight, layer.minimumSlope, layer.maximumSlope,
+			layer.minimumScale, layer.maximumScale, 0, 0
+		};
+		ID3D12GraphicsCommandList* const list = m_commands.getForRecording();
+		list->SetComputeRoot32BitConstants(0, sizeof(recipe) / sizeof(std::uint32_t), &recipe, 0);
+		list->SetComputeRootShaderResourceView(1, m_vegetationInput.getGpuVirtualAddress());
+		list->SetComputeRootUnorderedAccessView(2, m_vegetationOutput.get()->GetGPUVirtualAddress());
+		list->Dispatch((candidateCount + 63) / 64, 1, 1);
+		if (!m_vegetationOutput.transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+		{
+			if (!m_commands.close())
+				m_vegetationAvailable.store(false, std::memory_order_release);
+			return false;
+		}
+		list->CopyBufferRegion(m_vegetationReadback.get(), 0, m_vegetationOutput.get(), 0, outputBytes);
+		if (!m_commands.close() || stopped())
+			return false;
+		ID3D12CommandList* lists[]{ m_commands.getForExecution() };
+		if (!m_queue.execute(lists))
+			return false;
+		m_submitted = true;
+		m_pendingFence = m_fence.signal(*m_queue.get());
+		if (m_pendingFence == 0 || !m_commands.markSubmitted(m_pendingFence)
+			|| !m_vegetationInput.markUsed(m_pendingFence)
+			|| !m_vegetationReadback.markPending(m_pendingFence) || !drain())
+		{
+			m_vegetationAvailable.store(false, std::memory_order_release);
+			LOG_ERROR("[TerrainGpuMesh] GPU vegetation submission/readback synchronization failed.");
+			return false;
+		}
+		if (stopped() || !m_vegetationReadback.read(std::as_writable_bytes(std::span(prepared))))
+			return false;
+		if (!m_vegetationInput.finalize() || !m_vegetationReadback.finalize())
+		{
+			m_vegetationAvailable.store(false, std::memory_order_release);
+			LOG_ERROR("[TerrainGpuMesh] Cannot retire GPU vegetation staging resources.");
+			return false;
+		}
+		m_vegetationOutput.finalize();
+		destination = std::move(prepared);
 		return true;
 	}
 }

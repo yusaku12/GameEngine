@@ -1,14 +1,27 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <mutex>
+#include <vector>
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Resource.h"
+#include "Terrain\Vegetation\TerrainVegetation.h"
 
 namespace Engine
 {
+	/** @brief GPU-resident full-resolution terrain grid retained for direct renderer use. */
+	struct TerrainGpuMeshData
+	{
+		std::shared_ptr<DX12Resource> resource;
+		D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
+		D3D12_INDEX_BUFFER_VIEW indexBufferView{};
+		std::uint32_t vertexCount = 0;
+		std::uint32_t indexCount = 0;
+	};
+
 	class Heightmap;
 	struct ModelResource;
 	struct TerrainMeshSettings;
@@ -32,21 +45,37 @@ namespace Engine
 		bool shutdown();
 		/** @brief Reports whether the renderer initialized this backend, including a failed submission state. */
 		bool isInitialized() const noexcept { return m_initialized.load(std::memory_order_acquire); }
+		/** @brief Reports whether the optional deterministic vegetation candidate pipeline is available. */
+		bool isVegetationAvailable() const noexcept { return m_vegetationAvailable.load(std::memory_order_acquire); }
 		/**
-		 * @brief Generates and reads back a complete model for chunking and physics.
+		 * @brief Generates a GPU-resident grid and reads back a CPU model for collision and terrain processing.
 		 * @details Narrow slope bands and subnormal material/height values use CPU weight correction
 		 * to avoid discontinuities caused by GPU arithmetic precision and denormal handling.
 		 * @param heights Canonical normalized height samples.
 		 * @param mesh Validated terrain dimensions and UV repeats.
 		 * @param material Validated automatic layer settings.
-		 * @param destination Replaced only on success.
+		 * @param destination CPU model, replaced only on success.
+		 * @param gpuDestination GPU buffers, replaced only on success.
 		 * @param cancelled Optional cancellation flag; submitted work is drained before returning.
 		 * @param stage Optional progress sink.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generate(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, ModelResource& destination,
+			std::shared_ptr<const TerrainGpuMeshData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr);
+		/**
+		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
+		 * @param heights Authoritative normalized terrain samples.
+		 * @param mesh Applied terrain dimensions and height transform.
+		 * @param layer Enabled layer recipe.
+		 * @param destination Candidates in stable candidate-index order, replaced only on success.
+		 * @param cancelled Optional cancellation flag.
+		 * @return False on validation, synchronization, readback, or cancellation failure.
+		 */
+		bool generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
+			const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
+			const std::atomic<bool>* cancelled = nullptr);
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
@@ -55,14 +84,19 @@ namespace Engine
 		DX12Fence m_fence;
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
-		DX12Resource m_output;
+		DX12ComputePipeline m_vegetationPipeline;
+		std::shared_ptr<DX12Resource> m_output;
 		DX12UploadBuffer m_samples;
 		DX12UploadBuffer m_axes;
 		DX12UploadBuffer m_layers;
 		DX12ReadbackBuffer m_readback;
+		DX12Resource m_vegetationOutput;
+		DX12UploadBuffer m_vegetationInput;
+		DX12ReadbackBuffer m_vegetationReadback;
 		std::mutex m_mutex;
 		std::atomic<bool> m_initialized{ false };
 		std::atomic<bool> m_available{ false };
+		std::atomic<bool> m_vegetationAvailable{ false };
 		bool m_submitted = false;
 		std::uint64_t m_pendingFence = 0;
 	};
