@@ -40,4 +40,18 @@ namespace Engine
 	 */
 	std::optional<TerrainSurface> sampleTerrainSurfaceWorld(const Heightmap& heights,
 		const TerrainMeshSettings& settings, const Matrix& world, const Vector3& position) noexcept;
+
+	/**
+	 * @brief Intersects a forward local-space ray with the exact terrain triangles.
+	 * @param heights Valid normalized height data.
+	 * @param settings Valid applied mesh dimensions.
+	 * @param origin Local-space ray origin.
+	 * @param direction Local-space ray direction; it need not be normalized.
+	 * @param maxDistance Maximum ray parameter, matching the supplied direction.
+	 * @return Nearest local-space surface hit, or nullopt when the ray misses.
+	 * @thread_safety Concurrent reads are safe if inputs are not modified.
+	 */
+	std::optional<TerrainSurface> raycastTerrainSurface(const Heightmap& heights,
+		const TerrainMeshSettings& settings, const Vector3& origin, const Vector3& direction,
+		float maxDistance) noexcept;
 }

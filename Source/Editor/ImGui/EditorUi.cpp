@@ -277,6 +277,7 @@ namespace Engine
 		RuntimeUI::instance().setSurface(Vector2::Zero, Vector2::One, false);
 		if (!ImGui::Begin("Game"))
 		{
+			static_cast<void>(drawTerrainSculpt({}, {}, 0, 0, false));
 			RuntimeUI::instance().setSurface(Vector2::Zero, Vector2::One, false);
 			GameSession::instance().setGameViewFocused(false);
 			ImGui::End();
@@ -309,10 +310,192 @@ namespace Engine
 				Vector2(availableSize.x, availableSize.y),
 				ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput);
 			if (!GameSession::instance().isPlaying())
-				drawSelectedObjectGizmo(cursorPosition, availableSize);
+			{
+				const bool sculptMode = drawTerrainSculpt(cursorPosition, availableSize, width, height,
+					ImGui::IsItemHovered());
+				if (!sculptMode)
+					drawSelectedObjectGizmo(cursorPosition, availableSize);
+			}
+			else
+			{
+				static_cast<void>(drawTerrainSculpt({}, {}, 0, 0, false));
+			}
 		}
+		else
+			static_cast<void>(drawTerrainSculpt({}, {}, 0, 0, false));
 
 		ImGui::End();
+	}
+
+	bool EditorUi::drawTerrainSculpt(const ImVec2& imagePosition, const ImVec2& imageSize,
+		const std::uint32_t width, const std::uint32_t height, const bool imageHovered)
+	{
+		const auto cancelActiveStroke = [this]
+			{
+				if (!m_sculptStrokeObjectGuid.isValid())
+					return;
+				if (Scene* const scene = SceneManager::instance().getActiveScene())
+					if (GameObject* const object = scene->find(m_sculptStrokeObjectGuid))
+						if (TerrainComponent* const terrain = object->getComponent<TerrainComponent>())
+							terrain->cancelSculptStroke();
+				m_sculptStrokeObjectGuid = {};
+			};
+		if (GameSession::instance().isPlaying() || width == 0 || height == 0
+			|| imageSize.x <= 0.0f || imageSize.y <= 0.0f)
+		{
+			cancelActiveStroke();
+			return false;
+		}
+
+		GameObject* targetObject = nullptr;
+		TerrainComponent* targetTerrain = nullptr;
+		bool strokeActive = false;
+		if (m_sculptStrokeObjectGuid.isValid())
+		{
+			Scene* const scene = SceneManager::instance().getActiveScene();
+			targetObject = scene ? scene->find(m_sculptStrokeObjectGuid) : nullptr;
+			targetTerrain = targetObject ? targetObject->getComponent<TerrainComponent>() : nullptr;
+			if (targetObject == nullptr || targetTerrain == nullptr || !targetTerrain->isEnabled()
+				|| !targetTerrain->isSculptModeEnabled() || !targetTerrain->isSculptStrokeActive())
+			{
+				cancelActiveStroke();
+				targetObject = nullptr;
+				targetTerrain = nullptr;
+			}
+			else
+			{
+				strokeActive = true;
+			}
+		}
+
+		if (targetTerrain == nullptr && m_selectedObject != nullptr && m_selectedObjects.size() == 1)
+		{
+			TerrainComponent* const selectedTerrain = m_selectedObject->getComponent<TerrainComponent>();
+			if (selectedTerrain != nullptr && selectedTerrain->isEnabled() && selectedTerrain->isSculptModeEnabled())
+			{
+				targetObject = m_selectedObject;
+				targetTerrain = selectedTerrain;
+			}
+		}
+		if (targetTerrain == nullptr)
+			return false;
+
+		CameraComponent* const camera = CameraManager::instance().getActiveCamera();
+		if (camera == nullptr)
+		{
+			if (strokeActive)
+				cancelActiveStroke();
+			return targetTerrain->isSculptModeEnabled();
+		}
+
+		const auto raycast = [&](const ImVec2& mousePosition) -> std::optional<TerrainSurface>
+			{
+				const float pixelX = (mousePosition.x - imagePosition.x) / imageSize.x * static_cast<float>(width);
+				const float pixelY = (mousePosition.y - imagePosition.y) / imageSize.y * static_cast<float>(height);
+				if (!std::isfinite(pixelX) || !std::isfinite(pixelY)
+					|| pixelX < 0.0f || pixelY < 0.0f || pixelX > width || pixelY > height)
+					return std::nullopt;
+				const Matrix world = targetObject->getWorldMatrix();
+				const float determinant = world.Determinant();
+				if (!std::isfinite(determinant) || determinant == 0.0f
+					|| world._14 != 0.0f || world._24 != 0.0f || world._34 != 0.0f || world._44 != 1.0f)
+					return std::nullopt;
+				const Matrix inverse = world.Invert();
+				const std::array<float, 16> inverseValues{
+					inverse._11, inverse._12, inverse._13, inverse._14,
+					inverse._21, inverse._22, inverse._23, inverse._24,
+					inverse._31, inverse._32, inverse._33, inverse._34,
+					inverse._41, inverse._42, inverse._43, inverse._44
+				};
+				if (!std::ranges::all_of(inverseValues, [](const float value) { return std::isfinite(value); }))
+					return std::nullopt;
+				const Ray worldRay = camera->screenPointToRay(Vector2(pixelX, pixelY));
+				const Vector3 localOrigin = Vector3::Transform(worldRay.position, inverse);
+				const Vector3 localDirection = Vector3::TransformNormal(worldRay.direction, inverse);
+				return raycastTerrainSurface(targetTerrain->getHeightmap(), targetTerrain->getSettings(),
+					localOrigin, localDirection, camera->getFarClipPlane());
+			};
+		const ImVec2 mousePosition = ImGui::GetIO().MousePos;
+		std::optional<TerrainSurface> hit;
+		if (imageHovered)
+			hit = raycast(mousePosition);
+
+		if (strokeActive)
+		{
+			if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+			{
+				targetTerrain->cancelSculptStroke();
+				m_sculptStrokeObjectGuid = {};
+				strokeActive = false;
+			}
+			else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+			{
+				static_cast<void>(targetTerrain->finishSculptStroke());
+				m_sculptStrokeObjectGuid = {};
+				strokeActive = false;
+			}
+			else if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+			{
+				if (hit)
+					static_cast<void>(targetTerrain->continueSculptStroke(hit->position.x, hit->position.z));
+				else
+					targetTerrain->breakSculptStroke();
+			}
+			else
+			{
+				cancelActiveStroke();
+				strokeActive = false;
+			}
+		}
+		else if (imageHovered && !ImGui::GetIO().WantTextInput
+			&& ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hit
+			&& targetTerrain->beginSculptStroke(hit->position.x, hit->position.z))
+		{
+			m_sculptStrokeObjectGuid = targetObject->getGUID();
+			strokeActive = true;
+		}
+
+		if (imageHovered && hit)
+		{
+			const Matrix world = targetObject->getWorldMatrix();
+			ImDrawList* const drawList = ImGui::GetWindowDrawList();
+			const TerrainSculptBrush& brush = targetTerrain->getSculptBrush();
+			const ImU32 color = brush.mode == TerrainSculptMode::Lower
+				? IM_COL32(255, 130, 90, 230) : IM_COL32(100, 220, 255, 230);
+			constexpr int segments = 48;
+			constexpr float pi = 3.14159265358979323846f;
+			ImVec2 previousPoint{};
+			bool hasPreviousPoint = false;
+			for (int index = 0; index <= segments; ++index)
+			{
+				const float angle = 2.0f * pi * static_cast<float>(index) / segments;
+				const float x = hit->position.x + std::cos(angle) * brush.radius;
+				const float z = hit->position.z + std::sin(angle) * brush.radius;
+				const auto surface = targetTerrain->sampleLocalSurface(x, z);
+				if (!surface)
+				{
+					hasPreviousPoint = false;
+					continue;
+				}
+				const Vector3 worldPoint = Vector3::Transform(surface->position, world);
+				const Vector3 screenPoint = camera->worldToScreenPoint(worldPoint);
+				if (!std::isfinite(screenPoint.x) || !std::isfinite(screenPoint.y) || !std::isfinite(screenPoint.z)
+					|| screenPoint.x < 0.0f || screenPoint.x > static_cast<float>(width)
+					|| screenPoint.y < 0.0f || screenPoint.y > static_cast<float>(height)
+					|| screenPoint.z < 0.0f || screenPoint.z > 1.0f)
+				{
+					hasPreviousPoint = false;
+					continue;
+				}
+				const ImVec2 point(imagePosition.x + screenPoint.x / static_cast<float>(width) * imageSize.x,
+					imagePosition.y + screenPoint.y / static_cast<float>(height) * imageSize.y);
+				if (hasPreviousPoint)
+					drawList->AddLine(previousPoint, point, color, 2.0f);
+				previousPoint = point;
+				hasPreviousPoint = true;
+			}
+		}
+		return targetTerrain->isSculptModeEnabled() || strokeActive;
 	}
 
 	void EditorUi::drawSelectedObjectGizmo(const ImVec2& imagePosition, const ImVec2& imageSize)

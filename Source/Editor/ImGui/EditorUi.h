@@ -122,6 +122,8 @@ namespace Engine
 		 * @brief 選択中GameObject群のTransform Gizmoを描画する。
 		 */
 		void drawSelectedObjectGizmo(const ImVec2& imagePosition, const ImVec2& imageSize);
+		bool drawTerrainSculpt(const ImVec2& imagePosition, const ImVec2& imageSize,
+			std::uint32_t width, std::uint32_t height, bool imageHovered);
 
 		/**
 		 * @brief RendererのGame Textureを表示する。
@@ -187,6 +189,7 @@ namespace Engine
 		StateMachineGraphEditor m_stateMachineGraphEditor;
 		ObjectGUID m_observedSceneGuid{};                                        //!< Editor状態を紐付けたSceneのGUID
 		ObjectGUID m_selectedObjectGuid{};                                       //!< Inspectorで選択中のGameObject GUID
+		ObjectGUID m_sculptStrokeObjectGuid{};                                   //!< GUID of the Terrain owning the active viewport stroke.
 		ObjectGUID m_hierarchyCreateParentGuid{};                                //!< 作成するGameObjectの親GUID
 		GameObject* m_selectedObject = nullptr;                                   //!< Inspectorで選択中のGameObject
 		std::vector<GameObject*> m_selectedObjects;                               //!< Hierarchyで選択中のGameObject

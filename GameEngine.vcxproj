@@ -22,6 +22,7 @@
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuNoise.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuMesh.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainErosion.h" />
+    <ClInclude Include="Source\Terrain\Editing\TerrainSculpt.h" />
     <ClInclude Include="Source\Terrain\Vegetation\TerrainVegetation.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGeneration.h" />
     <ClInclude Include="Source\Terrain\Serialization\TerrainMaterialSerialization.h" />
@@ -264,6 +265,7 @@
     <ClCompile Include="Source\Terrain\Generation\TerrainNoise.cpp" />
     <ClCompile Include="Source\Terrain\Material\TerrainMaterial.cpp" />
     <ClCompile Include="Source\Terrain\Geometry\TerrainSurface.cpp" />
+    <ClCompile Include="Source\Terrain\Editing\TerrainSculpt.cpp" />
     <ClCompile Include="Source\Terrain\Geometry\TerrainChunks.cpp" />
     <ClCompile Include="Source\Terrain\Geometry\TerrainLod.cpp" />
     <ClCompile Include="Source\Terrain\Generation\TerrainBuild.cpp" />

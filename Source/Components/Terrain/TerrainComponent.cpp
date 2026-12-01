@@ -11,6 +11,7 @@
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Terrain\Serialization\TerrainMaterialSerialization.h"
 #include "Terrain\Generation\TerrainGpuMesh.h"
+#include <new>
 #include "Graphics\Texture\TextureManager.h"
 #include "Components\Physics\Collider\TerrainColliderComponent.h"
 #include <imgui.h>
@@ -92,6 +93,7 @@ namespace Engine
 		const TerrainMaterialSettings& surface, const TerrainChunkSettings& chunkSettings, const TerrainLodSettings& lodSettings,
 		const TerrainVegetationSettings& vegetation)
 	{
+		cancelSculptStroke();
 		auto request = makeBuildRequest();
 		request.heightmap = heightmap;
 		request.mesh = settings;
@@ -184,6 +186,7 @@ namespace Engine
 
 	bool TerrainComponent::queueBuild(TerrainBuildRequest request)
 	{
+		cancelSculptStroke();
 		if (!validateTerrainBuildRequest(request) || !resolveTerrainMaterialTextures(request.material))
 			return false;
 		const DraftSettings drafts{ m_editSettings, m_editMaterialSettings, m_editChunkSettings, m_editLodSettings,
@@ -217,6 +220,7 @@ namespace Engine
 
 	bool TerrainComponent::applyErosion(const TerrainErosionSettings& settings)
 	{
+		cancelSculptStroke();
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
 		request.applyErosion = true;
@@ -237,6 +241,178 @@ namespace Engine
 		request.applyErosion = true;
 		request.erosion = settings;
 		return queueBuild(std::move(request));
+	}
+
+	void TerrainComponent::setSculptModeEnabled(const bool enabled) noexcept
+	{
+		if (!enabled)
+			cancelSculptStroke();
+		m_sculptModeEnabled = enabled;
+	}
+
+	bool TerrainComponent::beginSculptStroke(const float x, const float z)
+	{
+		if (!m_sculptModeEnabled || !isEnabled() || getGenerationStatus().pending())
+			return false;
+		if (!validateTerrainSculptBrush(m_sculptBrush) || m_settings.heightScale <= 0.0f)
+		{
+			LOG_ERROR("[TerrainSculpt] Sculpting requires a valid brush and positive terrain height scale.");
+			return false;
+		}
+		const auto surface = sampleLocalSurface(x, z);
+		if (!surface)
+			return false;
+		try
+		{
+			m_sculptStrokeSamples.assign(m_heightmap.samples().begin(), m_heightmap.samples().end());
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot allocate stroke height samples.");
+			cancelSculptStroke();
+			return false;
+		}
+		m_activeSculptBrush = m_sculptBrush;
+		m_sculptFlattenTarget = std::clamp(
+			(surface->position.y - m_settings.heightOffset) / m_settings.heightScale, 0.0f, 1.0f);
+		m_sculptStrokeActive = true;
+		m_sculptHasLastPoint = true;
+		m_sculptStrokeModified = false;
+		m_sculptDistanceSinceStamp = 0.0f;
+		m_sculptLastPoint = Vector2(x, z);
+		if (!applySculptStamp(x, z))
+		{
+			cancelSculptStroke();
+			return false;
+		}
+		return true;
+	}
+
+	bool TerrainComponent::continueSculptStroke(const float x, const float z)
+	{
+		if (!m_sculptStrokeActive || !std::isfinite(x) || !std::isfinite(z))
+			return false;
+		if (x < -m_settings.sizeX * 0.5f || x > m_settings.sizeX * 0.5f
+			|| z < -m_settings.sizeZ * 0.5f || z > m_settings.sizeZ * 0.5f)
+		{
+			breakSculptStroke();
+			return false;
+		}
+		const Vector2 point(x, z);
+		if (!m_sculptHasLastPoint)
+		{
+			m_sculptLastPoint = point;
+			m_sculptHasLastPoint = true;
+			m_sculptDistanceSinceStamp = 0.0f;
+			return applySculptStamp(x, z);
+		}
+		const Vector2 segment = point - m_sculptLastPoint;
+		const float distance = segment.Length();
+		if (!std::isfinite(distance))
+		{
+			LOG_ERROR("[TerrainSculpt] Stroke distance is not finite.");
+			cancelSculptStroke();
+			return false;
+		}
+		const float spacing = std::max(m_activeSculptBrush.radius * 0.25f, 0.01f);
+		if (distance > spacing * 8192.0f)
+		{
+			LOG_WARNING("[TerrainSculpt] Pointer moved too far in one frame; stroke interpolation was restarted.");
+			m_sculptLastPoint = point;
+			m_sculptDistanceSinceStamp = 0.0f;
+			return applySculptStamp(x, z);
+		}
+		if (distance > 0.0f)
+		{
+			float travelled = 0.0f;
+			float remaining = distance;
+			while (m_sculptDistanceSinceStamp + remaining >= spacing)
+			{
+				const float step = spacing - m_sculptDistanceSinceStamp;
+				travelled += step;
+				const Vector2 stampPoint = m_sculptLastPoint + segment * (travelled / distance);
+				if (!applySculptStamp(stampPoint.x, stampPoint.y))
+				{
+					cancelSculptStroke();
+					return false;
+				}
+				remaining -= step;
+				m_sculptDistanceSinceStamp = 0.0f;
+			}
+			m_sculptDistanceSinceStamp += remaining;
+		}
+		m_sculptLastPoint = point;
+		return true;
+	}
+
+	void TerrainComponent::breakSculptStroke() noexcept
+	{
+		m_sculptHasLastPoint = false;
+		m_sculptDistanceSinceStamp = 0.0f;
+	}
+
+	bool TerrainComponent::finishSculptStroke()
+	{
+		if (!m_sculptStrokeActive)
+			return false;
+		if (m_sculptHasLastPoint && m_sculptDistanceSinceStamp > 0.0f
+			&& !applySculptStamp(m_sculptLastPoint.x, m_sculptLastPoint.y))
+		{
+			cancelSculptStroke();
+			return false;
+		}
+		m_sculptStrokeActive = false;
+		m_sculptHasLastPoint = false;
+		if (!m_sculptStrokeModified)
+		{
+			m_sculptStrokeSamples.clear();
+			m_sculptScratch.clear();
+			return true;
+		}
+		Heightmap sculpted;
+		bool assigned = false;
+		try
+		{
+			assigned = sculpted.assign(m_heightmap.width(), m_heightmap.height(), m_sculptStrokeSamples);
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot allocate the finalized heightmap.");
+		}
+		if (!assigned)
+		{
+			cancelSculptStroke();
+			return false;
+		}
+		m_sculptStrokeSamples.clear();
+		m_sculptScratch.clear();
+		if (!requestTerrain(sculpted, m_settings))
+		{
+			m_status = "Sculpt stroke failed; previous terrain preserved. See log.";
+			return false;
+		}
+		m_status = "Sculpt stroke queued; previous terrain remains active until applied.";
+		return true;
+	}
+
+	void TerrainComponent::cancelSculptStroke() noexcept
+	{
+		m_sculptStrokeActive = false;
+		m_sculptHasLastPoint = false;
+		m_sculptStrokeModified = false;
+		m_sculptDistanceSinceStamp = 0.0f;
+		m_sculptStrokeSamples.clear();
+		m_sculptScratch.clear();
+	}
+
+	bool TerrainComponent::applySculptStamp(const float x, const float z)
+	{
+		bool changed = false;
+		if (!applyTerrainSculptStamp(m_sculptStrokeSamples, m_heightmap.width(), m_heightmap.height(),
+			m_settings, m_activeSculptBrush, x, z, m_sculptFlattenTarget, m_sculptScratch, changed))
+			return false;
+		m_sculptStrokeModified = m_sculptStrokeModified || changed;
+		return true;
 	}
 
 	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts)
@@ -387,6 +563,7 @@ namespace Engine
 	void TerrainComponent::onDestroy()
 	{
 		cancelGeneration();
+		cancelSculptStroke();
 		if (auto* object = getGameObject())
 			if (auto* collider = object->getComponent<TerrainColliderComponent>())
 				collider->detachTerrain();
@@ -395,6 +572,7 @@ namespace Engine
 	void TerrainComponent::onDisable()
 	{
 		cancelGeneration();
+		cancelSculptStroke();
 	}
 
 	bool TerrainComponent::serializePayload(std::vector<std::uint8_t>& payload) const
@@ -876,6 +1054,31 @@ namespace Engine
 		ImGui::Text("Vertices: %zu  Triangles: %zu", m_heightmap.samples().size(),
 			static_cast<std::size_t>(m_heightmap.width() - 1) * (m_heightmap.height() - 1) * 2);
 		ImGui::TextWrapped("Local XZ grid centered at the origin. +Y is up. Add TerrainCollider for PhysX collision.");
+		if (ImGui::TreeNode("Sculpt"))
+		{
+			if (ImGui::Checkbox("Enable Sculpt Mode", &m_sculptModeEnabled) && !m_sculptModeEnabled)
+				cancelSculptStroke();
+			ImGui::TextWrapped("Select this Terrain and drag the left mouse button over it in the Game view. "
+				"Press Escape to discard a stroke. Each completed stroke is rebuilt once in the background.");
+			const bool brushLocked = m_sculptStrokeActive || getGenerationStatus().pending();
+			ImGui::BeginDisabled(brushLocked);
+			int sculptMode = static_cast<int>(m_sculptBrush.mode);
+			if (ImGui::Combo("Brush", &sculptMode, "Raise\0Lower\0Flatten\0Smooth\0"))
+				m_sculptBrush.mode = static_cast<TerrainSculptMode>(sculptMode);
+			ImGui::DragFloat("Brush Radius (local)", &m_sculptBrush.radius, 0.1f, 0.01f, 100000.0f);
+			if (m_sculptBrush.mode == TerrainSculptMode::Raise || m_sculptBrush.mode == TerrainSculptMode::Lower)
+				ImGui::DragFloat("Strength (height/stamp)", &m_sculptBrush.strength, 0.1f, 0.0f, 1000.0f);
+			else
+				ImGui::SliderFloat("Strength", &m_sculptBrush.strength, 0.0f, 1.0f);
+			ImGui::SliderFloat("Falloff", &m_sculptBrush.falloff, 0.0f, 1.0f);
+			ImGui::EndDisabled();
+			ImGui::TextWrapped("Radius and height strength use Terrain-local units. Flatten captures the height under "
+				"the first brush point. Smooth uses a 3x3 Gaussian neighborhood. Falloff 0 is linear; 1 concentrates "
+				"the effect near the brush center. Sculpting requires positive Height Scale.");
+			if (m_sculptStrokeActive)
+				ImGui::TextDisabled("Sculpt stroke in progress...");
+			ImGui::TreePop();
+		}
 		ImGui::DragFloat("Size X", &m_editSettings.sizeX, 0.1f, 0.01f, 100000.0f);
 		ImGui::DragFloat("Size Z", &m_editSettings.sizeZ, 0.1f, 0.01f, 100000.0f);
 		ImGui::DragFloat("Height Scale", &m_editSettings.heightScale, 0.1f, 0.0f, 100000.0f);

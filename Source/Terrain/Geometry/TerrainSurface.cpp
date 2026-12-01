@@ -194,4 +194,126 @@ namespace Engine
 		}
 		return std::nullopt;
 	}
+
+	std::optional<TerrainSurface> raycastTerrainSurface(const Heightmap& heights,
+		const TerrainMeshSettings& settings, const Vector3& origin, const Vector3& direction,
+		const float maxDistance) noexcept
+	{
+		const float directionLengthSquared = direction.LengthSquared();
+		if (!validateTerrainMeshSettings(settings)
+			|| !finite(origin) || !finite(direction) || !std::isfinite(directionLengthSquared)
+			|| directionLengthSquared <= 0.0f || !std::isfinite(maxDistance) || maxDistance <= 0.0f
+			|| heights.width() < 2 || heights.height() < 2
+			|| heights.width() > Heightmap::MAX_DIMENSION || heights.height() > Heightmap::MAX_DIMENSION
+			|| heights.samples().size() != static_cast<std::size_t>(heights.width()) * heights.height())
+		{
+			LOG_ERROR("[TerrainSurface] Invalid ray or heightmap for terrain intersection.");
+			return std::nullopt;
+		}
+
+		double enter = 0.0;
+		double leave = maxDistance;
+		const auto clip = [&](const double start, const double delta, const double minimum, const double maximum)
+			{
+				if (delta == 0.0)
+					return start >= minimum && start <= maximum;
+				double first = (minimum - start) / delta;
+				double last = (maximum - start) / delta;
+				if (first > last)
+					std::swap(first, last);
+				enter = std::max(enter, first);
+				leave = std::min(leave, last);
+				return enter <= leave;
+			};
+		const double margin = std::max(1.0, static_cast<double>(std::max(std::abs(settings.heightOffset),
+			std::abs(settings.heightOffset + settings.heightScale)))) * 1e-6;
+		if (!clip(origin.x, direction.x, -settings.sizeX * 0.5, settings.sizeX * 0.5)
+			|| !clip(origin.y, direction.y, settings.heightOffset - margin,
+				settings.heightOffset + settings.heightScale + margin)
+			|| !clip(origin.z, direction.z, -settings.sizeZ * 0.5, settings.sizeZ * 0.5))
+			return std::nullopt;
+
+		const Vector3 entryPoint = origin + direction * static_cast<float>(enter);
+		if (!finite(entryPoint))
+		{
+			LOG_ERROR("[TerrainSurface] Ray entry point is not finite.");
+			return std::nullopt;
+		}
+		int column = static_cast<int>(gridCell(entryPoint.x, heights.width(), settings.sizeX));
+		int row = static_cast<int>(gridCell(entryPoint.z, heights.height(), settings.sizeZ));
+		const int stepX = direction.x < 0.0f ? -1 : 1;
+		const int stepZ = direction.z < 0.0f ? -1 : 1;
+		const auto nextBoundary = [&](const int cell, const int step, const std::uint32_t count,
+			const float size, const float start, const float delta)
+			{
+				if (delta == 0.0f)
+					return std::numeric_limits<double>::infinity();
+				const auto edge = static_cast<std::uint32_t>(cell + (step > 0 ? 1 : 0));
+				return (static_cast<double>(gridPosition(edge, count, size)) - start) / delta;
+			};
+		const auto intersect = [&](const Vector3& a, const Vector3& b, const Vector3& c)
+			-> std::optional<double>
+			{
+				const Vector3 surfaceNormal = normal(a, b, c);
+				const double denominator = static_cast<double>(surfaceNormal.x) * direction.x
+					+ static_cast<double>(surfaceNormal.y) * direction.y
+					+ static_cast<double>(surfaceNormal.z) * direction.z;
+				if (std::abs(denominator) < 1e-14)
+					return std::nullopt;
+				const double distance = (static_cast<double>(surfaceNormal.x) * (a.x - origin.x)
+					+ static_cast<double>(surfaceNormal.y) * (a.y - origin.y)
+					+ static_cast<double>(surfaceNormal.z) * (a.z - origin.z)) / denominator;
+				if (distance < enter - 1e-6 || distance > leave + 1e-6)
+					return std::nullopt;
+				const double x = origin.x + distance * direction.x;
+				const double z = origin.z + distance * direction.z;
+				const double abX = static_cast<double>(b.x) - a.x;
+				const double abZ = static_cast<double>(b.z) - a.z;
+				const double acX = static_cast<double>(c.x) - a.x;
+				const double acZ = static_cast<double>(c.z) - a.z;
+				const double area = abX * acZ - abZ * acX;
+				if (area == 0.0)
+					return std::nullopt;
+				const double relativeX = x - a.x;
+				const double relativeZ = z - a.z;
+				const double u = (relativeX * acZ - relativeZ * acX) / area;
+				const double v = (abX * relativeZ - abZ * relativeX) / area;
+				return u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001
+					? std::optional<double>(distance) : std::nullopt;
+			};
+
+		const std::uint32_t iterationLimit = heights.width() + heights.height() + 2;
+		for (std::uint32_t iteration = 0; iteration < iterationLimit; ++iteration)
+		{
+			const auto x = static_cast<std::uint32_t>(column);
+			const auto z = static_cast<std::uint32_t>(row);
+			const Vector3 a = vertex(heights, settings, x, z);
+			const Vector3 b = vertex(heights, settings, x + 1, z);
+			const Vector3 c = vertex(heights, settings, x, z + 1);
+			const Vector3 d = vertex(heights, settings, x + 1, z + 1);
+			const auto first = intersect(a, c, b);
+			const auto second = intersect(b, c, d);
+			if (first || second)
+			{
+				const bool useFirst = first && (!second || *first <= *second);
+				const double distance = useFirst ? *first : *second;
+				const Vector3 position = origin + direction * static_cast<float>(distance);
+				return TerrainSurface{ position, useFirst ? normal(a, c, b) : normal(b, c, d) };
+			}
+
+			const double nextX = nextBoundary(column, stepX, heights.width(), settings.sizeX, origin.x, direction.x);
+			const double nextZ = nextBoundary(row, stepZ, heights.height(), settings.sizeZ, origin.z, direction.z);
+			const double next = std::min(nextX, nextZ);
+			if (!std::isfinite(next) || next > leave)
+				break;
+			if (nextX <= nextZ)
+				column += stepX;
+			if (nextZ <= nextX)
+				row += stepZ;
+			if (column < 0 || row < 0 || column >= static_cast<int>(heights.width()) - 1
+				|| row >= static_cast<int>(heights.height()) - 1)
+				break;
+		}
+		return std::nullopt;
+	}
 }

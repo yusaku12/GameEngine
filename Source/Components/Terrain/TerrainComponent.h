@@ -13,6 +13,7 @@
 #include "Terrain\Geometry\TerrainSurface.h"
 #include "Terrain\Geometry\TerrainChunks.h"
 #include "Terrain\Geometry\TerrainLod.h"
+#include "Terrain\Editing\TerrainSculpt.h"
 #include "Terrain\Generation\TerrainGeneration.h"
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 
@@ -150,6 +151,24 @@ namespace Engine
 		const TerrainVegetationSettings& getVegetationSettings() const noexcept { return m_vegetationSettings; }
 		/** @brief Gets immutable local instance transforms paired with the current terrain. */
 		const TerrainVegetationPlacement& getVegetationPlacement() const noexcept { return m_vegetationPlacement; }
+		/** @brief Enables or disables editor-only viewport sculpting; this mode is not serialized. */
+		void setSculptModeEnabled(bool enabled) noexcept;
+		/** @brief Returns whether this Terrain accepts editor sculpt strokes. */
+		bool isSculptModeEnabled() const noexcept { return m_sculptModeEnabled; }
+		/** @brief Returns the current editor-only brush settings. */
+		const TerrainSculptBrush& getSculptBrush() const noexcept { return m_sculptBrush; }
+		/** @brief Begins a local-space stroke and captures its brush settings and flatten target. */
+		bool beginSculptStroke(float x, float z);
+		/** @brief Adds a local-space point to the active stroke, interpolating stamps to avoid gaps. */
+		bool continueSculptStroke(float x, float z);
+		/** @brief Breaks stroke interpolation when the pointer leaves the terrain. */
+		void breakSculptStroke() noexcept;
+		/** @brief Queues one transactional rebuild for a changed stroke. */
+		bool finishSculptStroke();
+		/** @brief Discards an uncommitted stroke. */
+		void cancelSculptStroke() noexcept;
+		/** @brief Returns whether a stroke currently owns temporary height samples. */
+		bool isSculptStrokeActive() const noexcept { return m_sculptStrokeActive; }
 		/** @brief Gets immutable index ranges matching getModel(), or null before generation. */
 		const std::shared_ptr<const TerrainLodSnapshot>& getLodSnapshot() const noexcept { return m_lodSnapshot; }
 		/** @brief Gets the generated model handle, invalid before first generation. Do not unload it externally. */
@@ -197,6 +216,7 @@ namespace Engine
 		void requestLayerTexture(std::size_t layer, std::size_t texture);
 		void drawVegetationInspector();
 		void requestVegetationModel(std::size_t layer);
+		bool applySculptStamp(float x, float z);
 
 		Heightmap m_heightmap;
 		TerrainMeshSettings m_settings;
@@ -219,11 +239,22 @@ namespace Engine
 		TerrainVegetationPlacement m_vegetationPlacement;
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> m_vegetationSubmissions;
 		std::shared_ptr<const TerrainGpuMeshData> m_gpuMesh;
+		TerrainSculptBrush m_sculptBrush;
+		TerrainSculptBrush m_activeSculptBrush;
+		std::vector<float> m_sculptStrokeSamples;
+		std::vector<float> m_sculptScratch;
+		Vector2 m_sculptLastPoint = Vector2::Zero;
+		float m_sculptFlattenTarget = 0.0f;
+		float m_sculptDistanceSinceStamp = 0.0f;
 		ModelHandle m_model;
 		MaterialHandle m_material;
 		std::uint32_t m_objectID = 0;
 		bool m_castShadows = true;
 		bool m_generationFailed = false;
+		bool m_sculptModeEnabled = false;
+		bool m_sculptStrokeActive = false;
+		bool m_sculptHasLastPoint = false;
+		bool m_sculptStrokeModified = false;
 		int m_flatWidth = 65;
 		int m_flatHeight = 65;
 		float m_flatValue = 0.0f;

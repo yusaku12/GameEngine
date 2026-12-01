@@ -2210,3 +2210,28 @@ Model asset と material/texture の依存アセットも配布してくださ�
 resource であり、個々の植生 layer が所有したり unload したりしません。
 キュー済み instance/model/material snapshot は再生成や Scene 破棄後も不変かつ有効です。
 Model／既定 material の変更を反映するには植生を再適用してください。
+
+## Terrain Sculpt Brush (Phase 11)
+
+Terrain Inspector の **Sculpt** を開き、**Enable Sculpt Mode** を有効にします。編集状態で Terrain を1つ選択し、
+Game view 上で左マウスをドラッグすると地形を編集できます。ブラシ円は Terrain の実際のサーフェスに沿って
+表示されます。TerrainCollider がなくても編集でき、選択中の Terrain の三角形だけを対象にします。
+ゲーム再生中、Terrain が無効、または Terrain build が保留中の場合はストロークを開始しません。
+
+| ブラシ | 動作 |
+|---|---|
+| Raise / Lower | 各ブラシ stamp で Terrain-local 高さを設定量だけ増減します。 |
+| Flatten | ストローク開始地点の正規化高さへ、Strength と Falloff に応じて近づけます。 |
+| Smooth | 3x3 Gaussian 近傍平均へ、Strength と Falloff に応じて近づけます。 |
+
+Radius は Terrain-local XZ 単位です。Raise/Lower の Strength は stamp ごとの local 高さ単位、
+Flatten/Smooth の Strength は0..1のブレンド率です。Falloff は0..1で、距離に応じた重みは
+`(1 - distance / radius)^(1 + 4 * falloff)` です。0は線形、1は中心寄りに作用します。
+ストローク内の stamp は補間し、ポインターが Terrain 外へ出た場合は離れた位置を線で結びません。
+Height Scale が0の Terrain は編集できません。
+
+編集中の高さサンプルは一時コピーに保持し、マウスを離した時点で1回だけ既存のバックグラウンド Terrain build
+へ送ります。適用が完了するまでは、描画、衝突、クエリ、保存データは以前の地形を維持します。
+処理中は **Escape** で未適用ストロークを破棄できます。Brush 設定と Sculpt Mode はエディター状態であり、
+Scene/Prefabには保存されません。確定した高さサンプルは既存 Terrain payload に保存されます。
+この段階ではストローク単位のUndo/Redo、ドラッグ中の地形メッシュプレビューはありません。

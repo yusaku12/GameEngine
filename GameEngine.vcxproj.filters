@@ -265,6 +265,9 @@
     <Filter Include="Source\Terrain\Data">
       <UniqueIdentifier>{36C5DDB0-E0F0-43A8-B49E-3293E39793B9}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source\Terrain\Editing">
+      <UniqueIdentifier>{DDC166B2-1E44-4737-8D69-E5BDD1D001EF}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source\Terrain\Generation">
       <UniqueIdentifier>{24AE7AE5-F50F-4565-A5CC-C4570182917A}</UniqueIdentifier>
     </Filter>
@@ -773,6 +776,9 @@
     </ClCompile>
     <ClCompile Include="Source\Terrain\Geometry\TerrainSurface.cpp">
       <Filter>Source\Terrain\Geometry</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Terrain\Editing\TerrainSculpt.cpp">
+      <Filter>Source\Terrain\Editing</Filter>
     </ClCompile>
     <ClCompile Include="Source\Terrain\Material\TerrainMaterial.cpp">
       <Filter>Source\Terrain\Material</Filter>
@@ -1465,6 +1471,9 @@
     </ClInclude>
     <ClInclude Include="Source\Terrain\Data\Heightmap.h">
       <Filter>Source\Terrain\Data</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Terrain\Editing\TerrainSculpt.h">
+      <Filter>Source\Terrain\Editing</Filter>
     </ClInclude>
     <ClInclude Include="Source\Terrain\Generation\TerrainBuild.h">
       <Filter>Source\Terrain\Generation</Filter>
