@@ -208,11 +208,10 @@ namespace Engine
 
 	const char* ParticleRenderSubmissionQueue::gpuSimulationFallbackReason(const ParticleEffectSettings& settings) const noexcept
 	{
-		if (!settings.meshPath.empty())
-			return "GPU simulation does not support Mesh particles.";
 		if (settings.prewarm)
 			return "GPU simulation does not support prewarm.";
-		if (!gpuSortingSupported() && (settings.trailEnabled || settings.blendMode != ParticleBlendMode::Additive
+		if (!gpuSortingSupported() && (!settings.meshPath.empty() || settings.trailEnabled
+			|| settings.blendMode != ParticleBlendMode::Additive
 			|| settings.orientation != ParticleOrientation::Camera
 			|| settings.softDistance > 0.0f || settings.refractionPixels != 0.0f
 			|| !settings.secondaryTexturePath.empty() || !settings.maskTexturePath.empty()

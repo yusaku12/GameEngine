@@ -538,7 +538,8 @@ namespace Engine
 				rootDescriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, D3D12_SHADER_VISIBILITY_PIXEL),
 				sortedTextureTable, constants(10, 16), rootDescriptor(srv, 9, D3D12_SHADER_VISIBILITY_VERTEX),
 				constants(9, 4), rootDescriptor(srv, 10), rootDescriptor(srv, 11),
-				rootDescriptor(srv, 12), rootDescriptor(srv, 13), constants(12, 1) };
+				rootDescriptor(srv, 12), rootDescriptor(srv, 13), constants(12, 1),
+				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX) };
 			DX12GraphicsPipelineConfig sortedConfig = config;
 			sortedConfig.vertexShader = &sortedVertexShader;
 			sortedConfig.pixelShader = &sortedPixelShader;
@@ -548,12 +549,14 @@ namespace Engine
 			sortedConfig.blendOverride = { TRUE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_SRC1_COLOR,
 				D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_SRC1_ALPHA, D3D12_BLEND_OP_ADD,
 				D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL };
-			std::array<D3D12_INDIRECT_ARGUMENT_DESC, 3> arguments{};
+			std::array<D3D12_INDIRECT_ARGUMENT_DESC, 4> arguments{};
 			arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
 			arguments[0].ShaderResourceView.RootParameterIndex = 6;
 			arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
 			arguments[1].Constant = { 7, 0, 4 };
-			arguments[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+			arguments[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
+			arguments[2].ShaderResourceView.RootParameterIndex = 13;
+			arguments[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
 			const D3D12_COMMAND_SIGNATURE_DESC signature{ sizeof(ParticleCommand),
 				static_cast<UINT>(arguments.size()), arguments.data(), 0 };
 			for (std::size_t index = 0; index < sortedPipelines.size(); ++index)
@@ -1661,10 +1664,12 @@ namespace Engine
 		const std::array<Vector4, 4>& camera, const D3D12_GPU_DESCRIPTOR_HANDLE white,
 		const D3D12_GPU_DESCRIPTOR_HANDLE depth, const D3D12_GPU_DESCRIPTOR_HANDLE scene)
 	{
-		// The signature consumes the first 40 bytes. Compute uses the remaining bytes as the stable sort key.
-		static_assert(sizeof(ParticleCommand) == 48 && offsetof(ParticleCommand, draw) == 24
-			&& offsetof(ParticleCommand, selection) == 8 && offsetof(ParticleCommand, depth) == 40);
-		static_assert(sizeof(ParticleMaterial) == 32 && sizeof(ParticleEmitterDraw) == 160
+		// The signature consumes the first 48 bytes. Compute uses the remaining bytes as the stable sort key.
+		static_assert(sizeof(ParticleCommand) == 56 && offsetof(ParticleCommand, draw) == 32
+			&& offsetof(ParticleCommand, selection) == 8 && offsetof(ParticleCommand, meshGeometry) == 24
+			&& offsetof(ParticleCommand, depth) == 48);
+		static_assert(sizeof(ParticleMaterial) == 32 && sizeof(ParticleEmitterDraw) == 176
+			&& offsetof(ParticleEmitterDraw, mesh) == 160
 			&& sizeof(MeshVertex) == 20 && sizeof(SortedFlipbookFrame) == 8);
 		auto& frame = m_sortedFrames[frameIndex];
 		auto& list = m_commandLists[frameIndex];
@@ -1702,7 +1707,7 @@ namespace Engine
 				const auto ordinal = static_cast<std::uint32_t>(commands.size());
 				const auto geometry = batch.mesh ? batch.mesh->vertexBuffer->getGpuVirtualAddress()
 					: m_quadInstanceBuffers[frameIndex].getGpuVirtualAddress();
-				commands.push_back({ geometry,{ batch.firstInstance, batch.mesh ? 1u : 0u, ordinal, 0 },
+				commands.push_back({ geometry, { batch.firstInstance, batch.mesh ? 1u : 0u, ordinal, 0 }, geometry,
 					{ batch.mesh ? batch.vertexCount : QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0 },
 					batch.depth, ordinal });
 				materials.push_back(materialFor(batch));
@@ -1711,10 +1716,20 @@ namespace Engine
 			{
 				const auto& settings = emitter.settings;
 				DrawBatch batch{ .texture = white, .blendMode = settings.blendMode,
-					.appearance = settings.texturePath.empty() ? 0u : 1u, .softDistance = settings.softDistance };
+					.appearance = settings.texturePath.empty() ? (settings.meshPath.empty() ? 0u : 2u) : 1u,
+					.softDistance = settings.softDistance };
 				batch.auxiliaryTextures.fill(white);
 				std::uint32_t width = 1, height = 1;
 				bool valid = resolveTexture(settings.texturePath, TextureColorSpace::SRGB, batch.texture, &width, &height);
+				const MeshData* mesh = nullptr;
+				if (!settings.meshPath.empty())
+				{
+					mesh = resolveMesh(settings.meshPath);
+					valid = mesh != nullptr && valid;
+					if (mesh != nullptr && std::find(m_usedMeshes[frameIndex].begin(),
+						m_usedMeshes[frameIndex].end(), mesh) == m_usedMeshes[frameIndex].end())
+						m_usedMeshes[frameIndex].push_back(mesh);
+				}
 				const std::array paths{ &settings.secondaryTexturePath, &settings.maskTexturePath,
 					&settings.distortionTexturePath };
 				for (std::size_t index = 0; index < paths.size(); ++index)
@@ -1746,6 +1761,7 @@ namespace Engine
 					std::min(0.5f / static_cast<float>(width), 0.5f / static_cast<float>(settings.flipbookColumns)),
 					std::min(0.5f / static_cast<float>(height), 0.5f / static_cast<float>(settings.flipbookRows)),
 					0.0f, 0.0f);
+				const std::uint64_t meshAddress = mesh ? mesh->vertexBuffer->getGpuVirtualAddress() : 0;
 				emitters.push_back({ world, Vector4(settings.initialSizeScale.x, settings.initialSizeScale.y,
 					worldScale, settings.stretchBySpeed),
 					Vector4(settings.orientationDirection.x, settings.orientationDirection.y, settings.orientationDirection.z,
@@ -1756,7 +1772,9 @@ namespace Engine
 					{ settings.flipbookColumns, settings.flipbookRows, static_cast<std::uint32_t>(settings.flipbookPlayback),
 						settings.flipbookLoopCount },
 					{ sequenceOffset, static_cast<std::uint32_t>(frames.size()) - sequenceOffset,
-						settings.flipbookRandomStartFrame ? 1u : 0u, settings.flipbookFrameBlending ? 1u : 0u } });
+						settings.flipbookRandomStartFrame ? 1u : 0u, settings.flipbookFrameBlending ? 1u : 0u },
+					{ static_cast<std::uint32_t>(meshAddress), static_cast<std::uint32_t>(meshAddress >> 32),
+						mesh ? static_cast<std::uint32_t>(mesh->vertices.size()) : 0u, 0u } });
 				const auto* buffers = m_gpuEmitterStates.at(emitter.id)->buffers.get();
 				ranges.push_back({ buffers, valid ? settings.maxParticles : 0u, count,
 					static_cast<std::uint32_t>(materials.size()), count + (valid ? settings.maxParticles : 0u),
