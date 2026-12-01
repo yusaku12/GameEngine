@@ -119,6 +119,8 @@ namespace Engine
 			bool needsClear = true;
 			bool needsSchedulerClear = true;
 			bool needsTrailClear = false;
+			bool needsCompaction = true; // Simulation can advance while drawing is disabled.
+			bool needsZeroTimeCleanup = false;
 		};
 		struct DrawBatch
 		{

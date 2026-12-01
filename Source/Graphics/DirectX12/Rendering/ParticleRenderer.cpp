@@ -1339,6 +1339,15 @@ namespace Engine
 			for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
 			{
 				GpuEmitterState& state = *m_gpuEmitterStates.at(emitter.id);
+				m_frameGpuEmitterIds[frameIndex].push_back(emitter.id);
+				if (emitter.deltaTime == 0.0f && !emitter.clear && !state.needsClear
+					&& !state.needsSchedulerClear && !state.needsTrailClear && !state.needsZeroTimeCleanup
+					&& !emitter.motion.resetDistance)
+				{
+					settingsOffset += alignment;
+					++emitterIndex;
+					continue;
+				}
 				auto& particles = state.buffers->particles;
 				auto& trails = state.buffers->trails;
 				auto& scheduler = state.scheduler;
@@ -1431,15 +1440,26 @@ namespace Engine
 				state.needsClear = false;
 				state.needsSchedulerClear = false;
 				state.needsTrailClear = false;
-				m_frameGpuEmitterIds[frameIndex].push_back(emitter.id);
+				state.needsCompaction = true;
+				// A subnormal lifetime may be flushed to zero at birth and requires one expiration update.
+				state.needsZeroTimeCleanup = emitter.deltaTime > 0.0f
+					&& (window.maySpawn(settings) || emitter.motion.distance > 0.0f)
+					&& settings.lifetimeMin < (std::numeric_limits<float>::min)();
 			}
-			if (enabled)
+			if (enabled && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
+				[this](const ParticleGpuEmitterSubmission& emitter)
+				{
+					return m_gpuEmitterStates.at(emitter.id)->needsCompaction;
+				}))
 			{
 				if (!m_gpuCompactionPipeline.bind(commandList))
 					return false;
 				for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
 				{
-					GpuEmitterBuffers& buffers = *m_gpuEmitterStates.at(emitter.id)->buffers;
+					GpuEmitterState& state = *m_gpuEmitterStates.at(emitter.id);
+					if (!state.needsCompaction)
+						continue;
+					GpuEmitterBuffers& buffers = *state.buffers;
 					if (!buffers.drawData.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 						return false;
 					native->SetComputeRoot32BitConstant(0, emitter.settings.maxParticles, 0);
@@ -1448,6 +1468,7 @@ namespace Engine
 					native->Dispatch(1, 1, 1);
 					if (!buffers.drawData.transition(commandList, GPU_DRAW_DATA_READ_STATE))
 						return false;
+					state.needsCompaction = false;
 				}
 			}
 		}
@@ -2172,6 +2193,7 @@ namespace Engine
 		}
 		state.buffers = std::move(replacement);
 		state.capacity = capacity;
+		state.needsCompaction = true;
 		return true;
 	}
 
