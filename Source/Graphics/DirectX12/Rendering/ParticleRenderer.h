@@ -72,10 +72,12 @@ namespace Engine
 		bool markSubmitted(std::uint32_t frameIndex, std::uint64_t fenceValue);
 
 	private:
+		enum class QuadGeometryKind : std::uint32_t { Billboard = 0, Band = 1, Ribbon = 2, RotatedBillboard = 3 };
+
 		struct QuadInstance
 		{
 			Vector3 origin;
-			std::uint32_t isBand = 0; // 0: billboard, 1: prepared band, 2: ribbon control points
+			QuadGeometryKind geometryKind = QuadGeometryKind::Billboard;
 			Vector3 rightOrEnd;
 			float frameBlend = 0.0f;
 			Vector3 upOrStartSide;

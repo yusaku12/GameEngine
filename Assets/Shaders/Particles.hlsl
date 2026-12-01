@@ -797,7 +797,7 @@ void csCompact(uint lane : SV_GroupIndex)
 struct QuadInstance
 {
     float3 origin;
-    uint isBand; // 0: billboard, 1: prepared band, 2: ribbon control points
+    uint geometryKind;
     float3 rightOrEnd;
     float frameBlend;
     float3 upOrStartSide;
@@ -899,6 +899,8 @@ float4 psGpu(PixelInput input) : SV_TARGET
 
 PixelInput expandQuad(uint vertexId, QuadInstance instance)
 {
+    static const uint ribbonBand = 2;
+    static const uint rotatedBillboard = 3;
     static const uint cornerIndices[6] = { 0, 1, 2, 2, 1, 3 };
     const uint corner = cornerIndices[vertexId];
     const bool positiveSide = (corner & 1u) != 0;
@@ -906,11 +908,11 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     const float sideSign = positiveSide ? 1.0f : -1.0f;
     PixelInput output;
     float3 position;
-    if (instance.isBand != 0)
+    if (instance.geometryKind != 0 && instance.geometryKind != rotatedBillboard)
     {
         const float3 center = upperOrEnd ? instance.rightOrEnd : instance.origin;
         float3 side = upperOrEnd ? instance.endSide : instance.upOrStartSide;
-        if (instance.isBand == 2)
+        if (instance.geometryKind == ribbonBand)
         {
             // Ribbon instances carry adjacent positions, widths, and the camera basis in the unused UV fields.
             const float3 tangent = upperOrEnd ? instance.endSide - instance.origin
@@ -927,17 +929,27 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     }
     else
     {
-        position = instance.origin + instance.rightOrEnd * sideSign
-            + instance.upOrStartSide * (upperOrEnd ? 1.0f : -1.0f);
+        float3 right = instance.rightOrEnd;
+        float3 up = instance.upOrStartSide;
+        if (instance.geometryKind == rotatedBillboard)
+        {
+            // CPU-simulated billboards use the band-only fields for size and rotation.
+            float sine, cosine;
+            sincos(instance.endSide.z, sine, cosine);
+            right = (instance.rightOrEnd * cosine + instance.upOrStartSide * sine) * instance.endSide.x;
+            up = (instance.upOrStartSide * cosine - instance.rightOrEnd * sine) * instance.endSide.y;
+        }
+        position = instance.origin + right * sideSign
+            + up * (upperOrEnd ? 1.0f : -1.0f);
         output.color = instance.color;
         output.uv = float2(positiveSide ? instance.uvBounds.z : instance.uvBounds.x,
             upperOrEnd ? instance.uvBounds.y : instance.uvBounds.w);
     }
     output.position = all(isfinite(position))
         ? mul(float4(position, 1.0f), viewProjection) : float4(2.0f, 2.0f, 2.0f, 1.0f);
-    output.uvBounds = instance.isBand == 2 ? float4(0, 0, 1, 1) : instance.uvBounds;
-    output.uvOffset = instance.isBand == 2 ? float2(0, 0) : instance.uvOffset;
-    output.nextUvBounds = instance.isBand == 2 ? float4(0, 0, 1, 1) : instance.nextUvBounds;
+    output.uvBounds = instance.geometryKind == ribbonBand ? float4(0, 0, 1, 1) : instance.uvBounds;
+    output.uvOffset = instance.geometryKind == ribbonBand ? float2(0, 0) : instance.uvOffset;
+    output.nextUvBounds = instance.geometryKind == ribbonBand ? float4(0, 0, 1, 1) : instance.nextUvBounds;
     output.frameBlend = instance.frameBlend;
     return output;
 }
@@ -1347,7 +1359,7 @@ PixelInput vsSorted(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
         const float startFade = saturate(1.0f - segment.start.positionAge.w / segment.lifetime);
         const float endFade = saturate(1.0f - segment.end.positionAge.w / segment.lifetime);
         QuadInstance band = (QuadInstance)0;
-        band.isBand = 1;
+        band.geometryKind = 1;
         band.origin = segment.start.positionAge.xyz;
         band.rightOrEnd = segment.end.positionAge.xyz;
         band.upOrStartSide = trailSide(band.rightOrEnd - segment.previous.positionAge.xyz)
