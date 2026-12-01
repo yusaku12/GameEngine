@@ -893,8 +893,7 @@ namespace Engine
 		m_resolvedVisuals.clear();
 		m_meshInstances.clear();
 		const auto appendBand = [this, sorted, texture = whiteInfo->srv](const ParticleBlendMode blendMode, const float depth,
-			const Vector3& start, const Vector3& end, const Vector3& startSide, const Vector3& endSide,
-			const Vector4& startColor, const Vector4& endColor)
+			const QuadInstance& instance)
 			{
 				constexpr std::uint32_t bandAppearance = 2;
 				if (m_batches.empty() || m_batches.back().mesh != nullptr
@@ -905,8 +904,7 @@ namespace Engine
 						.appearance = bandAppearance, .firstInstance = static_cast<std::uint32_t>(m_quadInstances.size()),
 						.depth = depth });
 				}
-				m_quadInstances.push_back({ .origin = start, .isBand = 1, .rightOrEnd = end,
-					.upOrStartSide = startSide, .endSide = endSide, .color = startColor, .endColor = endColor });
+				m_quadInstances.push_back(instance);
 				++m_batches.back().instanceCount;
 			};
 		m_renderedParticles = 0;
@@ -949,13 +947,15 @@ namespace Engine
 						LOG_ERROR("[ParticleEffect] Trail side vector is invalid.");
 						return false;
 					}
-					appendBand(trail.blendMode, draw.depth, trail.start, trail.end, startSide, endSide,
-						trail.startColor, trail.endColor);
+					appendBand(trail.blendMode, draw.depth, { .origin = trail.start, .isBand = 1,
+						.rightOrEnd = trail.end, .upOrStartSide = startSide, .endSide = endSide,
+						.color = trail.startColor, .endColor = trail.endColor });
 					++m_renderedTrails;
 					continue;
 				}
 				if (draw.kind == DrawItem::Kind::Ribbon)
 				{
+					constexpr std::uint32_t ribbonBand = 2;
 					const ParticleRenderRibbon& ribbon = m_ribbons[draw.index];
 					const std::size_t segmentCount = ribbon.points.size() - 1;
 					if (segmentCount > MAX_QUAD_INSTANCES - m_quadInstances.size())
@@ -963,7 +963,6 @@ namespace Engine
 						LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
 						return false;
 					}
-					std::array<Vector3, 256> sides{};
 					for (std::size_t index = 0; index < ribbon.points.size(); ++index)
 					{
 						const std::size_t previous = index == 0 ? 0 : index - 1;
@@ -974,25 +973,26 @@ namespace Engine
 							LOG_ERROR("[ParticleEffect] Ribbon tangent is invalid.");
 							return false;
 						}
-						Vector3 side = tangent.Cross(normalizedCameraForward);
-						const float sideLengthSquared = side.LengthSquared();
-						if (!std::isfinite(sideLengthSquared))
+						// Large finite tangents can overflow the cross product or its squared length.
+						if (std::max({ std::abs(tangent.x), std::abs(tangent.y), std::abs(tangent.z) }) > 1e18f
+							&& !std::isfinite(tangent.Cross(normalizedCameraForward).LengthSquared()))
 						{
 							LOG_ERROR("[ParticleEffect] Ribbon side vector is invalid.");
 							return false;
 						}
-						if (sideLengthSquared < 1e-10f)
-							side = right;
-						else
-							side /= std::sqrt(sideLengthSquared);
-						sides[index] = side * (ribbon.points[index].width * 0.5f);
 					}
 					for (std::size_t segment = 0; segment < segmentCount; ++segment)
 					{
 						const auto& start = ribbon.points[segment];
 						const auto& end = ribbon.points[segment + 1];
-						appendBand(ribbon.blendMode, draw.depth, start.position, end.position,
-							sides[segment], sides[segment + 1], start.color, end.color);
+						const auto& previous = ribbon.points[segment == 0 ? 0 : segment - 1];
+						const auto& next = ribbon.points[std::min(segment + 2, segmentCount)];
+						appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .isBand = ribbonBand,
+							.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
+							.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
+							.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
+								normalizedCameraForward.z, 0.0f),
+							.nextUvBounds = Vector4(right.x, right.y, right.z, 0.0f) });
 					}
 					++m_renderedRibbons;
 					continue;

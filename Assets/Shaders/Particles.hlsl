@@ -797,7 +797,7 @@ void csCompact(uint lane : SV_GroupIndex)
 struct QuadInstance
 {
     float3 origin;
-    uint isBand;
+    uint isBand; // 0: billboard, 1: prepared band, 2: ribbon control points
     float3 rightOrEnd;
     float frameBlend;
     float3 upOrStartSide;
@@ -909,7 +909,18 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     if (instance.isBand != 0)
     {
         const float3 center = upperOrEnd ? instance.rightOrEnd : instance.origin;
-        const float3 side = upperOrEnd ? instance.endSide : instance.upOrStartSide;
+        float3 side = upperOrEnd ? instance.endSide : instance.upOrStartSide;
+        if (instance.isBand == 2)
+        {
+            // Ribbon instances carry adjacent positions, widths, and the camera basis in the unused UV fields.
+            const float3 tangent = upperOrEnd ? instance.endSide - instance.origin
+                : instance.rightOrEnd - instance.upOrStartSide;
+            const float3 perpendicular = cross(tangent, instance.uvBounds.xyz);
+            const float lengthSquared = dot(perpendicular, perpendicular);
+            side = (lengthSquared < 1e-10f ? instance.nextUvBounds.xyz
+                : perpendicular * rsqrt(lengthSquared))
+                * (0.5f * (upperOrEnd ? instance.uvOffset.y : instance.uvOffset.x));
+        }
         position = center + side * sideSign;
         output.color = upperOrEnd ? instance.endColor : instance.color;
         output.uv = float2(positiveSide ? 1.0f : 0.0f, upperOrEnd ? 1.0f : 0.0f);
@@ -924,9 +935,9 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     }
     output.position = all(isfinite(position))
         ? mul(float4(position, 1.0f), viewProjection) : float4(2.0f, 2.0f, 2.0f, 1.0f);
-    output.uvBounds = instance.uvBounds;
-    output.uvOffset = instance.uvOffset;
-    output.nextUvBounds = instance.nextUvBounds;
+    output.uvBounds = instance.isBand == 2 ? float4(0, 0, 1, 1) : instance.uvBounds;
+    output.uvOffset = instance.isBand == 2 ? float2(0, 0) : instance.uvOffset;
+    output.nextUvBounds = instance.isBand == 2 ? float4(0, 0, 1, 1) : instance.nextUvBounds;
     output.frameBlend = instance.frameBlend;
     return output;
 }
