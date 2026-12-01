@@ -1686,7 +1686,7 @@ namespace Engine
 		if (simulationDelta > 0.0f)
 		{
 			if (sampleEmitterMotion(deltaTime, worldMatrix))
-				m_gpuPendingMotion.localVelocity = m_emitterVelocity;
+				m_gpuPendingMotion.simulationVelocity = m_emitterVelocity;
 		}
 		else
 			resetEmitterMotion();
@@ -1715,10 +1715,12 @@ namespace Engine
 					const float span = static_cast<float>(distanceTime / simulationDelta);
 					const auto travel = movement * span;
 					const float distance = travel.Length();
-					const Vector3 startOffset = Vector3::TransformNormal(movement * startFromEnd, m_motionInverse);
-					const Vector3 localTravel = Vector3::TransformNormal(travel, m_motionInverse);
-					if (!std::isfinite(distance) || !isFinite(startOffset) || !isFinite(localTravel)
-						|| !isFinite(startOffset + localTravel))
+					const Vector3 startOffset = m_settings.localSpace
+						? Vector3::TransformNormal(movement * startFromEnd, m_motionInverse) : movement * startFromEnd;
+					const Vector3 simulationTravel = m_settings.localSpace
+						? Vector3::TransformNormal(travel, m_motionInverse) : travel;
+					if (!std::isfinite(distance) || !isFinite(startOffset) || !isFinite(simulationTravel)
+						|| !isFinite(startOffset + simulationTravel))
 					{
 						LOG_ERROR("[ParticleEffect] GPU emitter travel is not finite.");
 						resetEmitterMotion();
@@ -1727,7 +1729,7 @@ namespace Engine
 					{
 						m_gpuPendingMotion.distance = distance;
 						m_gpuPendingMotion.segmentStartOffset = startOffset;
-						m_gpuPendingMotion.segmentDelta = localTravel;
+						m_gpuPendingMotion.segmentDelta = simulationTravel;
 					}
 				}
 				window.activeTime = static_cast<float>(activeTime);

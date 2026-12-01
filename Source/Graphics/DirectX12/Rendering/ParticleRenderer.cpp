@@ -1365,7 +1365,7 @@ namespace Engine
 						static_cast<std::uint32_t>(settings.bursts.size()),
 						window.initial ? (0x80000000u | settings.burstCount) : 0u },
 					emitter.motion.segmentStartOffset, emitter.motion.distance, emitter.motion.segmentDelta,
-					settings.distancePerParticle, emitter.motion.localVelocity, settings.inheritVelocity };
+					settings.distancePerParticle, emitter.motion.simulationVelocity, settings.inheritVelocity };
 				if (!settingsUpload.write(std::as_bytes(std::span(&gpuSettings, 1)), settingsOffset)
 					|| (trails.get() && !trails.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)))
 					return false;
@@ -1393,7 +1393,8 @@ namespace Engine
 					Vector4(emitter.settings.initialRotationMin, emitter.settings.initialRotationMax,
 						emitter.settings.angularVelocityMin, emitter.settings.angularVelocityMax),
 					{ emitter.settings.randomInitial ? 1u : 0u, trails.get() ? 1u : 0u,
-						emitter.settings.trailEnabled ? 1u : 0u, state.needsTrailClear ? 1u : 0u },
+						emitter.settings.trailEnabled ? 1u : 0u,
+						(state.needsTrailClear ? 1u : 0u) | (settings.localSpace ? 0u : 8u) },
 				};
 				native->SetComputeRoot32BitConstants(0, 52, &constants, 0);
 				native->SetComputeRootUnorderedAccessView(1, particles.get()->GetGPUVirtualAddress());
@@ -1563,7 +1564,7 @@ namespace Engine
 						return false;
 					}
 					const GpuParticleDrawConstants drawConstants{
-						{ 0u, 1u, emitter.settings.flipbookColumns,
+						{ 0u, emitter.settings.localSpace ? 1u : 0u, emitter.settings.flipbookColumns,
 							emitter.settings.flipbookRows },
 						Vector4(right.x, right.y, right.z, worldScale),
 						Vector4(up.x, up.y, up.z, 0.0f),
@@ -1704,7 +1705,7 @@ namespace Engine
 				}
 				batch.uvDistortion = settings.uvDistortion;
 				batch.refractionPixels = settings.refractionPixels;
-				const auto& world = emitter.worldMatrix;
+				const Matrix world = settings.localSpace ? emitter.worldMatrix : Matrix::Identity;
 				const float worldScale = std::max({ Vector3(world._11, world._12, world._13).Length(),
 					Vector3(world._21, world._22, world._23).Length(), Vector3(world._31, world._32, world._33).Length() });
 				if (!std::isfinite(worldScale))

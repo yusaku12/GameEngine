@@ -86,6 +86,7 @@ static const uint trailStride = trailHeaderBytes + (trailPointCapacity + 1) * tr
 static const uint trailReset = 1u;
 static const uint trailAgePass = 2u;
 static const uint emissionSchedulePass = 4u;
+static const uint worldSimulation = 8u;
 
 struct GpuTrailPoint { float4 positionAge; float4 color; };
 struct GpuTrailHeader
@@ -345,7 +346,8 @@ void ageTrailsAndBuildFreeList(uint lane)
 GpuTrailPoint particleTrailPoint(GpuParticleState particle)
 {
     GpuTrailPoint tip;
-    tip.positionAge = float4(mul(float4(particle.positionAge.xyz, 1.0f), trailWorld).xyz, 0.0f);
+    tip.positionAge = float4((simulationFlags.w & worldSimulation) != 0
+        ? particle.positionAge.xyz : mul(float4(particle.positionAge.xyz, 1.0f), trailWorld).xyz, 0.0f);
     tip.color = particle.evaluatedColor;
     return tip;
 }
@@ -616,10 +618,25 @@ void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float3 helper = abs(axis.y) < 0.999f ? float3(0, 1, 0) : float3(1, 0, 0);
         const float3 tangent = normalize(cross(axis, helper));
         const float3 bitangent = cross(axis, tangent);
-        const float3 velocityDirection = normalize(axis * coneZ
+        float3 velocityDirection = normalize(axis * coneZ
             + tangent * (coneRadial * cos(coneAzimuth))
             + bitangent * (coneRadial * sin(coneAzimuth)));
 
+        if ((simulationFlags.w & worldSimulation) != 0)
+        {
+            position = mul(float4(position, 1.0f), trailWorld).xyz;
+            velocityDirection = mul(float4(velocityDirection, 0.0f), trailWorld).xyz;
+            const float directionLengthSquared = dot(velocityDirection, velocityDirection);
+            if (!isfinite(directionLengthSquared) || directionLengthSquared < 1e-8f
+                || !all(isfinite(position)))
+            {
+                particle.positionAge.w = -1.0f;
+                particle.randomData.y = 0;
+                simulationParticles[index] = particle;
+                return;
+            }
+            velocityDirection *= rsqrt(directionLengthSquared);
+        }
         if (motionDistance > 0.0f)
         {
             const uint2 distanceBirths = simulationScheduler.Load2(28);

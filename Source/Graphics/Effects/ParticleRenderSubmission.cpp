@@ -210,8 +210,6 @@ namespace Engine
 	{
 		if (!settings.meshPath.empty())
 			return "GPU simulation does not support Mesh particles.";
-		if (!settings.localSpace)
-			return "GPU simulation currently requires Local Space.";
 		if (settings.prewarm)
 			return "GPU simulation does not support prewarm.";
 		if (!gpuSortingSupported() && (settings.trailEnabled || settings.blendMode != ParticleBlendMode::Additive
@@ -253,12 +251,57 @@ namespace Engine
 			|| (emitter.motion.distance > 0.0f && (emitter.deltaTime <= 0.0f || settings.distancePerParticle <= 0.0f))
 			|| !isFinite(emitter.motion.segmentStartOffset) || !isFinite(emitter.motion.segmentDelta)
 			|| !isFinite(emitter.motion.segmentStartOffset + emitter.motion.segmentDelta)
-			|| !isFinite(emitter.motion.localVelocity)
-			|| !isFinite(emitter.motion.localVelocity * settings.inheritVelocity)
+			|| !isFinite(emitter.motion.simulationVelocity)
+			|| !isFinite(emitter.motion.simulationVelocity * settings.inheritVelocity)
 			|| !isFinite(emitter.worldMatrix))
 		{
 			LOG_ERROR("[ParticleEffect] GPU emitter submission contains invalid state.");
 			return false;
+		}
+		if (!settings.localSpace && (window.maySpawn(settings) || emitter.motion.distance > 0.0f))
+		{
+			const float determinant = emitter.worldMatrix.Determinant();
+			if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
+			{
+				LOG_ERROR("[ParticleEffect] GPU world-space emission requires an invertible emitter transform.");
+				return false;
+			}
+			const Matrix inverse = emitter.worldMatrix.Invert();
+			const double inverseNormSquared =
+				static_cast<double>(inverse._11) * inverse._11 + static_cast<double>(inverse._12) * inverse._12
+				+ static_cast<double>(inverse._13) * inverse._13 + static_cast<double>(inverse._21) * inverse._21
+				+ static_cast<double>(inverse._22) * inverse._22 + static_cast<double>(inverse._23) * inverse._23
+				+ static_cast<double>(inverse._31) * inverse._31 + static_cast<double>(inverse._32) * inverse._32
+				+ static_cast<double>(inverse._33) * inverse._33;
+			if (!std::isfinite(inverseNormSquared) || inverseNormSquared > 25000000.0)
+			{
+				LOG_ERROR("[ParticleEffect] GPU world-space emission transform is too close to singular.");
+				return false;
+			}
+			const double shapeExtent = std::max({ static_cast<double>(std::abs(settings.shapeRadius)),
+				static_cast<double>(std::abs(settings.boxExtents.x)), static_cast<double>(std::abs(settings.boxExtents.y)),
+				static_cast<double>(std::abs(settings.boxExtents.z)) });
+			const double matrixExtent = std::max({ std::abs(static_cast<double>(emitter.worldMatrix._11)),
+				std::abs(static_cast<double>(emitter.worldMatrix._12)), std::abs(static_cast<double>(emitter.worldMatrix._13)),
+				std::abs(static_cast<double>(emitter.worldMatrix._21)), std::abs(static_cast<double>(emitter.worldMatrix._22)),
+				std::abs(static_cast<double>(emitter.worldMatrix._23)), std::abs(static_cast<double>(emitter.worldMatrix._31)),
+				std::abs(static_cast<double>(emitter.worldMatrix._32)), std::abs(static_cast<double>(emitter.worldMatrix._33)) });
+			const double safeMagnitude = static_cast<double>((std::numeric_limits<float>::max)()) / 16.0;
+			if (!std::isfinite(shapeExtent) || matrixExtent > std::sqrt(safeMagnitude / 3.0)
+				|| shapeExtent * matrixExtent > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.worldMatrix._41)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.worldMatrix._42)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.worldMatrix._43)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentStartOffset.x)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentStartOffset.y)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentStartOffset.z)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentDelta.x)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentDelta.y)) > safeMagnitude
+				|| std::abs(static_cast<double>(emitter.motion.segmentDelta.z)) > safeMagnitude)
+			{
+				LOG_ERROR("[ParticleEffect] GPU world-space emission transform or shape is too large.");
+				return false;
+			}
 		}
 		const std::scoped_lock lock(m_mutex);
 		const auto existing = std::find_if(m_pendingGpuEmitters.begin(), m_pendingGpuEmitters.end(),

@@ -113,7 +113,7 @@ namespace Engine
 	{
 		Vector3 segmentStartOffset = Vector3::Zero;
 		Vector3 segmentDelta = Vector3::Zero;
-		Vector3 localVelocity = Vector3::Zero;
+		Vector3 simulationVelocity = Vector3::Zero;
 		float distance = 0.0f;
 		bool resetDistance = false;
 	};
