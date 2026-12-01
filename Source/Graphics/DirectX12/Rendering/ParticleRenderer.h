@@ -206,6 +206,7 @@ namespace Engine
 		{
 			std::uint64_t geometry;
 			std::array<std::uint32_t, 4> selection;
+			std::uint64_t meshGeometry;
 			D3D12_DRAW_ARGUMENTS draw;
 			float depth;
 			std::uint32_t ordinal;
@@ -221,6 +222,7 @@ namespace Engine
 			Matrix world;
 			Vector4 sizeScale, orientation, scrollTiming, atlasInset;
 			std::array<std::uint32_t, 4> flipbook, sequence;
+			std::array<std::uint32_t, 4> mesh;
 		};
 		struct SortedEmitterRange
 		{

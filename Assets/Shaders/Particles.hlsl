@@ -1028,11 +1028,12 @@ float4 psMain(PixelInput input) : SV_TARGET
     return color;
 }
 
-// Indirect layout: root SRV address, four root constants, DRAW arguments, sort metadata.
+// Indirect layout: particle SRV, four root constants, mesh SRV, DRAW arguments, sort metadata.
 struct ParticleCommand
 {
     uint2 geometry;
     uint4 selection;
+    uint2 meshGeometry;
     uint4 draw;
     float depth;
     uint ordinal;
@@ -1056,6 +1057,7 @@ struct ParticleEmitterDraw
     float4 atlasInset;
     uint4 flipbook;
     uint4 sequence;
+    uint4 mesh; // GPU vertex address, vertex count
 };
 
 struct ParticleMeshInstance
@@ -1090,6 +1092,7 @@ StructuredBuffer<ParticleMaterial> particleMaterials : register(t11);
 StructuredBuffer<ParticleEmitterDraw> particleEmitters : register(t12);
 StructuredBuffer<ParticleFrame> particleFrames : register(t13);
 ByteAddressBuffer sortTrails : register(t14);
+ByteAddressBuffer particleMeshGeometry : register(t16);
 Texture2D sortedTextures[] : register(t0, space1);
 
 cbuffer ParticleSortConstants : register(b11)
@@ -1176,9 +1179,11 @@ void csSortParticles(uint index : SV_DispatchThreadID)
             command.depth = dot(center - particleEye.xyz, particleForward.xyz);
             if (isfinite(command.depth))
             {
+                const uint4 mesh = particleEmitters[sortGeometry.z].mesh;
                 command.geometry = sortGeometry.xy;
-                command.selection = uint4(slot, 2u, sortParameters.w, sortGeometry.z);
-                command.draw = uint4(6u, 1u, 0u, 0u);
+                command.meshGeometry = mesh.z != 0 ? mesh.xy : sortGeometry.xy;
+                command.selection = uint4(slot, mesh.z != 0 ? 4u : 2u, sortParameters.w, sortGeometry.z);
+                command.draw = uint4(mesh.z != 0 ? mesh.z : 6u, 1u, 0u, 0u);
             }
         }
         particleCommands[destination] = command;
@@ -1225,6 +1230,7 @@ void csSortParticles(uint index : SV_DispatchThreadID)
             if (isfinite(command.depth))
             {
                 command.geometry = sortGeometry.xy;
+                command.meshGeometry = sortGeometry.xy;
                 command.selection = uint4(index, 3u, sortParameters.w + segment.blend, 0u);
                 command.draw = uint4(6u, 1u, 0u, 0u);
             }
@@ -1404,6 +1410,23 @@ PixelInput vsSorted(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     {
         quad.uvBounds = float4(0, 0, 1, 1);
         quad.nextUvBounds = quad.uvBounds;
+    }
+    if (particleSelection.y == 4)
+    {
+        const ParticleMeshVertex meshVertex = particleMeshGeometry.Load<ParticleMeshVertex>(vertex * 20);
+        MeshVertexInput input;
+        input.position = meshVertex.position;
+        input.uv = meshVertex.uv;
+        input.instancePosition = quad.origin;
+        input.instanceRight = quad.rightOrEnd * 2.0f;
+        input.instanceUp = quad.upOrStartSide * 2.0f;
+        input.instanceNormal = normalize(cross(right, up)) * (size * 2.0f);
+        input.color = quad.color;
+        input.uvBounds = quad.uvBounds;
+        input.uvOffset = quad.uvOffset;
+        input.nextUvBounds = quad.nextUvBounds;
+        input.frameBlend = quad.frameBlend;
+        return vsMesh(input);
     }
     return expandQuad(vertex, quad);
 }

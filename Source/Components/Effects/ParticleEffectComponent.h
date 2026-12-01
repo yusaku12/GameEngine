@@ -37,8 +37,16 @@ namespace Engine
 		void setPaused(bool paused) noexcept;
 		/** @brief Returns whether the effect is emitting. */
 		bool isPlaying() const noexcept { return m_emitting; }
-		/** @brief Returns whether emission, particles, or fading trails remain. */
-		bool isAlive() const noexcept { return m_emitting || !m_particles.empty() || m_activeTrails != 0; }
+		/** @brief Returns whether emission, particles, or fading trails may remain.
+		 * @details GPU particle lifetime is estimated conservatively without a readback.
+		 */
+		bool isAlive() const noexcept
+		{
+			return m_emitting || !m_particles.empty() || m_activeTrails != 0
+				|| (m_settings.simulationBackend == ParticleSimulationBackend::GPU && !m_previewActive
+					&& ParticleRenderSubmissionQueue::instance().gpuSimulationFallbackReason(m_settings) == nullptr
+					&& m_gpuLiveTimeRemaining > 0.0);
+		}
 		/** @brief Submits the current particles and trails without advancing simulation. */
 		void submitRenderData();
 		/** @brief Starts a fresh, editor-only preview. */
