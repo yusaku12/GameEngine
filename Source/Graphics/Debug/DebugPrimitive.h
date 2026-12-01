@@ -54,16 +54,6 @@ namespace Engine
 		void drawLines(std::span<const Line> lines);
 
 		/**
-		 * @brief XZ平面のGridを提出する。
-		 * @param center Gridの中心座標
-		 * @param width Gridの幅
-		 * @param depth Gridの奥行き
-		 * @param step Gridの間隔 (デフォルトは1.0f)
-		 * @param color Gridの色 (デフォルトは灰色)
-		 */
-		void drawGrid(const Vector3& center, float width, float depth, float step = 1.0f, const Color& color = Color(0.5f, 0.5f, 0.5f, 1.0f));
-
-		/**
 		 * @brief Wire Sphereを提出する。
 		 * @param world Sphereのワールド行列
 		 * @param radius Sphereの半径
@@ -80,15 +70,6 @@ namespace Engine
 		void drawBox(const Matrix& world, const Vector3& extents, const Color& color = Color(0.0f, 1.0f, 0.0f, 1.0f));
 
 		/**
-		 * @brief Y軸方向のWire Cylinderを提出する。
-		 * @param world Cylinderのワールド行列
-		 * @param radius Cylinderの半径
-		 * @param height Cylinderの高さ
-		 * @param color Cylinderの色 (デフォルトは緑)
-		 */
-		void drawCylinder(const Matrix& world, float radius, float height, const Color& color = Color(0.0f, 1.0f, 0.0f, 1.0f));
-
-		/**
 		 * @brief Y軸方向のWire Capsuleを提出する。
 		 * @param world Capsuleのワールド行列
 		 * @param radius Capsuleの半径
@@ -96,11 +77,6 @@ namespace Engine
 		 * @param color Capsuleの色 (デフォルトは緑)
 		 */
 		void drawCapsule(const Matrix& world, float radius, float halfHeight, const Color& color = Color(0.0f, 1.0f, 0.0f, 1.0f));
-
-		/**
-		 * @brief 未描画の要求を破棄する。
-		 */
-		void clear() noexcept;
 
 	private:
 
@@ -132,7 +108,6 @@ namespace Engine
 		{
 			Sphere,
 			Box,
-			Cylinder,
 			Capsule,
 			Count
 		};
@@ -149,10 +124,8 @@ namespace Engine
 		 * @brief 描画要求の構造体
 		 */
 		using LineRequest = Line;
-		struct GridRequest { Vector3 center; float width; float depth; float step; Color color; };
 		struct SphereRequest { Matrix world; float radius; Color color; };
 		struct BoxRequest { Matrix world; Vector3 extents; Color color; };
-		struct CylinderRequest { Matrix world; float radius; float height; Color color; };
 		struct CapsuleRequest { Matrix world; float radius; float halfHeight; Color color; };
 
 		/**
@@ -161,10 +134,8 @@ namespace Engine
 		struct Requests
 		{
 			std::vector<LineRequest> lines;
-			std::vector<GridRequest> grids;
 			std::vector<SphereRequest> spheres;
 			std::vector<BoxRequest> boxes;
-			std::vector<CylinderRequest> cylinders;
 			std::vector<CapsuleRequest> capsules;
 
 			/**

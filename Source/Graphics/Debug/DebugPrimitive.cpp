@@ -62,26 +62,22 @@ namespace Engine
 
 	bool DebugPrimitive::Requests::empty() const noexcept
 	{
-		return lines.empty() && grids.empty() && spheres.empty() && boxes.empty() && cylinders.empty() && capsules.empty();
+		return lines.empty() && spheres.empty() && boxes.empty() && capsules.empty();
 	}
 
 	void DebugPrimitive::Requests::clear() noexcept
 	{
 		lines.clear();
-		grids.clear();
 		spheres.clear();
 		boxes.clear();
-		cylinders.clear();
 		capsules.clear();
 	}
 
 	void DebugPrimitive::Requests::swap(Requests& other) noexcept
 	{
 		lines.swap(other.lines);
-		grids.swap(other.grids);
 		spheres.swap(other.spheres);
 		boxes.swap(other.boxes);
-		cylinders.swap(other.cylinders);
 		capsules.swap(other.capsules);
 	}
 
@@ -94,10 +90,8 @@ namespace Engine
 	DebugPrimitive::DebugPrimitive()
 	{
 		m_pending.lines.reserve(2048);
-		m_pending.grids.reserve(16);
 		m_pending.spheres.reserve(128);
 		m_pending.boxes.reserve(128);
-		m_pending.cylinders.reserve(128);
 		m_pending.capsules.reserve(128);
 		m_vertices.reserve(INITIAL_VERTEX_CAPACITY);
 	}
@@ -136,30 +130,6 @@ namespace Engine
 					m_pending.lines.push_back(line);
 	}
 
-	void DebugPrimitive::drawGrid(const Vector3& center, const float width, const float depth, float step, const Color& color)
-	{
-		if (!isFinite(center) || !isFinite(color)
-			|| !std::isfinite(width) || !std::isfinite(depth) || !std::isfinite(step)
-			|| width <= 0.0f || depth <= 0.0f)
-		{
-			LOG_WARNING("[DebugPrimitive] Grid request has invalid dimensions or position.");
-			return;
-		}
-		if (step <= 0.0f)
-			step = 1.0f;
-
-		const double maxIntervals = static_cast<double>((std::numeric_limits<std::size_t>::max)() - 1);
-		if (static_cast<double>(width) / step >= maxIntervals
-			|| static_cast<double>(depth) / step >= maxIntervals)
-		{
-			LOG_WARNING("[DebugPrimitive] Grid request exceeds the supported line count.");
-			return;
-		}
-
-		const std::scoped_lock lock(m_mutex);
-		m_pending.grids.push_back({ center, width, depth, step, color });
-	}
-
 	void DebugPrimitive::drawSphere(const Matrix& world, const float radius, const Color& color)
 	{
 		if (!isFinite(world) || !isFinite(color) || !std::isfinite(radius) || radius <= 0.0f)
@@ -183,18 +153,6 @@ namespace Engine
 		m_pending.boxes.push_back({ world, extents, color });
 	}
 
-	void DebugPrimitive::drawCylinder(const Matrix& world, const float radius, const float height, const Color& color)
-	{
-		if (!isFinite(world) || !isFinite(color) || !std::isfinite(radius) || !std::isfinite(height)
-			|| radius <= 0.0f || height <= 0.0f)
-		{
-			LOG_WARNING("[DebugPrimitive] Cylinder request contains invalid values.");
-			return;
-		}
-		const std::scoped_lock lock(m_mutex);
-		m_pending.cylinders.push_back({ world, radius, height, color });
-	}
-
 	void DebugPrimitive::drawCapsule(const Matrix& world, const float radius, const float halfHeight, const Color& color)
 	{
 		if (!isFinite(world) || !isFinite(color) || !std::isfinite(radius) || !std::isfinite(halfHeight)
@@ -205,12 +163,6 @@ namespace Engine
 		}
 		const std::scoped_lock lock(m_mutex);
 		m_pending.capsules.push_back({ world, radius, halfHeight, color });
-	}
-
-	void DebugPrimitive::clear() noexcept
-	{
-		const std::scoped_lock lock(m_mutex);
-		m_pending.clear();
 	}
 
 	bool DebugPrimitive::initialize(DX12Device& device, const DX12Fence& fence)
@@ -247,7 +199,10 @@ namespace Engine
 
 		m_pipeline.finalize();
 		m_shapePipeline.finalize();
-		clear();
+		{
+			const std::scoped_lock lock(m_mutex);
+			m_pending.clear();
+		}
 		m_renderRequests.clear();
 		m_vertices.clear();
 		m_instances.clear();
@@ -406,11 +361,6 @@ namespace Engine
 		{
 			std::erase_if(m_renderRequests.lines, [&frustum](const LineRequest& line)
 				{ return !DebugPrimitiveCulling::isVisibleLine(frustum, line.start, line.end); });
-			std::erase_if(m_renderRequests.grids, [&frustum](const GridRequest& grid)
-				{
-					return !DebugPrimitiveCulling::isVisibleBox(frustum, Matrix::CreateTranslation(grid.center),
-						Vector3(grid.width * 0.5f, 0.0f, grid.depth * 0.5f));
-				});
 			std::erase_if(m_renderRequests.spheres, [&frustum](const SphereRequest& sphere)
 				{
 					return !DebugPrimitiveCulling::isVisibleBox(frustum, sphere.world,
@@ -418,11 +368,6 @@ namespace Engine
 				});
 			std::erase_if(m_renderRequests.boxes, [&frustum](const BoxRequest& box)
 				{ return !DebugPrimitiveCulling::isVisibleBox(frustum, box.world, box.extents); });
-			std::erase_if(m_renderRequests.cylinders, [&frustum](const CylinderRequest& cylinder)
-				{
-					return !DebugPrimitiveCulling::isVisibleBox(frustum, cylinder.world,
-						Vector3(cylinder.radius, cylinder.height * 0.5f, cylinder.radius));
-				});
 			std::erase_if(m_renderRequests.capsules, [&frustum](const CapsuleRequest& capsule)
 				{
 					return !DebugPrimitiveCulling::isVisibleBox(frustum, capsule.world,
@@ -445,29 +390,12 @@ namespace Engine
 			return false;
 		}
 
-		for (const GridRequest& grid : m_renderRequests.grids)
-		{
-			const double xLineCount = std::floor(static_cast<double>(grid.width) / static_cast<double>(grid.step)) + 1.0;
-			const double zLineCount = std::floor(static_cast<double>(grid.depth) / static_cast<double>(grid.step)) + 1.0;
-			if (!std::isfinite(xLineCount) || !std::isfinite(zLineCount)
-				|| xLineCount < 1.0 || zLineCount < 1.0
-				|| xLineCount > static_cast<double>(maxVertexCount / 2)
-				|| zLineCount > static_cast<double>(maxVertexCount / 2)
-				|| xLineCount + zLineCount > static_cast<double>((maxVertexCount - estimate) / 2))
-			{
-				LOG_ERROR("[DebugPrimitive] Grid vertex count exceeds DirectX 12 draw limits.");
-				return false;
-			}
-
-			estimate += (static_cast<std::size_t>(xLineCount) + static_cast<std::size_t>(zLineCount)) * 2;
-		}
-
 		try
 		{
 			m_vertices.reserve(estimate);
 			std::size_t instanceCount = 0;
 			for (const std::size_t count : { m_renderRequests.spheres.size(), m_renderRequests.boxes.size(),
-				m_renderRequests.cylinders.size(), m_renderRequests.capsules.size() })
+				m_renderRequests.capsules.size() })
 			{
 				if (count > maxVertexCount - instanceCount)
 				{
@@ -497,28 +425,6 @@ namespace Engine
 		for (const LineRequest& line : m_renderRequests.lines)
 			appendLine(line.start, line.end, line.color);
 
-		for (const GridRequest& grid : m_renderRequests.grids)
-		{
-			const float halfWidth = grid.width * 0.5f;
-			const float halfDepth = grid.depth * 0.5f;
-			const std::size_t xLineCount = static_cast<std::size_t>(
-				std::floor(static_cast<double>(grid.width) / static_cast<double>(grid.step))) + 1;
-			const std::size_t zLineCount = static_cast<std::size_t>(
-				std::floor(static_cast<double>(grid.depth) / static_cast<double>(grid.step))) + 1;
-			for (std::size_t index = 0; index < xLineCount; ++index)
-			{
-				const float x = grid.center.x - halfWidth + static_cast<float>(index) * grid.step;
-				appendLine({ x, grid.center.y, grid.center.z - halfDepth },
-					{ x, grid.center.y, grid.center.z + halfDepth }, grid.color);
-			}
-			for (std::size_t index = 0; index < zLineCount; ++index)
-			{
-				const float z = grid.center.z - halfDepth + static_cast<float>(index) * grid.step;
-				appendLine({ grid.center.x - halfWidth, grid.center.y, z },
-					{ grid.center.x + halfWidth, grid.center.y, z }, grid.color);
-			}
-		}
-
 		const auto rangeFor = [this](const ShapeKind kind) -> ShapeRange&
 			{ return m_shapeRanges[static_cast<std::size_t>(kind)]; };
 		const auto beginRange = [this, &rangeFor](const ShapeKind kind)
@@ -533,11 +439,6 @@ namespace Engine
 		for (const BoxRequest& box : m_renderRequests.boxes)
 			m_instances.push_back({ box.world, box.color,{ box.extents.x, box.extents.y, box.extents.z, 0.0f } });
 		endRange(ShapeKind::Box);
-		beginRange(ShapeKind::Cylinder);
-		for (const CylinderRequest& cylinder : m_renderRequests.cylinders)
-			m_instances.push_back({ cylinder.world, cylinder.color,
-				{ cylinder.radius, cylinder.height * 0.5f, cylinder.radius, 0.0f } });
-		endRange(ShapeKind::Cylinder);
 		beginRange(ShapeKind::Capsule);
 		for (const CapsuleRequest& capsule : m_renderRequests.capsules)
 			m_instances.push_back({ capsule.world, capsule.color,
@@ -610,17 +511,6 @@ namespace Engine
 			for (const auto& edge : boxEdges)
 				appendLine(corners[edge[0]], corners[edge[1]]);
 			endRange(ShapeKind::Box);
-
-			beginRange(ShapeKind::Cylinder);
-			appendCircle(-1.0f, 0.0f);
-			appendCircle(1.0f, 0.0f);
-			for (std::uint32_t side = 0; side < 4; ++side)
-			{
-				const float angle = DirectX::XM_PIDIV2 * static_cast<float>(side);
-				appendLine({ std::sin(angle), -1.0f, std::cos(angle) },
-					{ std::sin(angle), 1.0f, std::cos(angle) });
-			}
-			endRange(ShapeKind::Cylinder);
 
 			beginRange(ShapeKind::Capsule);
 			appendCircle(0.0f, -1.0f);

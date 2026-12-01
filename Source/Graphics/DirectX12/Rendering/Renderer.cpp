@@ -89,7 +89,6 @@ namespace Engine
 		if (!finalize())
 			return false;
 		m_mode = mode;
-		m_editorOverlayEnabled = mode == ExecutionMode::Editor;
 		m_runtimeUiEnabled = enableRuntimeUi;
 
 		const auto rollbackInitialization = [this]
@@ -992,8 +991,6 @@ namespace Engine
 		nativeCommandList->OMSetRenderTargets(1, &renderTargetView, FALSE, &m_depthStencilView.native);
 		nativeCommandList->RSSetViewports(1, &viewport);
 		nativeCommandList->RSSetScissorRects(1, &scissorRect);
-		if (hasCameraView && m_mode == ExecutionMode::Editor && m_editorOverlayEnabled)
-			DebugPrimitive::instance().drawGrid(Vector3::Zero, 20.0f, 20.0f, 1.0f);
 		const CameraFrustum debugFrustum = hasCameraView
 			? CameraUtils::buildWorldFrustum(m_viewProjection, Matrix::Identity) : CameraFrustum{};
 		if (!DebugPrimitive::instance().render(finishList, frameIndex, m_viewProjection, debugFrustum, hasCameraView))

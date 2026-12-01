@@ -95,9 +95,6 @@ namespace Engine
 		bool initialize(HWND hwnd, std::uint32_t width, std::uint32_t height,
 			ExecutionMode mode = ExecutionMode::Editor, bool enableRuntimeUi = true);
 
-		/** @brief Shows editor grid overlays only in editing frames. */
-		void setEditorOverlayEnabled(bool enabled) noexcept { m_editorOverlayEnabled = enabled; }
-
 		/**
 		 * @brief GPU 完了を待機して描画リソースを安全に解放する
 		 * @return 解放に成功した場合は true
@@ -242,7 +239,6 @@ namespace Engine
 	private:
 
 		ExecutionMode m_mode = ExecutionMode::Editor;
-		bool m_editorOverlayEnabled = true;
 		bool m_runtimeUiEnabled = true;
 		/** @brief Tracks every scene resource as soon as its GPU command lists are submitted. */
 		bool markSceneSubmitted(std::uint32_t frameIndex, std::uint64_t fenceValue,

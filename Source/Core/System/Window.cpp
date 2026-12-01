@@ -63,7 +63,6 @@ namespace Engine
 
 	void Window::render()
 	{
-		m_renderer.setEditorOverlayEnabled(!GameSession::instance().isPlaying());
 		if (!m_renderer.render())
 		{
 			LOG_ERROR("[Window] 描画に失敗しました");
