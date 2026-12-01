@@ -296,7 +296,7 @@ namespace Engine
 			return false;
 		}
 
-		static_assert(sizeof(QuadInstance) == 128 && offsetof(QuadInstance, isBand) == 12
+		static_assert(sizeof(QuadInstance) == 128 && offsetof(QuadInstance, geometryKind) == 12
 			&& offsetof(QuadInstance, rightOrEnd) == 16 && offsetof(QuadInstance, frameBlend) == 28
 			&& offsetof(QuadInstance, upOrStartSide) == 32 && offsetof(QuadInstance, endSide) == 44
 			&& offsetof(QuadInstance, uvOffset) == 56 && offsetof(QuadInstance, color) == 64
@@ -947,7 +947,7 @@ namespace Engine
 						LOG_ERROR("[ParticleEffect] Trail side vector is invalid.");
 						return false;
 					}
-					appendBand(trail.blendMode, draw.depth, { .origin = trail.start, .isBand = 1,
+					appendBand(trail.blendMode, draw.depth, { .origin = trail.start, .geometryKind = QuadGeometryKind::Band,
 						.rightOrEnd = trail.end, .upOrStartSide = startSide, .endSide = endSide,
 						.color = trail.startColor, .endColor = trail.endColor });
 					++m_renderedTrails;
@@ -955,7 +955,6 @@ namespace Engine
 				}
 				if (draw.kind == DrawItem::Kind::Ribbon)
 				{
-					constexpr std::uint32_t ribbonBand = 2;
 					const ParticleRenderRibbon& ribbon = m_ribbons[draw.index];
 					const std::size_t segmentCount = ribbon.points.size() - 1;
 					if (segmentCount > MAX_QUAD_INSTANCES - m_quadInstances.size())
@@ -987,7 +986,7 @@ namespace Engine
 						const auto& end = ribbon.points[segment + 1];
 						const auto& previous = ribbon.points[segment == 0 ? 0 : segment - 1];
 						const auto& next = ribbon.points[std::min(segment + 2, segmentCount)];
-						appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .isBand = ribbonBand,
+						appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .geometryKind = QuadGeometryKind::Ribbon,
 							.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
 							.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
 							.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
@@ -1120,16 +1119,30 @@ namespace Engine
 					LOG_ERROR("[ParticleEffect] Particle stretch is invalid.");
 					return false;
 				}
-				const float cosine = std::cos(particle.rotation);
-				const float sine = std::sin(particle.rotation);
-				const Vector3 rotatedRight = (particleRight * cosine + particleUp * sine)
-					* (particle.size * particle.sizeScale.x * 0.5f);
-				const Vector3 rotatedUp = (particleUp * cosine - particleRight * sine)
-					* (particle.size * particle.sizeScale.y * heightScale * 0.5f);
-				if (!isFinite(rotatedRight) || !isFinite(rotatedUp))
+				if (!isFinite(particleRight) || !isFinite(particleUp))
 				{
 					LOG_ERROR("[ParticleEffect] Particle quad basis is invalid.");
 					return false;
+				}
+				const float width = particle.size * particle.sizeScale.x * 0.5f;
+				const float height = particle.size * particle.sizeScale.y * heightScale * 0.5f;
+				// Keep the CPU's argument reduction and overflow checks for extreme values.
+				const bool gpuRotation = resolved->mesh == nullptr && std::abs(particle.rotation) <= 1024.0f
+					&& std::isfinite(width) && std::isfinite(height)
+					&& width <= 1e30f && height <= 1e30f;
+				Vector3 rotatedRight = Vector3::Zero;
+				Vector3 rotatedUp = Vector3::Zero;
+				if (!gpuRotation)
+				{
+					const float cosine = std::cos(particle.rotation);
+					const float sine = std::sin(particle.rotation);
+					rotatedRight = (particleRight * cosine + particleUp * sine) * width;
+					rotatedUp = (particleUp * cosine - particleRight * sine) * height;
+					if (!isFinite(rotatedRight) || !isFinite(rotatedUp))
+					{
+						LOG_ERROR("[ParticleEffect] Particle quad basis is invalid.");
+						return false;
+					}
 				}
 				Vector2 uvMin = resolved->textured ? particle.uvMin : Vector2::Zero;
 				Vector2 uvMax = resolved->textured ? particle.uvMax : Vector2::One;
@@ -1179,8 +1192,11 @@ namespace Engine
 					LOG_ERROR("[ParticleEffect] Particle vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
 					return false;
 				}
-				m_quadInstances.push_back({ .origin = particle.position, .rightOrEnd = rotatedRight,
-					.frameBlend = particle.frameBlend, .upOrStartSide = rotatedUp,
+				m_quadInstances.push_back({ .origin = particle.position,
+					.geometryKind = gpuRotation ? QuadGeometryKind::RotatedBillboard : QuadGeometryKind::Billboard,
+					.rightOrEnd = gpuRotation ? particleRight : rotatedRight,
+					.frameBlend = particle.frameBlend, .upOrStartSide = gpuRotation ? particleUp : rotatedUp,
+					.endSide = gpuRotation ? Vector3(width, height, particle.rotation) : Vector3::Zero,
 					.uvOffset = particle.uvOffset, .color = particle.color,
 					.uvBounds = bounds, .nextUvBounds = nextBounds });
 				++m_batches.back().instanceCount;
