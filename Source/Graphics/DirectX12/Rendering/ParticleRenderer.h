@@ -75,7 +75,7 @@ namespace Engine
 		struct QuadInstance
 		{
 			Vector3 origin;
-			std::uint32_t isBand = 0;
+			std::uint32_t isBand = 0; // 0: billboard, 1: prepared band, 2: ribbon control points
 			Vector3 rightOrEnd;
 			float frameBlend = 0.0f;
 			Vector3 upOrStartSide;
