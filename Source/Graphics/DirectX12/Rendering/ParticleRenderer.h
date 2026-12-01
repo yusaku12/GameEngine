@@ -72,10 +72,13 @@ namespace Engine
 		bool markSubmitted(std::uint32_t frameIndex, std::uint64_t fenceValue);
 
 	private:
+		// Value 2 is reserved for ribbon control-point geometry.
+		enum class QuadGeometryKind : std::uint32_t { Billboard = 0, Band = 1, RotatedBillboard = 3 };
+
 		struct QuadInstance
 		{
 			Vector3 origin;
-			std::uint32_t isBand = 0;
+			QuadGeometryKind geometryKind = QuadGeometryKind::Billboard;
 			Vector3 rightOrEnd;
 			float frameBlend = 0.0f;
 			Vector3 upOrStartSide;
