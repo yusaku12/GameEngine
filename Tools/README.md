@@ -13,6 +13,66 @@ MSBuild .\GameEngine.sln /m /p:Configuration=Debug /p:Platform=x64
 MSBuild .\GameEngine.sln /m /p:Configuration=Release /p:Platform=x64
 ```
 
+## FidelityFX SDK と FSR 3 Upscaling
+
+DirectX 12 の FSR 3 Upscaling には FidelityFX SDK 2.4.0 が必要です。初回ビルド前に、
+リポジトリのルートから次のスクリプトを実行して公式 SDK アーカイブを
+`Build\FidelityFX-SDK` へ展開してください。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tools\Graphics\install_fidelityfx.ps1
+```
+
+Debug/Release のビルドは SDK のヘッダーと DX12 ランタイム DLL を確認します。
+ビルド後、署名済み `amd_fidelityfx_loader_dx12.dll` と
+`amd_fidelityfx_upscaler_dx12.dll`、SDK のライセンス文書が実行ファイルの隣へコピーされます。
+SDK と署名済みバイナリのライセンス条件に従ってください。SDK を別の場所へ配置する場合は
+MSBuild の `FidelityFXSdkRoot` プロパティでルートを指定できます。
+
+実行時は Renderer の FSR 3 Upscaling を有効にし、Quality、Balanced、Performance、
+Ultra Performance から品質を選択します。FSR は Deferred Rendering と全画面の透視投影
+カメラを必要とし、使用中は内蔵 Temporal AA を無効にして SDK のレンダー解像度、
+ジッター、モーションベクターを使います。Forward Rendering、正投影カメラ、
+部分ビューポートでは使用できません。
+
+Game ビューのリサイズ要求は次フレームでリソースへ反映し、現在フレームの表示用
+ビューポートには実際に確保済みの画像寸法を使用します。Play 開始・停止やドッキングで
+表示サイズが変わっても、FSR 出力と表示先を同じ寸法で扱います。FSR のフレーム時間には
+シミュレーション停止中も進む実時間を使用し、SDK の警告・エラー本文もログへ記録します。
+
+### CACAO（環境遮蔽）
+
+CACAO は SDK 2.4.0 の配布対象ではないため、公式 FidelityFX SDK 1.1.4 の
+CACAO 1.4.0 と DX12 バックエンドを `Build\FidelityFX-CACAO-SDK` に分離して使用します。
+FSR の SDK や DLL は置き換えません。初回のエンジンビルドでは
+`Tools\Graphics\install_cacao.ps1` を自動実行し、CACAO だけのシェーダーと静的ライブラリを
+現在の構成でビルドします。Visual Studio 2026 と同梱 CMake、インターネット接続が必要です。
+手動で準備する場合は次のコマンドを実行してください。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tools\Graphics\install_cacao.ps1 -Configuration Debug
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Tools\Graphics\install_cacao.ps1 -Configuration Release
+```
+
+Renderer Statistics の **CACAO Ambient Occlusion** で有効化します。初期値は OFF です。
+**CACAO Quality** は Lowest → Low → Medium → High → **Highest (Adaptive)** の順に高画質です。
+初期設定は Highest、Radius は 1.2 ワールド単位、Strength は 1.0 です。
+Radius は遮蔽の半径、Strength は遮蔽の強さを調整し、Strength = 0 では遮蔽しません。
+設定は Renderer の実行時設定で、シーンには保存されません。
+
+CACAO は現在の内部レンダー解像度の深度から幾何法線を再構築し、ネイティブ解像度で計算します。
+FSR を使用中はアップスケール前の解像度です。マテリアル AO と掛け合わせ、
+不透明物・アルファテスト物の環境光だけに適用します。直接光・発光・空・透明物は暗くしません。
+**G-Buffer View → CACAO** では、白が非遮蔽、黒が遮蔽のデバッグ表示になります
+（既存の制約により G-Buffer 表示の切替時は FSR を OFF にしてください）。
+
+Deferred Rendering の全画面透視投影カメラで有効です。Forward、正投影、
+部分ビューポート、内部解像度が 16×16 未満の場合は適用せず、UI に条件を表示します。
+ON/OFF や解像度変更によるコンテキストの解放・再作成は GPU の完了を待って行います。
+現在フレームの設定は UI 描画前に確定するため、操作は次フレームから反映されます。
+ビルド時に SDK ライセンスを実行ファイルの隣へコピーします。CACAO は静的リンクされ、
+追加の実行時 DLL は必要ありません。
+
 エンジンのコンパイル前に、プロジェクトは PhysX、ozz-animation、DirectXTex をビルドし、
 FlatBuffers ヘッダーとコンパイル済みシェーダーを生成します。既存の依存ライブラリや
 生成済みヘッダーは不要です。DXC と flatc は `Tools` に用意されています。

@@ -11,6 +11,7 @@
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Graphics\Texture\TextureManager.h"
 #include "Core\Profiling\FrameProfiler.h"
+#include "Core\Time\TimeManager.h"
 #include <imgui.h>
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
@@ -77,6 +78,40 @@ namespace Engine
 				remaining /= base;
 			}
 			return value;
+		}
+
+		std::array<std::uint32_t, 2> estimateFsr3RenderSize(
+			const std::uint32_t displayWidth, const std::uint32_t displayHeight,
+			const Fsr3QualityMode qualityMode) noexcept
+		{
+			float scale = 1.5f;
+			switch (qualityMode)
+			{
+			case Fsr3QualityMode::Balanced:
+				scale = 1.7f;
+				break;
+			case Fsr3QualityMode::Performance:
+				scale = 2.0f;
+				break;
+			case Fsr3QualityMode::UltraPerformance:
+				scale = 3.0f;
+				break;
+			case Fsr3QualityMode::Quality:
+			default:
+				break;
+			}
+			return {
+				std::max(1u, static_cast<std::uint32_t>(static_cast<float>(displayWidth) / scale)),
+				std::max(1u, static_cast<std::uint32_t>(static_cast<float>(displayHeight) / scale)),
+			};
+		}
+
+		bool isFullScreenViewport(const CameraViewport& viewport) noexcept
+		{
+			constexpr float tolerance = 0.0001f;
+			return std::abs(viewport.x) <= tolerance && std::abs(viewport.y) <= tolerance
+				&& std::abs(viewport.width - 1.0f) <= tolerance
+				&& std::abs(viewport.height - 1.0f) <= tolerance;
 		}
 	}
 
@@ -442,6 +477,10 @@ namespace Engine
 			return false;
 		if (m_lastSubmittedFenceValue != 0 && !m_directFence.waitOnCpu(m_lastSubmittedFenceValue))
 			return false;
+		if (!m_fsr3Upscaler.finalize())
+			return false;
+		if (!m_cacao.finalize())
+			return false;
 		if (!m_postProcess.finalize())
 			return false;
 		m_postProcessRecorded = false;
@@ -702,6 +741,9 @@ namespace Engine
 			m_hasPreviousRenderView = false;
 			m_temporalAAActive = false;
 			m_temporalAAJitterIndex = 0;
+			m_fsr3FrameActive = false;
+			m_fsr3JitterIndex = 0;
+			m_fsr3JitterOffset = Vector2::Zero;
 			m_previousObjectWorldMatrices.clear();
 			m_previousSkinningPalettes.clear();
 			m_currentSkinningPalettes.clear();
@@ -714,28 +756,109 @@ namespace Engine
 		m_postProcess.resetStatistics();
 		const bool clearsColor = m_cameraClearMode == CameraClearMode::SolidColor
 			|| m_cameraClearMode == CameraClearMode::Skybox;
-		const bool renderTargetNeedsResize = m_requestedGameWidth != 0 && m_requestedGameHeight != 0
-			&& (m_requestedGameWidth != m_renderWidth || m_requestedGameHeight != m_renderHeight);
+		const bool requestedFsr3 = m_fsr3UpscalingEnabled && m_deferredRenderingEnabled
+			&& m_cameraClearMode != CameraClearMode::Nothing && m_deferredDebugView == 0;
+		if (m_fsr3UpscalingEnabled && !m_deferredRenderingEnabled)
+		{
+			LOG_ERROR("[Renderer] FSR 3 Upscaling requires Deferred Rendering.");
+			return false;
+		}
+		if (requestedFsr3 && !isFullScreenViewport(m_cameraViewport))
+		{
+			LOG_ERROR("[Renderer] FSR 3 Upscaling currently requires a full-screen camera viewport.");
+			return false;
+		}
+		if (requestedFsr3 && (!hasCameraView || !m_cameraPostProcess.perspectiveProjection))
+		{
+			LOG_ERROR("[Renderer] FSR 3 Upscaling requires an active perspective camera.");
+			return false;
+		}
+
+		bool waitedForGpu = false;
+		const auto waitForLastFrame = [this, &waitedForGpu]() -> bool
+			{
+				if (m_lastSubmittedFenceValue != 0 && !m_directFence.waitOnCpu(m_lastSubmittedFenceValue))
+					return false;
+				waitedForGpu = true;
+				return true;
+			};
+
+		if (requestedFsr3)
+		{
+			const auto displaySize = std::array{ m_requestedGameWidth, m_requestedGameHeight };
+			const bool contextNeedsUpdate = !m_fsr3Upscaler.isInitialized()
+				|| m_fsr3Upscaler.displaySize() != displaySize
+				|| m_fsr3ActiveQualityMode != m_fsr3QualityMode;
+			if (contextNeedsUpdate)
+			{
+				if (!waitForLastFrame())
+					return false;
+				const bool initialized = m_fsr3Upscaler.isInitialized()
+					? m_fsr3Upscaler.resize(m_requestedGameWidth, m_requestedGameHeight, m_fsr3QualityMode)
+					: m_fsr3Upscaler.initialize(*m_device.get(),
+						TextureManager::instance().getDescriptorHeap(),
+						m_requestedGameWidth, m_requestedGameHeight, m_fsr3QualityMode);
+				if (!initialized)
+					return false;
+				m_fsr3ActiveQualityMode = m_fsr3QualityMode;
+				m_fsr3JitterIndex = 0;
+			}
+		}
+		else if (m_fsr3Upscaler.isInitialized())
+		{
+			if (!waitForLastFrame() || !m_fsr3Upscaler.finalize())
+				return false;
+		}
+
+		const std::array<std::uint32_t, 2> desiredRenderSize = requestedFsr3
+			? m_fsr3Upscaler.renderSize()
+			: std::array{ m_requestedGameWidth, m_requestedGameHeight };
+		const bool renderTargetNeedsResize = desiredRenderSize[0] != m_renderWidth
+			|| desiredRenderSize[1] != m_renderHeight;
+		const D3D12_RESOURCE_DESC gameTargetDescription = m_gameRenderTarget.get() != nullptr
+			? m_gameRenderTarget.get()->GetDesc() : D3D12_RESOURCE_DESC{};
+		const bool displayTargetNeedsResize = gameTargetDescription.Width != m_requestedGameWidth
+			|| gameTargetDescription.Height != m_requestedGameHeight;
 		const bool clearValueNeedsUpdate = clearsColor
 			&& !colorsEqual(m_cameraClearColor, m_gameRenderTargetClearColor);
-		if (renderTargetNeedsResize || clearValueNeedsUpdate)
+		if (renderTargetNeedsResize || displayTargetNeedsResize || clearValueNeedsUpdate)
 		{
-			if (m_lastSubmittedFenceValue != 0 && !m_directFence.waitOnCpu(m_lastSubmittedFenceValue))
+			if (!waitedForGpu && !waitForLastFrame())
 				return false;
-			if (renderTargetNeedsResize && !m_postProcess.releaseTargets())
+			if ((renderTargetNeedsResize || displayTargetNeedsResize)
+				&& !m_postProcess.releaseTargets())
 				return false;
-			if (!createGameRenderTarget(m_requestedGameWidth, m_requestedGameHeight, m_cameraClearColor)
-				|| (m_imguiSystem != nullptr
-					&& !m_imguiSystem->updateGameTextureView(*m_device.get(), *m_gameRenderTarget.get())))
+			if ((displayTargetNeedsResize || clearValueNeedsUpdate)
+				&& (!createGameRenderTarget(m_requestedGameWidth, m_requestedGameHeight, m_cameraClearColor)
+					|| (m_imguiSystem != nullptr
+						&& !m_imguiSystem->updateGameTextureView(*m_device.get(), *m_gameRenderTarget.get()))))
 			{
 				return false;
 			}
 			if (renderTargetNeedsResize
-				&& (!createDepthBuffer(m_requestedGameWidth, m_requestedGameHeight)
-					|| !createDeferredRenderTargets(m_requestedGameWidth, m_requestedGameHeight)))
+				&& (!createDepthBuffer(desiredRenderSize[0], desiredRenderSize[1])
+					|| !createDeferredRenderTargets(desiredRenderSize[0], desiredRenderSize[1])))
 				return false;
-			m_renderWidth = m_requestedGameWidth;
-			m_renderHeight = m_requestedGameHeight;
+			m_renderWidth = desiredRenderSize[0];
+			m_renderHeight = desiredRenderSize[1];
+		}
+
+		m_cacaoFrameActive = m_cacaoEnabled && m_deferredFrameActive && hasCameraView
+			&& m_cameraPostProcess.perspectiveProjection && isFullScreenViewport(m_cameraViewport)
+			&& m_renderWidth >= Cacao::MIN_DIMENSION && m_renderHeight >= Cacao::MIN_DIMENSION;
+		m_cacaoFrameSettings = m_cacaoSettings;
+		if (m_cacao.isInitialized()
+			&& (!m_cacaoFrameActive || m_cacao.size() != desiredRenderSize))
+		{
+			if ((!waitedForGpu && !waitForLastFrame()) || !m_cacao.finalize())
+				return false;
+		}
+		if (m_cacaoFrameActive && !m_cacao.isInitialized())
+		{
+			if ((!waitedForGpu && !waitForLastFrame())
+				|| !m_cacao.initialize(*m_device.get(), TextureManager::instance().getDescriptorHeap(),
+					m_renderWidth, m_renderHeight))
+				return false;
 		}
 
 		m_shaderManager.processHotReload();
@@ -787,15 +910,62 @@ namespace Engine
 					if (ImGui::Begin("Renderer Statistics"))
 					{
 						ImGui::Text("Frustum-visible Objects: %u", m_statistics.visibleObjects);
-						ImGui::Checkbox("Deferred Rendering", &m_deferredRenderingEnabled);
+						bool deferredRenderingEnabled = m_deferredRenderingEnabled;
+						if (ImGui::Checkbox("Deferred Rendering", &deferredRenderingEnabled))
+							setDeferredRenderingEnabled(deferredRenderingEnabled);
+						bool fsr3Enabled = m_fsr3UpscalingEnabled;
+						ImGui::BeginDisabled(!m_deferredRenderingEnabled);
+						if (ImGui::Checkbox("FSR 3 Upscaling", &fsr3Enabled))
+							setFsr3UpscalingEnabled(fsr3Enabled);
+						ImGui::EndDisabled();
+						if (m_fsr3UpscalingEnabled)
+						{
+							static constexpr const char* FSR3_QUALITY_MODES[] = {
+								"Quality", "Balanced", "Performance", "Ultra Performance"
+							};
+							int qualityMode = static_cast<int>(m_fsr3QualityMode);
+							if (ImGui::Combo("FSR 3 Quality", &qualityMode, FSR3_QUALITY_MODES,
+								static_cast<int>(std::size(FSR3_QUALITY_MODES))))
+							{
+								setFsr3QualityMode(static_cast<Fsr3QualityMode>(qualityMode));
+							}
+							if (ImGui::IsItemHovered())
+								ImGui::SetTooltip("Requires Deferred Rendering, a full-screen perspective camera, and the FidelityFX SDK runtime.");
+						}
+						bool cacaoEnabled = m_cacaoEnabled;
+						ImGui::BeginDisabled(!m_deferredRenderingEnabled);
+						if (ImGui::Checkbox("CACAO Ambient Occlusion", &cacaoEnabled))
+							setCacaoEnabled(cacaoEnabled);
+						ImGui::EndDisabled();
+						if (m_cacaoEnabled)
+						{
+							static constexpr const char* CACAO_QUALITY_MODES[] = {
+								"Lowest", "Low", "Medium", "High", "Highest (Adaptive)"
+							};
+							CacaoSettings settings = m_cacaoSettings;
+							int quality = static_cast<int>(settings.quality);
+							bool changed = ImGui::Combo("CACAO Quality", &quality, CACAO_QUALITY_MODES,
+								static_cast<int>(std::size(CACAO_QUALITY_MODES)));
+							settings.quality = static_cast<CacaoQuality>(quality);
+							changed |= ImGui::SliderFloat("CACAO Radius", &settings.radius, 0.01f, 10.0f,
+								"%.2f", ImGuiSliderFlags_AlwaysClamp);
+							changed |= ImGui::SliderFloat("CACAO Strength", &settings.strength, 0.0f, 5.0f,
+								"%.2f", ImGuiSliderFlags_AlwaysClamp);
+							if (changed)
+								setCacaoSettings(settings);
+							if (!m_cacaoFrameActive)
+								ImGui::TextDisabled("CACAO requires a full-screen perspective Deferred view (at least 16x16).");
+						}
 						if (m_deferredFrameActive)
 						{
 							static constexpr const char* DEFERRED_VIEWS[] = {
 								"Final Lighting", "Albedo", "Normal", "Metallic", "Roughness",
-								"Material AO", "Emission", "Depth", "Shadow Map", "Specular"
+								"Material AO", "Emission", "Depth", "Shadow Map", "Specular", "CACAO"
 							};
+							ImGui::BeginDisabled(m_fsr3FrameActive);
 							ImGui::Combo("G-Buffer View", &m_deferredDebugView,
 								DEFERRED_VIEWS, static_cast<int>(std::size(DEFERRED_VIEWS)));
+							ImGui::EndDisabled();
 							if (m_deferredDebugView == static_cast<int>(DeferredDebugView::ShadowMap))
 								ImGui::SliderInt("Shadow Cascade", &m_shadowDebugCascade, 0,
 									static_cast<int>(SHADOW_CASCADE_COUNT) - 1);
@@ -885,15 +1055,19 @@ namespace Engine
 
 		const Viewport pixelViewport = CameraUtils::toPixelViewport(m_cameraViewport,
 			Vector2(static_cast<float>(m_renderWidth), static_cast<float>(m_renderHeight)));
+		// ImGui may request a new size above; the current frame still uses the allocated target.
+		const auto& displayDescription = m_gameRenderTarget.getDescription();
+		const Viewport displayPixelViewport = CameraUtils::toPixelViewport(m_cameraViewport,
+			Vector2(static_cast<float>(displayDescription.Width), static_cast<float>(displayDescription.Height)));
 		m_deferredConstants = {
 			.inverseViewProjection = m_inverseViewProjection,
 			.viewport = Vector4(pixelViewport.x, pixelViewport.y, pixelViewport.width, pixelViewport.height),
 			.renderSize = Vector4(static_cast<float>(m_renderWidth), static_cast<float>(m_renderHeight),
-				m_cameraClearMode == CameraClearMode::Skybox ? 1.0f : 0.0f, 0.0f),
+				m_cameraClearMode == CameraClearMode::Skybox ? 1.0f : 0.0f, m_cacaoFrameActive ? 1.0f : 0.0f),
 			.backgroundColor = Vector4(m_cameraClearColor.x, m_cameraClearColor.y,
 				m_cameraClearColor.z, m_cameraClearColor.w),
 			.clipAndDebug = Vector4(m_cameraNearClip, m_cameraFarClip,
-				static_cast<float>(std::clamp(m_deferredDebugView, 0, 9)),
+				static_cast<float>(std::clamp(m_deferredDebugView, 0, static_cast<int>(DeferredDebugView::Cacao))),
 				static_cast<float>(std::clamp(m_shadowDebugCascade, 0, static_cast<int>(SHADOW_CASCADE_COUNT) - 1))),
 		};
 		DX12CommandList& commandList = m_commandLists[frameIndex];
@@ -925,11 +1099,20 @@ namespace Engine
 		const D3D12_CPU_DESCRIPTOR_HANDLE renderTargetView = m_gameRenderTargetView.native;
 		const D3D12_VIEWPORT viewport{ pixelViewport.x, pixelViewport.y,
 			pixelViewport.width, pixelViewport.height, pixelViewport.minDepth, pixelViewport.maxDepth };
+		const D3D12_VIEWPORT displayViewport{ displayPixelViewport.x, displayPixelViewport.y,
+			displayPixelViewport.width, displayPixelViewport.height,
+			displayPixelViewport.minDepth, displayPixelViewport.maxDepth };
 		const D3D12_RECT scissorRect{
 			static_cast<LONG>(std::floor(viewport.TopLeftX)),
 			static_cast<LONG>(std::floor(viewport.TopLeftY)),
 			static_cast<LONG>(std::ceil(viewport.TopLeftX + viewport.Width)),
 			static_cast<LONG>(std::ceil(viewport.TopLeftY + viewport.Height))
+		};
+		const D3D12_RECT displayScissorRect{
+			static_cast<LONG>(std::floor(displayViewport.TopLeftX)),
+			static_cast<LONG>(std::floor(displayViewport.TopLeftY)),
+			static_cast<LONG>(std::ceil(displayViewport.TopLeftX + displayViewport.Width)),
+			static_cast<LONG>(std::ceil(displayViewport.TopLeftY + displayViewport.Height))
 		};
 		std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 5> gbufferViews{};
 		for (std::size_t index = 0; index < gbufferViews.size(); ++index)
@@ -976,21 +1159,38 @@ namespace Engine
 			}
 			else
 			{
-				const PostProcessImage input{
+				PostProcessImage input{
 					&m_deferredLightingTarget, *m_deferredLightingShaderView->gpu, m_deferredLightingRenderTargetView };
 				const PostProcessImage output{ &m_gameRenderTarget,{}, m_gameRenderTargetView };
 				const PostProcessImage depth{ &m_depthBuffer, *m_depthShaderView->gpu,{} };
 				const PostProcessImage velocity{ &m_gbufferTargets[4], *m_gbufferShaderViews[4]->gpu,{} };
-				if (!m_postProcess.record(finishList, input, output, viewport,
-					m_cameraPostProcess, &depth, &velocity))
+				const D3D12_VIEWPORT& postProcessViewport = m_fsr3FrameActive ? displayViewport : viewport;
+				if (m_fsr3FrameActive)
+				{
+					if (!m_fsr3Upscaler.isInitialized()
+						|| !m_fsr3Upscaler.dispatch(finishList, m_deferredLightingTarget, m_depthBuffer,
+							m_gbufferTargets[4], m_fsr3JitterOffset, TimeManager::instance().unscaledDeltaTime(),
+							m_cameraNearClip, m_cameraFarClip,
+							m_cameraPostProcess.perspectiveProjection
+								? 2.0f * std::atan(1.0f / std::max(std::abs(m_unjitteredProjection._22), 0.000001f))
+								: 0.0f,
+							m_cameraPostProcess.temporalHistoryReset))
+						return false;
+					input = m_fsr3Upscaler.output();
+				}
+				PostProcessCameraSnapshot postProcessCamera = m_cameraPostProcess;
+				if (m_fsr3FrameActive)
+					postProcessCamera.settings.temporalAAEnabled.value = false;
+				if (!m_postProcess.record(finishList, input, output, postProcessViewport,
+					postProcessCamera, &depth, &velocity))
 					return false;
 				m_postProcessRecorded = true;
 			}
 		}
 		nativeCommandList = finishList.getForRecording();
 		nativeCommandList->OMSetRenderTargets(1, &renderTargetView, FALSE, &m_depthStencilView.native);
-		nativeCommandList->RSSetViewports(1, &viewport);
-		nativeCommandList->RSSetScissorRects(1, &scissorRect);
+		nativeCommandList->RSSetViewports(1, &displayViewport);
+		nativeCommandList->RSSetScissorRects(1, &displayScissorRect);
 		const CameraFrustum debugFrustum = hasCameraView
 			? CameraUtils::buildWorldFrustum(m_viewProjection, Matrix::Identity) : CameraFrustum{};
 		if (!DebugPrimitive::instance().render(finishList, frameIndex, m_viewProjection, debugFrustum, hasCameraView))
@@ -1138,6 +1338,10 @@ namespace Engine
 			++m_temporalAAJitterIndex;
 		else
 			m_temporalAAJitterIndex = 0;
+		if (m_fsr3FrameActive && m_fsr3Upscaler.isInitialized())
+			++m_fsr3JitterIndex;
+		else
+			m_fsr3JitterIndex = 0;
 		m_previousObjectWorldMatrices.swap(m_currentObjectWorldMatrices);
 		m_currentObjectWorldMatrices.clear();
 		m_previousSkinningPalettes.swap(m_currentSkinningPalettes);
@@ -1231,7 +1435,9 @@ namespace Engine
 			m_previousSkinningPalettes.clear();
 			m_currentSkinningPalettes.clear();
 		}
-		const bool requestedTemporalAA = m_deferredRenderingEnabled
+		m_fsr3FrameActive = m_fsr3UpscalingEnabled && m_deferredRenderingEnabled
+			&& view.clearMode != CameraClearMode::Nothing && m_deferredDebugView == 0;
+		const bool requestedTemporalAA = !m_fsr3FrameActive && m_deferredRenderingEnabled
 			&& view.clearMode != CameraClearMode::Nothing
 			&& view.postProcess.enabled && view.postProcess.weight > 0
 			&& view.postProcess.effects.temporalAA > 0
@@ -1253,6 +1459,46 @@ namespace Engine
 			projection._31 += (halton(sampleIndex, 2) - 0.5f) * 2.0f / width;
 			projection._32 += (0.5f - halton(sampleIndex, 3)) * 2.0f / height;
 		}
+		else if (m_fsr3FrameActive)
+		{
+			if (view.camera.temporalHistoryReset)
+				m_fsr3JitterIndex = 0;
+			const std::uint32_t displayWidth = std::max(1u,
+				static_cast<std::uint32_t>(std::ceil(view.camera.viewportSize.x)));
+			const std::uint32_t displayHeight = std::max(1u,
+				static_cast<std::uint32_t>(std::ceil(view.camera.viewportSize.y)));
+			auto renderSize = estimateFsr3RenderSize(displayWidth, displayHeight, m_fsr3QualityMode);
+			if (m_fsr3Upscaler.isInitialized()
+				&& m_fsr3Upscaler.displaySize() == std::array{ displayWidth, displayHeight }
+				&& m_fsr3ActiveQualityMode == m_fsr3QualityMode)
+				renderSize = m_fsr3Upscaler.renderSize();
+			std::uint32_t jitterPhaseCount = 0;
+			if (m_fsr3Upscaler.isInitialized()
+				&& m_fsr3Upscaler.displaySize() == std::array{ displayWidth, displayHeight }
+				&& m_fsr3ActiveQualityMode == m_fsr3QualityMode)
+			{
+				jitterPhaseCount = m_fsr3Upscaler.jitterPhaseCount();
+			}
+			else
+			{
+				const float upscaleRatio = static_cast<float>(displayWidth)
+					/ static_cast<float>(renderSize[0]);
+				jitterPhaseCount = std::max(1u,
+					static_cast<std::uint32_t>(8.0f * upscaleRatio * upscaleRatio));
+			}
+			const std::uint32_t sampleIndex = m_fsr3JitterIndex % jitterPhaseCount + 1;
+			m_fsr3JitterOffset = {
+				halton(sampleIndex, 2) - 0.5f,
+				halton(sampleIndex, 3) - 0.5f,
+			};
+			projection._31 += 2.0f * m_fsr3JitterOffset.x / static_cast<float>(renderSize[0]);
+			projection._32 -= 2.0f * m_fsr3JitterOffset.y / static_cast<float>(renderSize[1]);
+		}
+		else
+		{
+			m_fsr3JitterOffset = Vector2::Zero;
+		}
+		m_cacaoProjection = projection;
 		m_viewProjection = view.camera.view * projection;
 		m_inverseView = view.camera.inverseView;
 		m_inverseViewProjection = m_viewProjection.Invert();
@@ -1573,6 +1819,10 @@ namespace Engine
 			|| !m_deferredLightingTarget.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
 
+		if (m_cacaoFrameActive
+			&& !m_cacao.dispatch(commandList, m_depthBuffer, m_cacaoProjection, m_cacaoFrameSettings))
+			return false;
+
 		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
 		ID3D12DescriptorHeap* const descriptorHeap = TextureManager::instance().getDescriptorHeap().get();
 		if (native == nullptr || descriptorHeap == nullptr)
@@ -1591,7 +1841,8 @@ namespace Engine
 		native->SetComputeRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
 		native->SetComputeRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
 		native->SetComputeRootDescriptorTable(6, m_depthShaderView->gpu->native);
-		native->SetComputeRootDescriptorTable(7, m_gbufferShaderViews[0]->gpu->native);
+		native->SetComputeRootDescriptorTable(7, m_cacaoFrameActive
+			? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
 		native->SetComputeRootDescriptorTable(8, m_shadowSrv->gpu->native);
 		native->SetComputeRootDescriptorTable(9, m_deferredLightingUnorderedView->gpu->native);
 		native->Dispatch((m_renderWidth + 7) / 8, (m_renderHeight + 7) / 8, 1);
@@ -1658,7 +1909,8 @@ namespace Engine
 		native->SetGraphicsRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
 		native->SetGraphicsRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
 		native->SetGraphicsRootDescriptorTable(6, m_depthShaderView->gpu->native);
-		native->SetGraphicsRootDescriptorTable(7, m_deferredLightingShaderView->gpu->native);
+		native->SetGraphicsRootDescriptorTable(7, m_cacaoFrameActive
+			? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
 		native->SetGraphicsRootDescriptorTable(8, m_shadowSrv->gpu->native);
 		native->DrawInstanced(3, 1, 0, 0);
 		return m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -1667,12 +1919,20 @@ namespace Engine
 	bool DX12Renderer::setDeferredDebugView(const DeferredDebugView view)
 	{
 		const int value = static_cast<int>(view);
-		if (value < 0 || value > static_cast<int>(DeferredDebugView::Specular))
+		if (value < 0 || value > static_cast<int>(DeferredDebugView::Cacao))
 		{
 			LOG_ERROR("[Renderer] Invalid Deferred debug view {}.", value);
 			return false;
 		}
 		m_deferredDebugView = value;
+		return true;
+	}
+
+	bool DX12Renderer::setCacaoSettings(const CacaoSettings& settings)
+	{
+		if (!settings.validate())
+			return false;
+		m_cacaoSettings = settings;
 		return true;
 	}
 
@@ -2493,7 +2753,7 @@ namespace Engine
 			&& m_cameraPostProcess.weight > 0 && m_cameraPostProcess.effects.motionBlur > 0
 			&& m_cameraPostProcess.settings.motionBlurEnabled.value
 			&& m_cameraPostProcess.settings.motionBlurAmount.value > 0;
-		const bool trackSkinningHistory = m_temporalAAActive || motionBlurHistory;
+		const bool trackSkinningHistory = m_temporalAAActive || m_fsr3FrameActive || motionBlurHistory;
 		if (!trackSkinningHistory)
 			m_previousSkinningPalettes.clear();
 		const std::span<const RenderItem> items = m_modelRenderQueue.getItems();

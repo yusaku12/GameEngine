@@ -162,6 +162,8 @@
     <ClInclude Include="Source\Graphics\Debug\DebugPrimitiveCulling.h" />
     <ClInclude Include="Source\Graphics\Effects\ParticleRenderSubmission.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.h" />
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.h" />
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\Cacao.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialGpuCache.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialGpuResource.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialParameterLayout.h" />
@@ -346,6 +348,8 @@
     <ClCompile Include="Source\Graphics\Debug\DebugPrimitive.cpp" />
     <ClCompile Include="Source\Graphics\Effects\ParticleRenderSubmission.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.cpp" />
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.cpp" />
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\Cacao.cpp" />
     <ClCompile Include="Source\Graphics\Material\MaterialGpuCache.cpp" />
     <ClCompile Include="Source\Graphics\Material\MaterialPropertyBlock.cpp" />
     <ClCompile Include="Source\Graphics\Model\ModelGpuCache.cpp" />
@@ -451,6 +455,7 @@
     <None Include="Assets\Shaders\PostProcess.hlsli" />
     <None Include="Assets\Shaders\PostProcessCompute.hlsli" />
     <None Include="Assets\Shaders\PostProcessNoise.hlsli" />
+    <None Include="Tools\Graphics\install_fidelityfx.ps1" />
     <None Include="Assets\Shaders\ColorOutput.hlsli" />
     <None Include="Assets\Shaders\Aces2Output.hlsli" />
     <None Include="Assets\Shaders\OCIO\OpenColorIO-LICENSE.txt" />
@@ -540,6 +545,7 @@
     <OutDir>$(ProjectDir)x64\$(Configuration)\</OutDir>
     <FLATBUFFERS_FLATC_EXECUTABLE Condition="'$(FLATBUFFERS_FLATC_EXECUTABLE)' == ''">$(ProjectDir)Tools\FlatBuffers\flatc.exe</FLATBUFFERS_FLATC_EXECUTABLE>
     <OpenColorIOInstalledRoot Condition="'$(OpenColorIOInstalledRoot)' == ''">$(ProjectDir)vcpkg_installed\x64-windows-static</OpenColorIOInstalledRoot>
+    <FidelityFXSdkRoot Condition="'$(FidelityFXSdkRoot)' == ''">$(ProjectDir)Build\FidelityFX-SDK</FidelityFXSdkRoot>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -549,8 +555,8 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;%(ExternalIncludePath)</ExternalIncludePath>
+      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;%(ExternalIncludePath)</ExternalIncludePath>
       <TreatWarningAsError>true</TreatWarningAsError>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -564,7 +570,7 @@
       <AdditionalLibraryDirectories>$(ProjectDir)Build\PhysX\lib\bin\win.x86_64.vc143.mt\debug;$(ProjectDir)Build\ozz-animation\ozz\src\animation\offline\$(Configuration);$(ProjectDir)Build\ozz-animation\ozz\src\animation\runtime\$(Configuration);$(ProjectDir)Build\ozz-animation\ozz\src\base\$(Configuration);$(SolutionDir)Library\DirectXTex-main\DirectXTex\Bin\Desktop_2022_Win10\x64\Debug;$(FBXSDKRoot)\lib\x64\debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
     <PostBuildEvent>
-      <Command>copy /Y "$(FBXSDKRoot)\lib\x64\debug\libfbxsdk.dll" "$(TargetDir)libfbxsdk.dll" &amp;&amp; copy /Y "$(ProjectDir)Assets\Shaders\OCIO\OpenColorIO-LICENSE.txt" "$(TargetDir)OpenColorIO-LICENSE.txt"</Command>
+      <Command>copy /Y "$(FBXSDKRoot)\lib\x64\debug\libfbxsdk.dll" "$(TargetDir)libfbxsdk.dll" &amp;&amp; copy /Y "$(ProjectDir)Assets\Shaders\OCIO\OpenColorIO-LICENSE.txt" "$(TargetDir)OpenColorIO-LICENSE.txt" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_loader_dx12.dll" "$(TargetDir)amd_fidelityfx_loader_dx12.dll" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll" "$(TargetDir)amd_fidelityfx_upscaler_dx12.dll" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\docs\license.md" "$(TargetDir)FidelityFX-SDK-license.md"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -577,8 +583,8 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;%(ExternalIncludePath)</ExternalIncludePath>
+      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;%(ExternalIncludePath)</ExternalIncludePath>
       <TreatWarningAsError>true</TreatWarningAsError>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -592,7 +598,7 @@
       <AdditionalLibraryDirectories>$(ProjectDir)Build\PhysX\lib\bin\win.x86_64.vc143.mt\release;$(ProjectDir)Build\ozz-animation\ozz\src\animation\offline\$(Configuration);$(ProjectDir)Build\ozz-animation\ozz\src\animation\runtime\$(Configuration);$(ProjectDir)Build\ozz-animation\ozz\src\base\$(Configuration);$(SolutionDir)Library\DirectXTex-main\DirectXTex\Bin\Desktop_2022_Win10\x64\Release;$(FBXSDKRoot)\lib\x64\release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
     <PostBuildEvent>
-      <Command>copy /Y "$(FBXSDKRoot)\lib\x64\release\libfbxsdk.dll" "$(TargetDir)libfbxsdk.dll" &amp;&amp; copy /Y "$(ProjectDir)Assets\Shaders\OCIO\OpenColorIO-LICENSE.txt" "$(TargetDir)OpenColorIO-LICENSE.txt"</Command>
+      <Command>copy /Y "$(FBXSDKRoot)\lib\x64\release\libfbxsdk.dll" "$(TargetDir)libfbxsdk.dll" &amp;&amp; copy /Y "$(ProjectDir)Assets\Shaders\OCIO\OpenColorIO-LICENSE.txt" "$(TargetDir)OpenColorIO-LICENSE.txt" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_loader_dx12.dll" "$(TargetDir)amd_fidelityfx_loader_dx12.dll" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll" "$(TargetDir)amd_fidelityfx_upscaler_dx12.dll" &amp;&amp; copy /Y "$(FidelityFXSdkRoot)\Kits\FidelityFX\docs\license.md" "$(TargetDir)FidelityFX-SDK-license.md"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -607,8 +613,14 @@
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Tools\FlatBuffers\build_schema.ps1&quot; -Flatc &quot;$(FLATBUFFERS_FLATC_EXECUTABLE)&quot;" />
   </Target>
   <Import Project="$(ProjectDir)Tools\Build\NativeDependencies.targets" />
+  <Import Project="$(ProjectDir)Tools\Build\Cacao.targets" />
   <Target Name="CheckOpenColorIO" BeforeTargets="ClCompile">
     <Error Condition="!Exists('$(OpenColorIOInstalledRoot)\include\OpenColorIO\OpenColorIO.h')" Text="OpenColorIO is missing. Run vcpkg install --triplet x64-windows-static for this project." />
+  </Target>
+  <Target Name="CheckFidelityFXSdk" BeforeTargets="ClCompile">
+    <Error Condition="!Exists('$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\ffx_api.h')" Text="FidelityFX SDK is missing. Run Tools\Graphics\install_fidelityfx.ps1." />
+    <Error Condition="!Exists('$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_loader_dx12.dll')" Text="FidelityFX DX12 runtime DLLs are missing. Reinstall the SDK with Tools\Graphics\install_fidelityfx.ps1." />
+    <Error Condition="!Exists('$(FidelityFXSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll')" Text="FidelityFX upscaler runtime DLL is missing. Reinstall the SDK with Tools\Graphics\install_fidelityfx.ps1." />
   </Target>
   <Target Name="BuildDirectXTex" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
     <MSBuild Projects="$(ProjectDir)Library\DirectXTex-main\DirectXTex\DirectXTex_Desktop_2022_Win10.vcxproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=x64;PlatformToolset=$(PlatformToolset)" RemoveProperties="IntDir;OutDir" />

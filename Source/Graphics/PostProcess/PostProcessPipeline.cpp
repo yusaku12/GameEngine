@@ -943,7 +943,11 @@ namespace Engine
 			|| viewport.TopLeftX + viewport.Width > static_cast<float>(inputDesc.Width)
 			|| viewport.TopLeftY + viewport.Height > static_cast<float>(inputDesc.Height))
 		{
-			LOG_ERROR("[PostProcess] Incompatible HDR/display textures or viewport.");
+			LOG_ERROR("[PostProcess] Incompatible HDR/display textures or viewport: HDR {}x{} (format {}), "
+				"display {}x{} (format {}), viewport ({}, {}, {}, {}).",
+				inputDesc.Width, inputDesc.Height, static_cast<unsigned>(inputDesc.Format),
+				outputDesc.Width, outputDesc.Height, static_cast<unsigned>(outputDesc.Format),
+				viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height);
 			return false;
 		}
 		if (depthOfField || lightShafts)
@@ -951,10 +955,10 @@ namespace Engine
 			if (depth == nullptr || depth->resource == nullptr || depth->resource->get() == nullptr
 				|| depth->srv.native.ptr == 0
 				|| depth->resource->getDescription().Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
-				|| depth->resource->getDescription().Width != inputDesc.Width
-				|| depth->resource->getDescription().Height != inputDesc.Height)
+				|| depth->resource->getDescription().Width == 0
+				|| depth->resource->getDescription().Height == 0)
 			{
-				LOG_ERROR("[PostProcess] Depth effects require a matching Camera depth texture.");
+				LOG_ERROR("[PostProcess] Depth effects require a valid Camera depth texture.");
 				return false;
 			}
 		}
@@ -964,13 +968,23 @@ namespace Engine
 				|| motionVectors->resource->get() == nullptr || motionVectors->srv.native.ptr == 0
 				|| motionVectors->resource->getDescription().Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
 				|| motionVectors->resource->getDescription().Format != DXGI_FORMAT_R16G16B16A16_FLOAT
-				|| motionVectors->resource->getDescription().Width != inputDesc.Width
-				|| motionVectors->resource->getDescription().Height != inputDesc.Height)
+				|| motionVectors->resource->getDescription().Width == 0
+				|| motionVectors->resource->getDescription().Height == 0)
 			{
-				LOG_ERROR("[PostProcess] Temporal AA and Motion Blur require a matching deferred velocity texture.");
+				LOG_ERROR("[PostProcess] Temporal AA and Motion Blur require a valid deferred velocity texture.");
 				return false;
 			}
 		}
+		const auto getAuxiliaryViewport = [&viewport, &inputDesc](const PostProcessImage* image)
+			{
+				if (image == nullptr || image->resource == nullptr || image->resource->get() == nullptr)
+					return viewport;
+				const auto& description = image->resource->getDescription();
+				return temporaryViewport(viewport, {
+					static_cast<std::uint32_t>(description.Width), description.Height }, inputDesc);
+			};
+		const D3D12_VIEWPORT depthViewport = getAuxiliaryViewport(depth);
+		const D3D12_VIEWPORT motionVectorViewport = getAuxiliaryViewport(motionVectors);
 		m_temporalHistoryRecorded = false;
 		if (temporalAA && !initializeTemporalHistory(
 			static_cast<std::uint32_t>(inputDesc.Width), inputDesc.Height))
@@ -1036,7 +1050,7 @@ namespace Engine
 				const auto targetViewport = temporaryViewport(viewport, description, outputDesc);
 				if (next == nullptr || !draw(commandList, m_builtins[static_cast<std::size_t>(slot)],
 					*current, *next, currentViewport, targetViewport, effectiveExposure, false, parameters,
-					depth, &viewport))
+					depth, &depthViewport))
 					return false;
 				if (borrowed && !m_targets.release(*borrowed))
 					return false;
@@ -1150,10 +1164,10 @@ namespace Engine
 				&& camera.lightShafts.sourcePosition.y >= 0 && camera.lightShafts.sourcePosition.y <= 1;
 			const bool fallbackOnly = camera.lightShafts.occlusionEnabled && !sourceInside;
 			if (next == nullptr || (!fallbackOnly && !dispatchCompute(commandList, m_lightShafts, *current, *next,
-				currentViewport, targetViewport, parameters, depth, &viewport))
+				currentViewport, targetViewport, parameters, depth, &depthViewport))
 				|| (camera.lightShafts.occlusionEnabled && !draw(commandList, m_lightShaftsFallback,
 					*current, *next, currentViewport, targetViewport, effectiveExposure, false, parameters,
-					depth, &viewport)))
+					depth, &depthViewport)))
 				return false;
 			if (borrowed && !m_targets.release(*borrowed))
 				return false;
@@ -1175,7 +1189,7 @@ namespace Engine
 			if (next == nullptr || !draw(commandList,
 				m_builtins[static_cast<std::size_t>(PostProcessBuiltin::MotionBlur)],
 				*current, *next, currentViewport, viewport, effectiveExposure, false, parameters,
-				motionVectors, &viewport))
+				motionVectors, &motionVectorViewport))
 				return false;
 			if (borrowed && !m_targets.release(*borrowed))
 				return false;
@@ -1210,7 +1224,7 @@ namespace Engine
 			};
 			if (!draw(commandList, m_builtins[static_cast<std::size_t>(PostProcessBuiltin::TemporalAA)],
 				*current, outputHistory, currentViewport, viewport, effectiveExposure, false, parameters,
-				motionVectors, &viewport, nullptr, &history)
+				motionVectors, &motionVectorViewport, nullptr, &history)
 				|| !outputHistory.resource->transition(commandList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
 				return false;
 			if (borrowed && !m_targets.release(*borrowed))

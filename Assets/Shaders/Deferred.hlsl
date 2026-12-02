@@ -59,6 +59,7 @@ Texture2D<float4> normalTexture : register(t1);
 Texture2D<float4> materialTexture : register(t2);
 Texture2D<float4> emissionTexture : register(t3);
 Texture2D<float> depthTexture : register(t4);
+Texture2D<float> cacaoTexture : register(t5);
 Texture2DArray<float> shadowTexture : register(t6);
 RWTexture2D<float4> lightingOutput : register(u0);
 SamplerComparisonState shadowSampler : register(s1);
@@ -455,11 +456,11 @@ float3 applyVolumetricFog(float3 background, float3 viewDirection, float maximum
 }
 
 float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 material,
-    float3 emission, uint lightMask)
+    float3 emission, uint lightMask, float screenOcclusion)
 {
     const float metallic = saturate(material.x);
     const float roughness = saturate(material.y);
-    const float occlusion = saturate(material.z);
+    const float occlusion = saturate(material.z) * screenOcclusion;
     const float specularValue = saturate(material.w);
     const float3 viewOffset = cameraPosition.xyz - position;
     const float3 viewDirection = viewOffset / max(length(viewOffset), 0.0001f);
@@ -549,7 +550,8 @@ float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
     const float4 albedo = albedoTexture.Load(int3(pixel, 0));
     const float4 material = materialTexture.Load(int3(pixel, 0));
     const float3 emission = emissionTexture.Load(int3(pixel, 0)).rgb;
-    float3 result = evaluateLighting(position, albedo.rgb, normal, material, emission, lightMask);
+    const float screenOcclusion = renderSize.w > 0.0f ? saturate(cacaoTexture.Load(int3(pixel, 0))) : 1.0f;
+    float3 result = evaluateLighting(position, albedo.rgb, normal, material, emission, lightMask, screenOcclusion);
     if (atmosphereOptions.x > 0.0f)
     {
         const float3 worldOffset = position - cameraPosition.xyz;
@@ -650,6 +652,13 @@ float4 psDebug(VertexOutput input) : SV_Target0
 {
     const int2 pixel = int2(input.position.xy);
     const uint debugView = (uint)clipAndDebug.z;
+    if (debugView == 10u)
+    {
+        const float depth = depthTexture.Load(int3(pixel, 0));
+        const float visibility = renderSize.w > 0.0f && depth < 1.0f
+            ? saturate(cacaoTexture.Load(int3(pixel, 0))) : 1.0f;
+        return float4(encodeSrgb(visibility.xxx), 1.0f);
+    }
     if (debugView == 1u)
     {
         const float4 albedo = albedoTexture.Load(int3(pixel, 0));

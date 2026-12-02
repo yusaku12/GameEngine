@@ -15,6 +15,8 @@
 #include "Graphics\DirectX12\Diagnostics\GpuProfiler.h"
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
 #include "Graphics\DirectX12\Rendering\ParticleRenderer.h"
+#include "Graphics\DirectX12\Rendering\Fsr3Upscaler.h"
+#include "Graphics\DirectX12\Rendering\Cacao.h"
 #include "Graphics\Shader\ShaderManager.h"
 #include "Graphics\DirectX12\Presentation\SwapChain.h"
 #include "Graphics\Camera\CameraData.h"
@@ -34,7 +36,7 @@ namespace Engine
 	/** @brief Deferred検証表示。FinalLighting以外はPostEffectを迂回する。 */
 	enum class DeferredDebugView
 	{
-		FinalLighting, Albedo, Normal, Metallic, Roughness, MaterialAO, Emission, Depth, ShadowMap, Specular,
+		FinalLighting, Albedo, Normal, Metallic, Roughness, MaterialAO, Emission, Depth, ShadowMap, Specular, Cacao,
 	};
 
 	/**
@@ -222,6 +224,32 @@ namespace Engine
 			return m_postProcess.configureOcio(description);
 		}
 
+		/**
+		 * @brief Deferred renderingでFSR 3 Upscalingを有効化または無効化する。
+		 * @details SDK v2.4.0の実行時DLLが必要。無効時は従来のレンダリングを維持する。
+		 * @thread_safety Render thread only. フレーム間で呼ぶこと。
+		 */
+		void setFsr3UpscalingEnabled(bool enabled) noexcept
+		{
+			if (m_fsr3UpscalingEnabled != enabled)
+				m_fsr3JitterIndex = 0;
+			m_fsr3UpscalingEnabled = enabled;
+		}
+		/** @brief FSR 3のレンダー解像度プリセットを選択する。 */
+		void setFsr3QualityMode(Fsr3QualityMode mode) noexcept
+		{
+			if (m_fsr3QualityMode != mode)
+				m_fsr3JitterIndex = 0;
+			m_fsr3QualityMode = mode;
+		}
+
+		/** @brief Enables CACAO for full-viewport perspective Deferred rendering on the next frame. */
+		void setCacaoEnabled(bool enabled) noexcept { m_cacaoEnabled = enabled; }
+		/** @brief Validates and updates CACAO settings; invalid settings leave the current values unchanged. */
+		bool setCacaoSettings(const CacaoSettings& settings);
+		/** @brief Returns the requested CACAO settings. Call between render frames. */
+		const CacaoSettings& getCacaoSettings() const noexcept { return m_cacaoSettings; }
+
 		/** @brief 直近のPostEffect記録統計。Render threadまたはフレーム完了後に読むこと。 */
 		const PostProcessStatistics& getPostProcessStatistics() const noexcept
 		{
@@ -230,8 +258,13 @@ namespace Engine
 		/** @brief Returns the last submitted Camera PostEffect snapshot. */
 		const PostProcessCameraSnapshot& getCameraPostProcessSnapshot() const noexcept { return m_cameraPostProcess; }
 
-		/** @brief Deferred/Forward経路を選択する。フレーム間のRender threadから呼ぶこと。 */
-		void setDeferredRenderingEnabled(bool enabled) noexcept { m_deferredRenderingEnabled = enabled; }
+		/** @brief Deferred/Forward経路を選択する。無効化時はFSR 3も無効化する。 */
+		void setDeferredRenderingEnabled(bool enabled) noexcept
+		{
+			m_deferredRenderingEnabled = enabled;
+			if (!enabled)
+				setFsr3UpscalingEnabled(false);
+		}
 
 		/** @brief 検証表示を選択する。不正値はログとfalse。フレーム間で呼ぶこと。 */
 		bool setDeferredDebugView(DeferredDebugView view);
@@ -383,6 +416,19 @@ namespace Engine
 		bool m_queryListRecorded = false;
 		RuntimeUIRenderer m_runtimeUi;
 		PostProcessPipeline m_postProcess;
+		Fsr3Upscaler m_fsr3Upscaler;
+		Cacao m_cacao;
+		CacaoSettings m_cacaoSettings;
+		CacaoSettings m_cacaoFrameSettings;
+		Matrix m_cacaoProjection = Matrix::Identity;
+		bool m_cacaoEnabled = false;
+		bool m_cacaoFrameActive = false;
+		bool m_fsr3UpscalingEnabled = false;
+		Fsr3QualityMode m_fsr3QualityMode = Fsr3QualityMode::Quality;
+		Fsr3QualityMode m_fsr3ActiveQualityMode = Fsr3QualityMode::Quality;
+		Vector2 m_fsr3JitterOffset = Vector2::Zero;
+		std::uint32_t m_fsr3JitterIndex = 0;
+		bool m_fsr3FrameActive = false;
 		bool m_postProcessRecorded = false;
 		PostProcessCameraSnapshot m_cameraPostProcess; //!< Value-only settings from the current RenderView.
 		std::array<DX12CommandList, FRAME_COUNT> m_presentationLists;

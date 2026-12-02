@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <CacaoSdkRoot Condition="'$(CacaoSdkRoot)' == ''">$(ProjectDir)Build\FidelityFX-CACAO-SDK</CacaoSdkRoot>
+    <CacaoLibraryPostfix Condition="'$(Configuration)' == 'Debug'">d</CacaoLibraryPostfix>
+    <CacaoLibraryDirectory>$(CacaoSdkRoot)\sdk\bin\ffx_sdk</CacaoLibraryDirectory>
+    <CacaoBuildStamp>$(IntDir)NativeDependencies\cacao.success</CacaoBuildStamp>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(CacaoSdkRoot)\sdk\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ExternalIncludePath>$(CacaoSdkRoot)\sdk\include;%(ExternalIncludePath)</ExternalIncludePath>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <_CacaoSource Include="$(CacaoSdkRoot)\sdk\src\**\*.cpp;$(CacaoSdkRoot)\sdk\src\**\*.h;$(CacaoSdkRoot)\sdk\src\**\*.hlsl;$(CacaoSdkRoot)\sdk\src\**\*.txt;$(CacaoSdkRoot)\sdk\include\**\*.h;$(CacaoSdkRoot)\sdk\include\**\*.hlsl;$(CacaoSdkRoot)\sdk\**\*.cmake;$(CacaoSdkRoot)\sdk\**\CMakeLists.txt;$(ProjectDir)Tools\Graphics\install_cacao.ps1;$(MSBuildThisFileFullPath)" />
+  </ItemGroup>
+  <Target Name="PrepareCacaoSdk" Condition="'$(Platform)' == 'x64'">
+    <MakeDir Directories="$(IntDir)NativeDependencies" />
+    <Delete Files="$(CacaoBuildStamp)" Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_cacao.h')" />
+  </Target>
+  <Target Name="BuildCacaoSdk" BeforeTargets="ClCompile" DependsOnTargets="PrepareCacaoSdk" Condition="'$(Platform)' == 'x64'"
+          Inputs="@(_CacaoSource)"
+          Outputs="$(CacaoBuildStamp)">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Tools\Graphics\install_cacao.ps1&quot; -Configuration $(Configuration) -SdkRoot &quot;$(CacaoSdkRoot)&quot; -VisualStudioPath &quot;$(VSInstallDir.TrimEnd('\'))&quot; -CMakePath &quot;$(DependencyCMakeExecutable)&quot;" />
+    <Error Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib')" Text="CACAO SDK build did not produce the required static libraries." />
+    <Touch Files="$(CacaoBuildStamp)" AlwaysCreate="true" />
+  </Target>
+  <Target Name="CopyCacaoLicense" AfterTargets="Build" Condition="'$(Platform)' == 'x64'">
+    <Copy SourceFiles="$(CacaoSdkRoot)\LICENSE.txt" DestinationFiles="$(TargetDir)FidelityFX-CACAO-SDK-LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
