@@ -57,14 +57,40 @@ if (-not (Test-Path -LiteralPath (Join-Path $source 'include\FidelityFX\host\ffx
     }
 }
 
+# Match the host's six uint elements with one counter per shader buffer element.
+$spdSource = Join-Path $source 'include\FidelityFX\gpu\spd\ffx_spd_callbacks_hlsl.h'
+$spdText = [System.IO.File]::ReadAllText($spdSource)
+$spdChanged = $false
+$atomicLayoutFixes = @(
+    @{ Before = 'struct SpdGlobalAtomicBuffer { FfxUInt32 counter[6]; };'
+       After = 'struct SpdGlobalAtomicBuffer { FfxUInt32 counter; };'; Count = 1 },
+    @{ Before = 'rw_internal_global_atomic[0].counter[slice]'
+       After = 'rw_internal_global_atomic[slice].counter'; Count = 2 }
+)
+foreach ($fix in $atomicLayoutFixes) {
+    $beforeCount = [regex]::Matches($spdText, [regex]::Escape($fix.Before)).Count
+    $afterCount = [regex]::Matches($spdText, [regex]::Escape($fix.After)).Count
+    if ($beforeCount -eq $fix.Count -and $afterCount -eq 0) {
+        $spdText = $spdText.Replace($fix.Before, $fix.After)
+        $spdChanged = $true
+    }
+    elseif ($beforeCount -ne 0 -or $afterCount -ne $fix.Count) {
+        throw 'Unrecognized SPD atomic-buffer layout. Expected FidelityFX SDK 1.1.4.'
+    }
+}
+if ($spdChanged) {
+    [System.IO.File]::WriteAllText($spdSource, $spdText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host '[FidelityFX] Corrected SPD 1.1.4 shader atomic-buffer layout (24 -> 4-byte stride).'
+}
+
 & $CMakePath -S $source -B $build -G 'Visual Studio 18 2026' -A x64 `
     "-DCMAKE_GENERATOR_INSTANCE=$VisualStudioPath" -DFFX_API_BACKEND=DX12_X64 `
-    -DFFX_CACAO=ON -DFFX_ALL=OFF -DFFX_BUILD_AS_DLL=OFF `
+    -DFFX_CACAO=ON -DFFX_SPD=ON -DFFX_ALL=OFF -DFFX_BUILD_AS_DLL=OFF `
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
 if ($LASTEXITCODE -ne 0) {
-    throw 'CACAO SDK CMake configure failed.'
+    throw 'CACAO/SPD SDK CMake configure failed.'
 }
-& $CMakePath --build $build --config $Configuration --target ffx_cacao_x64 ffx_backend_dx12_x64 --parallel
+& $CMakePath --build $build --config $Configuration --target ffx_cacao_x64 ffx_spd_x64 ffx_backend_dx12_x64 --parallel
 if ($LASTEXITCODE -ne 0) {
-    throw 'CACAO SDK build failed.'
+    throw 'CACAO/SPD SDK build failed.'
 }

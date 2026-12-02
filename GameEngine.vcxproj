@@ -164,6 +164,7 @@
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Cacao.h" />
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\Spd.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialGpuCache.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialGpuResource.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialParameterLayout.h" />
@@ -350,6 +351,7 @@
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Cacao.cpp" />
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\Spd.cpp" />
     <ClCompile Include="Source\Graphics\Material\MaterialGpuCache.cpp" />
     <ClCompile Include="Source\Graphics\Material\MaterialPropertyBlock.cpp" />
     <ClCompile Include="Source\Graphics\Model\ModelGpuCache.cpp" />

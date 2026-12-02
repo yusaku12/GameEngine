@@ -2,6 +2,7 @@
 
 #include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Graphics\DirectX12\Resource\Resource.h"
+#include "Graphics\DirectX12\Rendering\Spd.h"
 #include "Core\Math\MathTypes.h"
 
 namespace Engine
@@ -124,6 +125,7 @@ namespace Engine
 
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_signature;
 		DX12DescriptorHeap m_heap;
+		Spd m_spd;
 		DX12Resource m_hierarchy;
 		DX12Resource m_visibleInstances;
 		DX12Resource m_commands;

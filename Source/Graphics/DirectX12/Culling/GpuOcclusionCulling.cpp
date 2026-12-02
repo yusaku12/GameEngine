@@ -200,6 +200,8 @@ namespace Engine
 			m_depthWidth = width;
 			m_depthHeight = height;
 		}
+		if (Spd::supports(m_hierarchy.getDescription()) && !m_spd.isInitialized() && !m_spd.initialize(device))
+			return false;
 		// The depth target can be recreated without changing dimensions. Refresh its frame-local SRV.
 		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = DXGI_FORMAT_R32_FLOAT;
@@ -219,7 +221,9 @@ namespace Engine
 		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
 		ID3D12DescriptorHeap* const heap = m_heap.get();
 		native.SetDescriptorHeaps(1, &heap);
-		for (std::uint32_t mip = 0; mip < m_mipCount; ++mip)
+		const bool useSpd = Spd::supports(m_hierarchy.getDescription());
+		const std::uint32_t dispatchCount = useSpd ? 1u : m_mipCount;
+		for (std::uint32_t mip = 0; mip < dispatchCount; ++mip)
 		{
 			const std::uint32_t width = std::max(1u, m_width >> mip);
 			const std::uint32_t height = std::max(1u, m_height >> mip);
@@ -237,6 +241,8 @@ namespace Engine
 			transitionMip(native, *m_hierarchy.get(), mip, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		}
+		if (useSpd && !m_spd.dispatch(commandList, m_hierarchy))
+			return false;
 		return depth.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	}
 
@@ -316,6 +322,8 @@ namespace Engine
 			Vector4(viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height),
 			m_depthWidth, m_depthHeight, m_mipCount, 0 };
 		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
+		ID3D12DescriptorHeap* const heap = m_heap.get();
+		native.SetDescriptorHeaps(1, &heap);
 		native.SetComputeRootDescriptorTable(1, m_hierarchySource);
 		native.SetComputeRootShaderResourceView(2, m_candidateUpload.getGpuVirtualAddress());
 		native.SetComputeRootShaderResourceView(3, instances.GetGPUVirtualAddress());
@@ -374,6 +382,8 @@ namespace Engine
 	bool DX12GpuOcclusionCulling::finalize()
 	{
 		if (!m_readback.finalize() || !m_candidateUpload.finalize() || !m_batchUpload.finalize())
+			return false;
+		if (!m_spd.finalize())
 			return false;
 		m_commands.finalize();
 		m_visibleInstances.finalize();
