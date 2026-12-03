@@ -152,6 +152,28 @@ namespace Engine
 			rollbackInitialization();
 			return false;
 		}
+		constexpr std::array iblPaths{
+			"Assets/IBL/Kloppenheim06/irradiance.dds",
+			"Assets/IBL/Kloppenheim06/prefiltered.dds",
+			"Assets/IBL/Kloppenheim06/brdf.dds",
+			"Assets/IBL/Kloppenheim06/environment.dds",
+		};
+		const TextureLoadDesc iblLoadDesc{ .colorSpace = TextureColorSpace::Linear, .generateMips = false };
+		for (std::size_t index = 0; index < iblPaths.size(); ++index)
+		{
+			const TextureHandle handle = TextureManager::instance().load(iblPaths[index], iblLoadDesc);
+			const Texture* texture = TextureManager::instance().get(handle);
+			const TextureResourceInfo* info = texture != nullptr ? texture->getResourceInfo() : nullptr;
+			const TextureType expectedType = index == 2 ? TextureType::Texture2D : TextureType::TextureCube;
+			if (info == nullptr || info->type != expectedType || info->format != DXGI_FORMAT_R16G16B16A16_FLOAT
+				|| info->srv.ptr == 0 || (index == 1 && info->mipLevels < 2))
+			{
+				LOG_ERROR("[Image Based Light] Invalid or missing baked resource: {}", iblPaths[index]);
+				rollbackInitialization();
+				return false;
+			}
+			m_imageBasedLightViews[index] = info->srv;
+		}
 		if (!m_postProcess.initialize(*m_device.get(), m_directFence,
 			TextureManager::instance().getDescriptorHeap()))
 		{
@@ -589,6 +611,7 @@ namespace Engine
 			return false;
 		if (!TextureManager::instance().finalize())
 			return false;
+		m_imageBasedLightViews = {};
 
 		m_transparentModelPipeline.finalize();
 		m_deferredTransparentModelPipeline.finalize();
@@ -1845,6 +1868,8 @@ namespace Engine
 			? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
 		native->SetComputeRootDescriptorTable(8, m_shadowSrv->gpu->native);
 		native->SetComputeRootDescriptorTable(9, m_deferredLightingUnorderedView->gpu->native);
+		for (std::uint32_t index = 0; index < m_imageBasedLightViews.size(); ++index)
+			native->SetComputeRootDescriptorTable(10 + index, m_imageBasedLightViews[index]);
 		native->Dispatch((m_renderWidth + 7) / 8, (m_renderHeight + 7) / 8, 1);
 		if (!m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE)
 			|| !m_deferredLightingTarget.transition(commandList, D3D12_RESOURCE_STATE_RENDER_TARGET)
@@ -2058,7 +2083,7 @@ namespace Engine
 		shadowTable.DescriptorTable = { 1, &shadowRange };
 		shadowTable.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		std::array<D3D12_DESCRIPTOR_RANGE, TERRAIN_LAYER_TEXTURE_COUNT> terrainRanges{};
-		std::array<D3D12_ROOT_PARAMETER, 12 + TERRAIN_LAYER_TEXTURE_COUNT> rootParameters = {
+		std::array<D3D12_ROOT_PARAMETER, 15 + TERRAIN_LAYER_TEXTURE_COUNT> rootParameters = {
 			objectConstants, bonePalette, materialConstants,
 			textureTables[0], textureTables[1], textureTables[2], textureTables[3], textureTables[4],
 			materialProperties, lighting, shadowTable,
@@ -2079,6 +2104,17 @@ namespace Engine
 		cachedSkinningFlag.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		cachedSkinningFlag.Constants = { 5, 0, 1 };
 		cachedSkinningFlag.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+		std::array<D3D12_DESCRIPTOR_RANGE, 3> imageBasedLightRanges{};
+		for (std::uint32_t index = 0; index < imageBasedLightRanges.size(); ++index)
+		{
+			auto& range = imageBasedLightRanges[index];
+			range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21 + index, 0,
+				D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+			auto& parameter = rootParameters[12 + TERRAIN_LAYER_TEXTURE_COUNT + index];
+			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+			parameter.DescriptorTable = { 1, &range };
+			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		}
 		const std::array staticSamplers = {
 			D3D12_STATIC_SAMPLER_DESC{
 				.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
@@ -2105,6 +2141,17 @@ namespace Engine
 				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
 				.MaxLOD = D3D12_FLOAT32_MAX,
 				.ShaderRegister = 1,
+				.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
+			},
+			D3D12_STATIC_SAMPLER_DESC{
+				.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+				.MaxAnisotropy = 1,
+				.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+				.MaxLOD = D3D12_FLOAT32_MAX,
+				.ShaderRegister = 2,
 				.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
 			},
 		};
@@ -2205,7 +2252,7 @@ namespace Engine
 			.staticSamplers = deferredStaticSamplers,
 			.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM,
 		};
-		std::array<D3D12_ROOT_PARAMETER, 10> deferredComputeParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 14> deferredComputeParameters{};
 		std::copy(deferredRootParameters.begin(), deferredRootParameters.end(), deferredComputeParameters.begin());
 		for (auto& parameter : deferredComputeParameters)
 			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -2213,8 +2260,19 @@ namespace Engine
 			D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		deferredComputeParameters[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		deferredComputeParameters[9].DescriptorTable = { 1, &deferredOutputRange };
-		std::array deferredComputeSamplers{ staticSamplers[1] };
-		deferredComputeSamplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		std::array<D3D12_DESCRIPTOR_RANGE, 4> deferredImageBasedLightRanges{};
+		for (std::uint32_t index = 0; index < deferredImageBasedLightRanges.size(); ++index)
+		{
+			auto& range = deferredImageBasedLightRanges[index];
+			range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21 + index, 0,
+				D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+			auto& parameter = deferredComputeParameters[10 + index];
+			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+			parameter.DescriptorTable = { 1, &range };
+		}
+		std::array deferredComputeSamplers{ staticSamplers[1], staticSamplers[2] };
+		for (auto& sampler : deferredComputeSamplers)
+			sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
 		if (!nextModelPipeline.initialize(*m_device.get(), opaqueModelConfig)
 			|| !nextAlphaTestModelPipeline.initialize(*m_device.get(), alphaTestModelConfig)
@@ -2605,6 +2663,8 @@ namespace Engine
 			.textureHeap = TextureManager::instance().getDescriptorHeap().get(),
 			.lighting = m_lightingBuffers[frameIndex].getGpuVirtualAddress(),
 			.shadowTexture = m_shadowSrv->gpu->native,
+			.imageBasedLightTextures = {
+				m_imageBasedLightViews[0], m_imageBasedLightViews[1], m_imageBasedLightViews[2] },
 			.colorTarget = m_gameRenderTargetView.native,
 			.geometryTargets = {
 				m_gbufferRenderTargetViews[0].native, m_gbufferRenderTargetViews[1].native,

@@ -1396,6 +1396,40 @@ shear がないことが必要です。
 変更せず、毎フレームの補正は累積しません。Look At が失敗した場合でも正常な Foot IK は
 維持されます。編集プレビューにも適用し、Scene/Prefab と Play 複製には設定を保存します。
 
+# Image Based Light
+
+GameObject に **Image Based Light** を追加すると、同梱 HDR 環境からの間接光を使用します。
+**Intensity** は線形の輝度倍率、**Rotation** はワールド Y 軸周りの回転角（度）です。
+**Show Background** を有効にすると、Deferred Rendering で Camera の Clear Mode が Skybox のとき
+同じ HDR を背景に表示します。Forward Rendering の背景は従来どおりです。
+設定は Scene／Prefab と Play の複製に保存されます。複数の有効なコンポーネントがある場合は、
+Scene の走査順で最初のものだけを使用し、ログに記録します。
+
+拡散照度と GGX Split-Sum 鏡面反射を、不透明の Deferred と透明の Forward に適用します。
+IBL がない場合は従来の ambient に戻ります。これは固定環境による近似であり、Lumen、
+反射プローブ、局所遮蔽や室内への光漏れの解決、複数散乱補償には対応していません。
+マテリアルの AO は間接光に適用され、鏡面遮蔽は近似です。
+HDR 背景は大気の空を置き換え、その上に雲と霧を合成します。HDR に太陽が写っている場合、
+Directional Light との二重計上に注意してください。
+
+同梱環境は Poly Haven の [Kloppenheim 06](https://polyhaven.com/a/kloppenheim_06)
+（[CC0](https://polyhaven.com/license)）です。Radiance HDR の線形 RGB から作成した
+RGBA16F DDS を使用し、sRGB 変換は行いません。環境の変更は実行時 UI ではなく、
+以下のベイクで `Assets\IBL\Kloppenheim06` の4つの DDS を差し替えます。
+入力は `-Y ... +X ...` 配向の Radiance RLE HDR に対応します。非常に小さく明るい光源では、
+直接 HDR をサンプリングするためノイズや継ぎ目が生じる場合があります。
+
+```powershell
+python -m pip install numpy
+python Tools\IBL\BakeIbl.py Assets\IBL\Kloppenheim06\source.hdr Assets\IBL\Kloppenheim06
+python -m unittest discover -s Tools\IBL -p "test_*.py"
+```
+
+既定では environment／prefiltered は 256、irradiance は 32、BRDF LUT は 256、
+積分サンプルは 1024 です。`--size`、`--irradiance-size`、`--lut-size`、`--samples` で変更できます。
+環境テクスチャは Renderer の初期化時に読み込むため、差し替え後はアプリを再起動してください。
+これらの DDS は IBL を使用しない Scene でも Renderer の初期化に必要です。
+
 # Light と Directional Shadow
 
 GameObject を作成し、Inspector で **Light** を追加します。Directional、Point、Spot のいずれかを

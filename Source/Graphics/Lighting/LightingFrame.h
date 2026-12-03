@@ -3,6 +3,7 @@
 #include "Graphics\Lighting\CascadedShadow.h"
 #include "Components\Rendering\LightComponent.h"
 #include "Components\Rendering\SkyAtmosphereComponent.h"
+#include "Components\Rendering\ImageBasedLightComponent.h"
 #include "Components\Rendering\VolumetricCloudComponent.h"
 #include "Components\Rendering\VolumetricFogComponent.h"
 
@@ -68,6 +69,7 @@ namespace Engine
 		Vector4 shadowTexelWorld;
 		Vector4 shadowDepthScale;
 		Vector4 environment = Vector4(0.15f, 0.15f, 0.15f, 0);
+		Vector4 imageBasedLight;
 		std::array<GpuLight, 32> lights{};
 		GpuSkyAtmosphere atmosphere;
 		GpuVolumetricCloud cloud;
@@ -80,7 +82,7 @@ namespace Engine
 	static_assert(sizeof(GpuVolumetricCloud) == sizeof(float) * 12);
 	static_assert(sizeof(GpuVolumetricFog) == sizeof(float) * 20);
 	static_assert(sizeof(GpuLightShafts) == sizeof(float) * 12);
-	static_assert(sizeof(LightingConstants) == sizeof(float) * (16 * SHADOW_CASCADE_COUNT + 28 + 32 * 16 + 40 + 12 + 20 + 12));
+	static_assert(sizeof(LightingConstants) == sizeof(float) * (16 * SHADOW_CASCADE_COUNT + 32 + 32 * 16 + 40 + 12 + 20 + 12));
 	/**
 	 * @brief Builds lighting from active and persistent scenes independently of gameplay lifecycle.
 	 * @thread_safety Not thread-safe. Capture on GameUpdate, read only after joining that job.
@@ -131,5 +133,6 @@ namespace Engine
 		bool m_duplicateFogReported = false;
 		bool m_duplicateLightShaftsReported = false;
 		bool m_duplicateSunReported = false;
+		bool m_duplicateImageBasedLightReported = false;
 	};
 }

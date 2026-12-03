@@ -107,6 +107,7 @@ cbuffer LightingConstants : register(b4)
     float4 shadowTexelWorld;
     float4 shadowDepthScale;
     float4 environment;
+    float4 imageBasedLight;
     SceneLight lights[32];
     float4 atmosphereOptions;
     float4 atmosphereRayleigh;
@@ -118,6 +119,7 @@ cbuffer LightingConstants : register(b4)
 };
 
 #include "CascadedShadow.hlsli"
+#include "ImageBasedLighting.hlsli"
 
 struct VertexInput
 {
@@ -342,11 +344,13 @@ float4 psMain(PixelInput input) : SV_TARGET
     const float3 normal = normalize(mul(surface.tangentNormal, tangentBasis));
     const float aoSample = ambientOcclusionTexture.Sample(linearSampler, input.texCoord).r;
     const float occlusion = lerp(1.0f, aoSample, saturate(resolvedOcclusionStrength));
-    float3 color = albedo.rgb * environment.rgb * occlusion;
     float3 viewDirection = cameraPosition.xyz - input.worldPosition;
     viewDirection /= max(length(viewDirection), 0.0001f);
     const float dielectricF0 = 0.08f * specularValue;
     const float3 f0 = lerp(dielectricF0.xxx, albedo.rgb, metallicValue);
+    float3 color = imageBasedLight.x > 0.0f
+        ? evaluateImageBasedLighting(albedo.rgb, metallicValue, roughnessValue, f0, normal, viewDirection, occlusion)
+        : albedo.rgb * environment.rgb * occlusion;
     const float roughnessSquared = pow(max(roughnessValue, 0.04f), 4);
     for (uint index = 0; index < min((uint)environment.w, 32u); ++index)
     {
