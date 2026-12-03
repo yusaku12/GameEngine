@@ -1422,7 +1422,6 @@ RGBA16F DDS を使用し、sRGB 変換は行いません。環境の変更は実
 ```powershell
 python -m pip install numpy
 python Tools\IBL\BakeIbl.py Assets\IBL\Kloppenheim06\source.hdr Assets\IBL\Kloppenheim06
-python -m unittest discover -s Tools\IBL -p "test_*.py"
 ```
 
 既定では environment／prefiltered は 256、irradiance は 32、BRDF LUT は 256、
