@@ -30,6 +30,8 @@ namespace Engine
 		bool duplicateFog = false;
 		bool duplicateLightShafts = false;
 		bool duplicateSun = false;
+		bool hasImageBasedLight = false;
+		bool duplicateImageBasedLight = false;
 		std::size_t count = 0;
 		bool overflow = false;
 		const auto collect = [&](const Scene& scene)
@@ -38,6 +40,20 @@ namespace Engine
 				{
 					if (!object->isActiveInHierarchy() || object->isDestroyRequested())
 						continue;
+					if (const auto* ibl = object->getComponent<ImageBasedLightComponent>();
+						ibl && ibl->isEnabled() && ibl->settings().enabled)
+					{
+						if (!hasImageBasedLight)
+						{
+							const auto& settings = ibl->settings();
+							m_constants.imageBasedLight = Vector4(1.0f, settings.intensity,
+								DirectX::XMConvertToRadians(settings.rotationDegrees),
+								settings.showBackground ? 1.0f : 0.0f);
+							hasImageBasedLight = true;
+						}
+						else
+							duplicateImageBasedLight = true;
+					}
 					if (const auto* atmosphere = object->getComponent<SkyAtmosphereComponent>();
 						atmosphere && atmosphere->isEnabled() && atmosphere->settings().enabled)
 					{
@@ -158,11 +174,14 @@ namespace Engine
 			LOG_ERROR("[Volumetric Fog] Multiple active components were found; only the first is rendered.");
 		if (duplicateLightShafts && !m_duplicateLightShaftsReported)
 			LOG_ERROR("[Light Shafts] Multiple directional lights were configured; only the first is rendered.");
+		if (duplicateImageBasedLight && !m_duplicateImageBasedLightReported)
+			LOG_ERROR("[Image Based Light] Multiple active components were found; only the first is rendered.");
 		m_duplicateAtmosphereReported = duplicateAtmosphere;
 		m_duplicateSunReported = duplicateSun;
 		m_duplicateCloudReported = duplicateCloud;
 		m_duplicateFogReported = duplicateFog;
 		m_duplicateLightShaftsReported = duplicateLightShafts;
+		m_duplicateImageBasedLightReported = duplicateImageBasedLight;
 	}
 
 	LightingConstants LightingFrame::forCamera(const Vector3& position, const Vector3& forward,

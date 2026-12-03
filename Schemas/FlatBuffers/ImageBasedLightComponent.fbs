@@ -1,0 +1,9 @@
+namespace Engine.Serialization;
+table ImageBasedLightComponentPayload {
+    enabled:bool = true;
+    intensity:float = 1;
+    rotation_degrees:float = 0;
+    show_background:bool = false;
+}
+root_type ImageBasedLightComponentPayload;
+file_identifier "IBLC";

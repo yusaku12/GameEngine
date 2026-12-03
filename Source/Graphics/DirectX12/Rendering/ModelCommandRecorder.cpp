@@ -151,6 +151,9 @@ namespace Engine
 				pipeline = draw.pipeline;
 				native.SetGraphicsRootConstantBufferView(9, state.lighting);
 				native.SetGraphicsRootDescriptorTable(10, state.shadowTexture);
+				for (std::uint32_t index = 0; index < state.imageBasedLightTextures.size(); ++index)
+					native.SetGraphicsRootDescriptorTable(12 + TERRAIN_LAYER_TEXTURE_COUNT + index,
+						state.imageBasedLightTextures[index]);
 				material = 0;
 				bones = 0;
 				++context.statistics.psoSwitchCount;

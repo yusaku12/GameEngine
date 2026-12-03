@@ -412,6 +412,7 @@ namespace Engine
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_deferredConstantsBuffers;
 		DeferredPassConstants m_deferredConstants;
 		LightingConstants m_lighting;
+		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 4> m_imageBasedLightViews{};
 		std::optional<DX12DescriptorAllocation> m_shadowSrv;
 		bool m_queryListRecorded = false;
 		RuntimeUIRenderer m_runtimeUi;

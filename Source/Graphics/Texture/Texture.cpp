@@ -267,7 +267,8 @@ namespace Engine
 			static_cast<UINT>(subresources.size()), subresources.data()) == 0)
 			return false;
 		const auto toShaderResource = CD3DX12_RESOURCE_BARRIER::Transition(
-			resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		nativeList->ResourceBarrier(1, &toShaderResource);
 		if (!commandList.close())
 			return false;

@@ -32,6 +32,7 @@
     <ClInclude Include="Source\Core\System\ExecutionMode.h" />
     <ClInclude Include="Source\Components\Rendering\LightComponent.h" />
     <ClInclude Include="Source\Components\Rendering\SkyAtmosphereComponent.h" />
+    <ClInclude Include="Source\Components\Rendering\ImageBasedLightComponent.h" />
     <ClInclude Include="Source\Components\Rendering\VolumetricCloudComponent.h" />
     <ClInclude Include="Source\Components\Rendering\VolumetricFogComponent.h" />
     <ClInclude Include="Source\Components\Effects\ParticleEffectComponent.h" />
@@ -48,6 +49,7 @@
     <ClInclude Include="Source\Components\Audio\AudioSourceComponent.h" />
     <ClInclude Include="Generated\FlatBuffers\LightComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\SkyAtmosphereComponent_generated.h" />
+    <ClInclude Include="Generated\FlatBuffers\ImageBasedLightComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\VolumetricFogComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\ParticleEffectComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\ParticleRibbonComponent_generated.h" />
@@ -282,6 +284,7 @@
     <ClCompile Include="Source\Components\Terrain\TerrainComponent.cpp" />
     <ClCompile Include="Source\Components\Rendering\LightComponent.cpp" />
     <ClCompile Include="Source\Components\Rendering\SkyAtmosphereComponent.cpp" />
+    <ClCompile Include="Source\Components\Rendering\ImageBasedLightComponent.cpp" />
     <ClCompile Include="Source\Components\Rendering\VolumetricCloudComponent.cpp" />
     <ClCompile Include="Source\Components\Rendering\VolumetricFogComponent.cpp" />
     <ClCompile Include="Source\Components\Effects\ParticleEffectComponent.cpp" />
@@ -474,6 +477,7 @@
     <None Include="Schemas\FlatBuffers\PostProcessEffectAsset.fbs" />
     <None Include="Schemas\FlatBuffers\LightComponent.fbs" />
     <None Include="Schemas\FlatBuffers\SkyAtmosphereComponent.fbs" />
+    <None Include="Schemas\FlatBuffers\ImageBasedLightComponent.fbs" />
     <None Include="Schemas\FlatBuffers\VolumetricCloudComponent.fbs" />
     <None Include="Schemas\FlatBuffers\VolumetricFogComponent.fbs" />
     <None Include="Schemas\FlatBuffers\ParticleEffectComponent.fbs" />

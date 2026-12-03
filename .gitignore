@@ -4,6 +4,11 @@ x64/
 /Build/
 /vcpkg_installed/
 /Assets/*
+!/Assets/IBL/
+/Assets/IBL/*
+!/Assets/IBL/Kloppenheim06/
+!/Assets/IBL/Kloppenheim06/*.dds
+!/Assets/IBL/Kloppenheim06/*.hdr
 !/Assets/Shaders/
 /Assets/Shaders/*
 !/Assets/Shaders/*.hlsl

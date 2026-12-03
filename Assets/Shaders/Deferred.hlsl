@@ -24,6 +24,7 @@ cbuffer LightingConstants : register(b4)
     float4 shadowTexelWorld;
     float4 shadowDepthScale;
     float4 environment;
+    float4 imageBasedLight;
     SceneLight lights[32];
     float4 atmosphereOptions;
     float4 atmosphereRayleigh;
@@ -65,6 +66,7 @@ RWTexture2D<float4> lightingOutput : register(u0);
 SamplerComparisonState shadowSampler : register(s1);
 
 #include "CascadedShadow.hlsli"
+#include "ImageBasedLighting.hlsli"
 
 struct VertexOutput
 {
@@ -467,7 +469,9 @@ float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 ma
     const float dielectricF0 = 0.08f * specularValue;
     const float3 f0 = lerp(dielectricF0.xxx, albedo, metallic);
     const float roughnessSquared = pow(max(roughness, 0.04f), 4.0f);
-    float3 color = albedo * environment.rgb * occlusion;
+    float3 color = imageBasedLight.x > 0.0f
+        ? evaluateImageBasedLighting(albedo, metallic, roughness, f0, normal, viewDirection, occlusion)
+        : albedo * environment.rgb * occlusion;
 
     while (lightMask != 0u)
     {
@@ -526,7 +530,16 @@ float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
             return backgroundColor;
 
         float3 sky = backgroundColor.rgb;
-        if (atmosphereOptions.x > 0.0f)
+        if (imageBasedLight.x > 0.0f && imageBasedLight.w > 0.0f)
+        {
+            float3 nearPoint;
+            float3 skyPoint;
+            if (reconstructWorldPosition(pixelPosition, 0.0f, nearPoint)
+                && reconstructWorldPosition(pixelPosition, 0.5f, skyPoint))
+                sky = iblEnvironment.SampleLevel(iblSampler,
+                    iblDirection(normalize(skyPoint - nearPoint)), 0).rgb * imageBasedLight.y;
+        }
+        else if (atmosphereOptions.x > 0.0f)
             sky = evaluateAtmosphereSky(pixelPosition);
         float3 pointOnRay;
         if (reconstructWorldPosition(pixelPosition, 0.5f, pointOnRay))

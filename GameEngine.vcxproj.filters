@@ -459,6 +459,9 @@
     <ClCompile Include="Source\Components\Rendering\SkyAtmosphereComponent.cpp">
       <Filter>Source\Components\Rendering</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Components\Rendering\ImageBasedLightComponent.cpp">
+      <Filter>Source\Components\Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Components\Rendering\VolumetricCloudComponent.cpp">
       <Filter>Source\Components\Rendering</Filter>
     </ClCompile>
@@ -833,6 +836,9 @@
     <ClInclude Include="Generated\FlatBuffers\SkyAtmosphereComponent_generated.h">
       <Filter>Generated\FlatBuffers</Filter>
     </ClInclude>
+    <ClInclude Include="Generated\FlatBuffers\ImageBasedLightComponent_generated.h">
+      <Filter>Generated\FlatBuffers</Filter>
+    </ClInclude>
     <ClInclude Include="Generated\FlatBuffers\VolumetricFogComponent_generated.h">
       <Filter>Generated\FlatBuffers</Filter>
     </ClInclude>
@@ -1074,6 +1080,9 @@
       <Filter>Source\Components\Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Source\Components\Rendering\SkyAtmosphereComponent.h">
+      <Filter>Source\Components\Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Components\Rendering\ImageBasedLightComponent.h">
       <Filter>Source\Components\Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Source\Components\Rendering\VolumetricCloudComponent.h">
@@ -1632,6 +1641,9 @@
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\SkyAtmosphereComponent.fbs">
+      <Filter>Schemas\FlatBuffers</Filter>
+    </None>
+    <None Include="Schemas\FlatBuffers\ImageBasedLightComponent.fbs">
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\VolumetricCloudComponent.fbs">
