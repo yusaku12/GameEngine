@@ -79,7 +79,8 @@ namespace Engine
 		PostProcessParameter<float> motionBlurMaxVelocity{ 32.0f }; //!< Maximum blur radius in pixels, 0-64.
 		PostProcessParameter<bool> depthOfFieldEnabled; //!< Depth of Field switch.
 		PostProcessParameter<float> depthOfFieldFocusDistance{ 10.0f }; //!< Focus distance in view-space units.
-		PostProcessParameter<float> depthOfFieldFocusRange{ 5.0f }; //!< In-focus distance range.
+		PostProcessParameter<float> depthOfFieldFocalLength{ 50.0f }; //!< Lens focal length in millimeters.
+		PostProcessParameter<float> depthOfFieldFStop{ 2.8f }; //!< Lens f-number.
 		PostProcessParameter<float> depthOfFieldMaxBlur{ 8.0f }; //!< Maximum blur radius in pixels.
 		PostProcessParameter<bool> ocioEnabled; //!< OCIO transform switch.
 		PostProcessParameter<float> ocioIntensity{ 1.0f }; //!< OCIO blend, 0-1.
@@ -119,7 +120,8 @@ namespace Engine
 		PostProcessFloatDescriptor{ "FXAA Edge Threshold", &PostProcessSettings::fxaaEdgeThreshold, 0.03125f, 0.5f },
 		PostProcessFloatDescriptor{ "FXAA Minimum Threshold", &PostProcessSettings::fxaaEdgeThresholdMin, 0, 0.5f },
 		PostProcessFloatDescriptor{ "Focus Distance", &PostProcessSettings::depthOfFieldFocusDistance, 0.1f, 10000 },
-		PostProcessFloatDescriptor{ "Focus Range", &PostProcessSettings::depthOfFieldFocusRange, 0.01f, 1000 },
+		PostProcessFloatDescriptor{ "Focal Length (mm)", &PostProcessSettings::depthOfFieldFocalLength, 1, 90 },
+		PostProcessFloatDescriptor{ "F-Stop", &PostProcessSettings::depthOfFieldFStop, 0.1f, 64 },
 		PostProcessFloatDescriptor{ "Maximum Blur", &PostProcessSettings::depthOfFieldMaxBlur, 0, 16 },
 		PostProcessFloatDescriptor{ "TAA History Feedback", &PostProcessSettings::temporalAAFeedback, 0, 0.99f },
 		PostProcessFloatDescriptor{ "Motion Blur Amount", &PostProcessSettings::motionBlurAmount, 0, 1 },

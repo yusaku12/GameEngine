@@ -235,24 +235,25 @@ namespace Engine
 			}
 			if (ImGui::TreeNode("Temporal Anti-Aliasing"))
 			{
-				drawSwitch(6); drawFloats(24, 25);
+				drawSwitch(6); drawFloats(25, 26);
 				ImGui::TextDisabled("Jittered history reconstruction takes precedence over FXAA.");
 				ImGui::TreePop();
 			}
 			if (ImGui::TreeNode("Motion Blur"))
 			{
-				drawSwitch(7); drawFloats(25, 27);
+				drawSwitch(7); drawFloats(26, 28);
 				ImGui::TextDisabled("Requires the deferred velocity buffer.");
 				ImGui::TreePop();
 			}
 			if (ImGui::TreeNode("Depth of Field"))
 			{
-				drawSwitch(8); drawFloats(21, 24);
+				drawSwitch(8); drawFloats(21, 25);
+				ImGui::TextDisabled("Focus distance uses world units; sensor height is 24 mm.");
 				ImGui::TreePop();
 			}
 			if (ImGui::TreeNode("OpenColorIO"))
 			{
-				drawSwitch(10); drawFloats(27, 28);
+				drawSwitch(10); drawFloats(28, 29);
 				auto& selected = settings.ocioAsset;
 				changed |= ImGui::Checkbox("Override OCIO Asset", &selected.overrideState);
 				if (selected.value)

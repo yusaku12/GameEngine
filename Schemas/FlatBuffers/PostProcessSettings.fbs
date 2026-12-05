@@ -79,4 +79,6 @@ table PostProcessSettingsData {
     ocio_intensity:PostProcessFloat;
     ocio_asset_path:string;
     ocio_asset_overridden:bool;
+    depth_of_field_focal_length:PostProcessFloat;
+    depth_of_field_f_stop:PostProcessFloat;
 }

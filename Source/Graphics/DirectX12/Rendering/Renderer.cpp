@@ -699,6 +699,7 @@ namespace Engine
 		m_temporalAAJitterIndex = 0;
 		m_hasPreviousRenderView = false;
 		m_temporalAAActive = false;
+		m_dofUnavailableReported = false;
 		m_cameraPosition = Vector3::Zero;
 		m_cameraNearClip = 0.1f;
 		m_cameraFarClip = 1000.0f;
@@ -1188,10 +1189,33 @@ namespace Engine
 				const PostProcessImage depth{ &m_depthBuffer, *m_depthShaderView->gpu,{} };
 				const PostProcessImage velocity{ &m_gbufferTargets[4], *m_gbufferShaderViews[4]->gpu,{} };
 				const D3D12_VIEWPORT& postProcessViewport = m_fsr3FrameActive ? displayViewport : viewport;
+				const auto& dofSettings = m_cameraPostProcess.settings;
+				const bool requestedDof = m_cameraPostProcess.enabled && m_cameraPostProcess.weight > 0
+					&& m_cameraPostProcess.effects.depthOfField > 0 && dofSettings.depthOfFieldEnabled.value
+					&& dofSettings.depthOfFieldMaxBlur.value > 0;
+				const bool supportedDof = hasCameraView && m_cameraPostProcess.perspectiveProjection
+					&& isFullScreenViewport(m_cameraViewport)
+					&& m_renderWidth >= DepthOfField::MIN_DIMENSION && m_renderHeight >= DepthOfField::MIN_DIMENSION;
+				if (requestedDof && !supportedDof)
+				{
+					if (!m_dofUnavailableReported)
+						LOG_WARNING("[DoF] FidelityFX DoF requires a full-viewport perspective camera and a render size of at least 16x16.");
+					m_dofUnavailableReported = true;
+				}
+				else
+					m_dofUnavailableReported = false;
+				if (requestedDof && supportedDof)
+				{
+					const auto* const filtered = m_postProcess.recordDepthOfField(
+						finishList, input, depth, m_cameraPostProcess, m_requestedGameHeight);
+					if (!filtered)
+						return false;
+					input = *filtered;
+				}
 				if (m_fsr3FrameActive)
 				{
 					if (!m_fsr3Upscaler.isInitialized()
-						|| !m_fsr3Upscaler.dispatch(finishList, m_deferredLightingTarget, m_depthBuffer,
+						|| !m_fsr3Upscaler.dispatch(finishList, *input.resource, m_depthBuffer,
 							m_gbufferTargets[4], m_fsr3JitterOffset, TimeManager::instance().unscaledDeltaTime(),
 							m_cameraNearClip, m_cameraFarClip,
 							m_cameraPostProcess.perspectiveProjection

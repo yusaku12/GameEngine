@@ -45,8 +45,9 @@ Game ビューのリサイズ要求は次フレームでリソースへ反映し
 CACAO は SDK 2.4.0 の配布対象ではないため、公式 FidelityFX SDK 1.1.4 の
 CACAO 1.4.0 と DX12 バックエンドを `Build\FidelityFX-CACAO-SDK` に分離して使用します。
 FSR の SDK や DLL は置き換えません。初回のエンジンビルドでは
-`Tools\Graphics\install_cacao.ps1` を自動実行し、CACAO・SPD のシェーダーと静的ライブラリを
-現在の構成でビルドします。Visual Studio 2026 と同梱 CMake、インターネット接続が必要です。
+`Tools\Graphics\install_cacao.ps1` を自動実行し、CACAO・SPD・DoF のシェーダーと静的ライブラリを
+現在の構成でビルドします。
+Visual Studio 2026 と同梱 CMake、インターネット接続が必要です。
 手動で準備する場合は次のコマンドを実行してください。
 
 ```powershell
@@ -809,7 +810,7 @@ Profile と Camera のローカルオーバーライドで共有され、Deferre
 
 - **Enable Post Effects** は、このカメラで Profile レンダリングを有効にします (既定では無効)。
   **Weight** は `[0,1]` の有限な寄与率です。Phase 3 では中立値から各パラメーターをブレンドします。
-  FXAA のみ例外で、元の linear LDR 画像とフィルター後の画像をブレンドします。
+  FXAA と DoF は例外で、それぞれ元画像とフィルター後の画像をブレンドします。
 - **New Profile**、**Open Profile...**、**Shared Profile** で共有アセットを作成／読み込み／選択します。
   **Edit Shared Profile** は公開済みの不変 snapshot を更新し、参照するすべてのカメラに影響します。
   **Make Unique** は元アセットを変更せず、新しい未保存 GUID を作成してこのカメラに割り当てます。
@@ -850,7 +851,7 @@ Profile GUID と UTF-8 でエンコードした正規化済み絶対パスを保
 
 Camera Weight が 0、カメラが無効、またはエフェクト設定が中立の場合は、描画1回・割り当て0回の
 基本経路を維持します。LDR パスが不要な場合、露出と色調整は表示変換に統合されます。
-設定変更によって PSO の再構築や GPU fence 待ちは発生しません。一時リソースは既存の
+DoF の解像度や Maximum Blur 変更時を除き、設定変更で GPU fence 待ちは発生しません。一時リソースは既存の
 fence 対応プールで管理します。Forward、`Nothing` clear mode、G-Buffer デバッグビューでは
 カメラエフェクトを迂回します。後処理後も UI とエディターグリッドを描画します。
 アクティブ Camera を削除すると、その PostEffect snapshot はクリアされます。
@@ -1034,8 +1035,21 @@ b0/b1/t0/t1/b2 バインディングを使用します。カスタムシェー�
 
 ## PostEffect Phase 6 の深度、時間的エフェクト、自動露出
 
-被写界深度はアクティブ Camera の線形化済み Deferred 深度バッファを使います。焦点境界を
-またぐ色のにじみを抑えるため、深度 weight 付きの円盤サンプリングを行います。
+被写界深度は FidelityFX DoF 1.1 を使用し、Deferred の HDR 色と深度からぼかしを計算します。
+Camera の **Enable Post Effects** と **Depth of Field Enabled** の override と値を有効にします。
+**Focus Distance** はワールド単位（レンズ計算では 1 単位＝1 m と仮定）、
+**Focal Length (mm)** と **F-Stop** は薄レンズの焦点距離と絞り、
+**Maximum Blur** は表示解像度での最大ぼけ半径（ピクセル）です。センサー高さは 24 mm で固定し、
+カメラの視野角とは連動しません。Volume と Camera の Weight は元画像と処理結果の寄与を制御します。
+旧 Focus Range の override は 1080p を基準に F-Stop へ近似移行し、ログに警告を出します。旧方式とは見た目が
+一致しないため、既存の Scene／Profile の設定を確認してください。
+
+DoF は FSR Upscaling、TAA、トーンマッピングより前の内部解像度で実行されます。
+時間的に安定化した入力を SDK が推奨するため、動きや細線にちらつきが生じる場合があります。
+深度を書かない透明物は背景の深度を使ってぼけます。Forward、`Nothing` clear mode、
+G-Buffer デバッグ表示では適用されません。全画面透視カメラ以外や内部解像度が 16×16 未満では
+適用せず警告します。解像度または Maximum Blur の変更時は GPU の完了を待ってコンテキストを
+再作成するため、Volume による毎フレームの Maximum Blur 補間は負荷が高くなります。
 時間的アンチエイリアスは Deferred projection を jitter させ、G-Buffer の motion vector を使って
 Camera ごとの HDR 履歴を再投影し、深度で disocclusion を排除したうえで、現在の 3x3 色近傍に
 履歴を clamp します。Motion blur は同じ velocity buffer に沿ってサンプリングし、深度の不連続を

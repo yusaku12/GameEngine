@@ -132,43 +132,6 @@ float linearViewDepth(float deviceDepth, float nearClip, float farClip, bool per
     return nearClip * farClip / max(farClip - deviceDepth * (farClip - nearClip), 0.00001f);
 }
 
-float4 psDepthOfField(PostProcessVertex input) : SV_Target0
-{
-    const float2 pixel = input.position.xy;
-    const float3 center = loadInputColor(pixel).rgb;
-    const float rawDepth = sampleViewport(secondaryColor, secondaryViewport, pixel, 0).r;
-    const float distance = linearViewDepth(rawDepth, parameters[0].w, parameters[1].x,
-        parameters[2].x > 0.5f);
-    const float circleOfConfusion = saturate(abs(distance - parameters[0].x)
-        / max(parameters[0].y, 0.0001f));
-    const float radius = circleOfConfusion * parameters[0].z;
-    static const float2 disk[12] = {
-        float2(0.1305f, 0.9914f), float2(-0.6088f, 0.7934f),
-        float2(-0.9851f, 0.1710f), float2(-0.7934f, -0.6088f),
-        float2(-0.1710f, -0.9851f), float2(0.6088f, -0.7934f),
-        float2(0.9239f, -0.3827f), float2(0.3827f, 0.9239f),
-        float2(-0.3827f, 0.3827f), float2(0.7071f, 0.7071f),
-        float2(-0.7071f, -0.7071f), float2(0.0f, 0.0f)
-    };
-    float3 accumulated = center;
-    float weightSum = 1.0f;
-    [unroll]
-    for (uint index = 0; index < 12; ++index)
-    {
-        const float2 offset = disk[index] * radius;
-        const float sampleDepth = linearViewDepth(
-            sampleViewport(secondaryColor, secondaryViewport, pixel, offset).r,
-            parameters[0].w, parameters[1].x, parameters[2].x > 0.5f);
-        const float depthDifference = abs(sampleDepth - distance);
-        const float depthWeight = exp2(-depthDifference / max(distance * 0.04f, 0.1f));
-        const float weight = lerp(1.0f, depthWeight, saturate(radius));
-        accumulated += sampleInputOffset(pixel, offset) * weight;
-        weightSum += weight;
-    }
-    const float3 blur = accumulated / max(weightSum, 0.0001f);
-    return float4(lerp(center, blur, saturate(circleOfConfusion * parameters[1].y)), 1.0f);
-}
-
 float4 psMotionBlur(PostProcessVertex input) : SV_Target0
 {
     const float2 pixel = input.position.xy;

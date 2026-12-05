@@ -153,8 +153,10 @@ namespace Engine::Serialization
 		const auto motionBlurMaxVelocity = toFlat(settings.motionBlurMaxVelocity);
 		const auto depthOfFieldEnabled = toFlat(settings.depthOfFieldEnabled);
 		const auto depthOfFieldFocusDistance = toFlat(settings.depthOfFieldFocusDistance);
-		const auto depthOfFieldFocusRange = toFlat(settings.depthOfFieldFocusRange);
+		const auto depthOfFieldFocusRange = toFlat(PostProcessParameter<float>{ 5.0f });
 		const auto depthOfFieldMaxBlur = toFlat(settings.depthOfFieldMaxBlur);
+		const auto depthOfFieldFocalLength = toFlat(settings.depthOfFieldFocalLength);
+		const auto depthOfFieldFStop = toFlat(settings.depthOfFieldFStop);
 		const auto legacyFogEnabled = toFlat(PostProcessParameter<bool>{});
 		const auto legacyFogDensity = toFlat(PostProcessParameter<float>{});
 		const auto legacyFogStartDistance = toFlat(PostProcessParameter<float>{});
@@ -198,7 +200,8 @@ namespace Engine::Serialization
 			&chromaticAberrationEnabled, &chromaticAberrationIntensity, &chromaticAberrationStartOffset,
 			&filmGrainEnabled, &filmGrainIntensity, &filmGrainResponse, &temporalAAEnabled,
 			&temporalAAFeedback, &motionBlurEnabled, &motionBlurAmount, &motionBlurMaxVelocity,
-			&ocioEnabled, &ocioIntensity, builder.CreateString(ocioPath), settings.ocioAsset.overrideState);
+			&ocioEnabled, &ocioIntensity, builder.CreateString(ocioPath), settings.ocioAsset.overrideState,
+			&depthOfFieldFocalLength, &depthOfFieldFStop);
 	}
 
 	bool readPostProcessSettings(const PostProcessSettingsData* source, Engine::PostProcessSettings& settings)
@@ -228,10 +231,13 @@ namespace Engine::Serialization
 			{
 				return serialized == nullptr || read(serialized, destination);
 			};
+		PostProcessParameter<float> legacyFocusRange{ 5.0f };
 		if (!readOptional(source->depth_of_field_enabled(), loaded.depthOfFieldEnabled)
 			|| !readOptional(source->depth_of_field_focus_distance(), loaded.depthOfFieldFocusDistance)
-			|| !readOptional(source->depth_of_field_focus_range(), loaded.depthOfFieldFocusRange)
+			|| !readOptional(source->depth_of_field_focus_range(), legacyFocusRange)
 			|| !readOptional(source->depth_of_field_max_blur(), loaded.depthOfFieldMaxBlur)
+			|| !readOptional(source->depth_of_field_focal_length(), loaded.depthOfFieldFocalLength)
+			|| !readOptional(source->depth_of_field_f_stop(), loaded.depthOfFieldFStop)
 			|| !readOptional(source->auto_exposure_enabled(), loaded.autoExposureEnabled)
 			|| !readOptional(source->auto_exposure_key(), loaded.autoExposureKey)
 			|| !readOptional(source->auto_exposure_min_ev(), loaded.autoExposureMinEV)
@@ -256,6 +262,28 @@ namespace Engine::Serialization
 		{
 			LOG_ERROR("[PostProcess] Serialized Phase 6 settings are invalid.");
 			return false;
+		}
+		if (source->depth_of_field_focal_length() == nullptr && source->depth_of_field_f_stop() == nullptr
+			&& legacyFocusRange.overrideState)
+		{
+			const float focus = loaded.depthOfFieldFocusDistance.value;
+			const float radius = loaded.depthOfFieldMaxBlur.value;
+			const float range = legacyFocusRange.value;
+			if (!std::isfinite(focus) || focus < 0.1f || focus > 10000
+				|| !std::isfinite(radius) || radius < 0 || radius > 16
+				|| !std::isfinite(range) || range < 0.01f || range > 1000)
+			{
+				LOG_ERROR("[DoF] Invalid legacy focus settings.");
+				return false;
+			}
+			if (radius > 0)
+			{
+				constexpr double focal = 0.05;
+				const double fStop = focal * focal * 1080.0 * range
+					/ (2.0 * 0.024 * (focus - focal) * radius * (focus + range));
+				loaded.depthOfFieldFStop = { static_cast<float>(std::clamp(fStop, 0.1, 64.0)), true };
+			}
+			LOG_WARNING("[DoF] Legacy Focus Range was approximately migrated to F-Stop at 1080p; review the lens settings.");
 		}
 		if (const auto* path = source->ocio_asset_path())
 		{

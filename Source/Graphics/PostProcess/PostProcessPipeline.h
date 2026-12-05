@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Graphics\PostProcess\PostProcessTargetPool.h"
+#include "Graphics\DirectX12\Rendering\DepthOfField.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\Shader\Shader.h"
 #include "Graphics\PostProcess\PostProcessSettings.h"
@@ -19,11 +20,11 @@ namespace Engine
 	{
 		CustomComposite, Vignette,
 		ChromaticAberration, FilmGrain, Fxaa,
-		DepthOfField, AutoExposureAdapt, TemporalAA, MotionBlur, Count,
+		AutoExposureAdapt, TemporalAA, MotionBlur, Count,
 	};
 	inline constexpr std::array POST_PROCESS_BUILTIN_ENTRIES{
 		"psCustomComposite", "psVignette", "psChromaticAberration", "psFilmGrain",
-		"psFxaa", "psDepthOfField", "psAutoExposureAdapt", "psTemporalAA", "psMotionBlur",
+		"psFxaa", "psAutoExposureAdapt", "psTemporalAA", "psMotionBlur",
 	};
 	static_assert(POST_PROCESS_BUILTIN_ENTRIES.size() == static_cast<std::size_t>(PostProcessBuiltin::Count));
 	using PostProcessBuiltinShaders = std::array<std::shared_ptr<const DX12Shader>, POST_PROCESS_BUILTIN_ENTRIES.size()>;
@@ -134,6 +135,20 @@ namespace Engine
 		 */
 		bool configureOcio(const PostProcessOcioDescription* description);
 		/**
+		 * @brief Records FidelityFX DoF at native render resolution before an optional upscaler.
+		 * @details The returned image remains borrowed until record() completes. Must be followed
+		 * by record() and markSubmitted(), or by discarding the command list and finalizing.
+		 * @param commandList Open direct command list.
+		 * @param color HDR input at render resolution.
+		 * @param depth Standard-Z depth at render resolution.
+		 * @param camera Resolved camera settings.
+		 * @param displayHeight Output height used to preserve blur radius during upscaling.
+		 * @return Borrowed image on success, nullptr with a diagnostic on failure.
+		 */
+		const PostProcessImage* recordDepthOfField(DX12CommandList& commandList,
+			const PostProcessImage& color, const PostProcessImage& depth,
+			const PostProcessCameraSnapshot& camera, std::uint32_t displayHeight);
+		/**
 		 * @brief HDR入力から最終sRGB画像へ記録する。input/outputの同一Resourceは不可。
 		 * @details 記録失敗時は当該コマンド列を提出せず破棄してfinalizeすること。
 		 * 必須色変換は最終出力だけに適用する。AfterToneMapping入力はLinear LDR。
@@ -231,6 +246,8 @@ namespace Engine
 		const DX12Fence* m_fence = nullptr;
 		DX12DescriptorHeap* m_srvHeap = nullptr;
 		PostProcessTargetPool m_targets;
+		DepthOfField m_depthOfField;
+		PostProcessImage* m_depthOfFieldOutput = nullptr;
 		std::array<DX12Resource, 2> m_exposureHistoryResources;
 		std::array<PostProcessImage, 2> m_exposureHistoryImages{};
 		std::array<std::optional<DX12DescriptorAllocation>, 2> m_exposureHistorySrvs;

@@ -555,6 +555,7 @@ namespace Engine
 		std::uint32_t m_renderWidth = 0;                                                                  //!< Game Render Targetの幅
 		std::uint32_t m_renderHeight = 0;                                                                 //!< Game Render Targetの高さ
 		bool m_deferredFrameActive = false;
+		bool m_dofUnavailableReported = false;
 		bool m_deferredPassRecorded = false;
 		int m_deferredDebugView = 0;
 		int m_shadowDebugCascade = 0;

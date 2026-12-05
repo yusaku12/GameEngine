@@ -87,8 +87,9 @@ namespace Engine
 	{
 		if (m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
 			return false;
-		if (!m_targets.finalize() || !releaseExposureHistory() || !releaseTemporalHistory())
+		if (!m_depthOfField.finalize() || !m_targets.finalize() || !releaseExposureHistory() || !releaseTemporalHistory())
 			return false;
+		m_depthOfFieldOutput = nullptr;
 		m_passes.clear();
 		m_customPipelines.clear();
 		m_acesLuts.reset();
@@ -783,13 +784,87 @@ namespace Engine
 		return true;
 	}
 
+	const PostProcessImage* PostProcessPipeline::recordDepthOfField(DX12CommandList& commandList,
+		const PostProcessImage& color, const PostProcessImage& depth,
+		const PostProcessCameraSnapshot& camera, const std::uint32_t displayHeight)
+	{
+		if (!m_device || !m_fence || m_recorded || !color.resource || !color.resource->get()
+			|| !depth.resource || !depth.resource->get() || color.srv.native.ptr == 0
+			|| displayHeight == 0 || !camera.perspectiveProjection
+			|| !std::isfinite(camera.nearClip) || !std::isfinite(camera.farClip)
+			|| camera.nearClip <= 0 || camera.farClip <= camera.nearClip
+			|| !validatePostProcessSettings(camera.settings))
+		{
+			LOG_ERROR("[DoF] Invalid post-process inputs or camera.");
+			return nullptr;
+		}
+		const auto& description = color.resource->getDescription();
+		const auto width = static_cast<std::uint32_t>(description.Width);
+		const auto height = description.Height;
+		const auto& settings = camera.settings;
+		const float weight = camera.enabled ? camera.weight * camera.effects.depthOfField : 0;
+		const float radius = settings.depthOfFieldMaxBlur.value * static_cast<float>(height)
+			/ static_cast<float>(displayHeight);
+		const float focus = settings.depthOfFieldFocusDistance.value;
+		const double focalLength = static_cast<double>(settings.depthOfFieldFocalLength.value) * 0.001;
+		if (!std::isfinite(camera.weight) || camera.weight < 0 || camera.weight > 1
+			|| !std::isfinite(camera.effects.depthOfField) || camera.effects.depthOfField < 0
+			|| camera.effects.depthOfField > 1 || !std::isfinite(weight) || weight <= 0 || weight > 1
+			|| !std::isfinite(radius)
+			|| radius <= 0 || radius > 16 || width < DepthOfField::MIN_DIMENSION
+			|| height < DepthOfField::MIN_DIMENSION)
+		{
+			LOG_ERROR("[DoF] Invalid weight, blur radius or render dimensions.");
+			return nullptr;
+		}
+		if (!m_depthOfField.isInitialized() || m_depthOfField.size() != std::array{ width, height }
+			|| m_depthOfField.maxRadius() != radius)
+		{
+			if ((m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
+				|| !m_depthOfField.finalize() || !m_depthOfField.initialize(*m_device, width, height, radius))
+				return nullptr;
+		}
+		m_statistics = {};
+		if (!m_targets.beginRecording())
+			return nullptr;
+		m_recorded = true;
+		const PostProcessTargetDescription target{ width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, true };
+		PostProcessImage* const blurred = m_targets.acquire(target);
+		PostProcessImage* const blended = m_targets.acquire(target);
+		if (!blurred || !blended)
+			return nullptr;
+		const double projectionScale = static_cast<double>(camera.farClip) / (camera.farClip - camera.nearClip);
+		const double projectionOffset = -camera.nearClip * projectionScale;
+		const double coefficient = focalLength * focalLength * height
+			/ (4.0 * settings.depthOfFieldFStop.value * 0.024 * (focus - focalLength));
+		const float scale = static_cast<float>(coefficient * focus / projectionOffset);
+		const float bias = static_cast<float>(-coefficient * (focus * projectionScale / projectionOffset + 1.0));
+		if (!std::isfinite(scale) || !std::isfinite(bias)
+			|| !m_depthOfField.dispatch(commandList, *color.resource, *depth.resource, *blurred->resource, scale, bias))
+		{
+			LOG_ERROR("[DoF] Cannot record a finite circle of confusion or dispatch.");
+			return nullptr;
+		}
+		const D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1 };
+		const std::array<float, 1> parameters{ weight };
+		if (!draw(commandList, m_builtins[static_cast<std::size_t>(PostProcessBuiltin::CustomComposite)],
+			color, *blended, viewport, viewport, 1.0f, false, parameters, blurred, &viewport)
+			|| !m_targets.release(*blurred))
+			return nullptr;
+		m_depthOfFieldOutput = blended;
+		++m_statistics.effectPasses;
+		m_statistics.dispatchCalls += 5;
+		return blended;
+	}
+
 	bool PostProcessPipeline::record(DX12CommandList& commandList, const PostProcessImage& input,
 		const PostProcessImage& output, const D3D12_VIEWPORT& viewport,
 		const PostProcessCameraSnapshot& camera, const PostProcessImage* depth,
 		const PostProcessImage* motionVectors)
 	{
-		m_statistics = {};
-		if (m_device == nullptr || m_recorded || commandList.getForRecording() == nullptr
+		if (!m_recorded)
+			m_statistics = {};
+		if (m_device == nullptr || (m_recorded && m_depthOfFieldOutput == nullptr) || commandList.getForRecording() == nullptr
 			|| m_output.get() == nullptr || input.resource == nullptr || output.resource == nullptr
 			|| input.resource->get() == nullptr || output.resource->get() == nullptr
 			|| input.resource == output.resource || input.srv.native.ptr == 0 || output.rtv.native.ptr == 0
@@ -851,7 +926,6 @@ namespace Engine
 		const float fxaaWeight = weight * camera.effects.fxaa;
 		const float temporalAAWeight = weight * camera.effects.temporalAA;
 		const float motionBlurWeight = weight * camera.effects.motionBlur;
-		const float depthOfFieldWeight = weight * camera.effects.depthOfField;
 		const float autoExposureWeight = weight * camera.effects.autoExposure;
 		const bool bloom = bloomWeight > 0 && settings.bloomEnabled.value && settings.bloomIntensity.value > 0;
 		const bool vignette = vignetteWeight > 0 && settings.vignetteEnabled.value && settings.vignetteIntensity.value > 0;
@@ -863,8 +937,6 @@ namespace Engine
 		const bool motionBlur = motionBlurWeight > 0 && settings.motionBlurEnabled.value
 			&& settings.motionBlurAmount.value > 0 && settings.motionBlurMaxVelocity.value > 0;
 		const bool fxaa = !temporalAA && fxaaWeight > 0 && settings.fxaaEnabled.value;
-		const bool depthOfField = depthOfFieldWeight > 0 && settings.depthOfFieldEnabled.value
-			&& settings.depthOfFieldMaxBlur.value > 0;
 		const bool lightShafts = camera.lightShafts.bloomEnabled && camera.lightShafts.bloomScale > 0;
 		const bool autoExposure = autoExposureWeight > 0 && settings.autoExposureEnabled.value;
 		if (autoExposure && camera.cameraGuid.isValid())
@@ -950,7 +1022,7 @@ namespace Engine
 				viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height);
 			return false;
 		}
-		if (depthOfField || lightShafts)
+		if (lightShafts)
 		{
 			if (depth == nullptr || depth->resource == nullptr || depth->resource->get() == nullptr
 				|| depth->srv.native.ptr == 0
@@ -998,13 +1070,22 @@ namespace Engine
 			m_cameraOcioSnapshot = camera.ocio;
 		}
 		OcioPass* const activeOcio = camera.ocio ? (ocioWeight > 0 ? m_cameraOcio.get() : nullptr) : m_ocio.get();
-		if (!m_targets.beginRecording())
+		if (!m_recorded && !m_targets.beginRecording())
 			return false;
 		m_recorded = true;
+		if (m_depthOfFieldOutput && m_depthOfFieldOutput->resource != input.resource)
+		{
+			if (!m_targets.release(*m_depthOfFieldOutput))
+				return false;
+			m_depthOfFieldOutput = nullptr;
+		}
 		// Fractional viewports can have no pixels after Direct3D's implicit scissor.
 		if (std::ceil(viewport.TopLeftX - 0.5f) >= std::floor(viewport.TopLeftX + viewport.Width)
 			|| std::ceil(viewport.TopLeftY - 0.5f) >= std::floor(viewport.TopLeftY + viewport.Height))
 		{
+			if (m_depthOfFieldOutput && !m_targets.release(*m_depthOfFieldOutput))
+				return false;
+			m_depthOfFieldOutput = nullptr;
 			const std::array<float, 16> parameters{};
 			if (!draw(commandList, m_output, input, output, viewport, viewport, effectiveExposure, true, parameters,
 				nullptr, nullptr, nullptr, nullptr, nullptr, true))
@@ -1013,7 +1094,8 @@ namespace Engine
 			return true;
 		}
 		const PostProcessImage* current = &input;
-		const PostProcessImage* borrowed = nullptr;
+		const PostProcessImage* borrowed = m_depthOfFieldOutput;
+		m_depthOfFieldOutput = nullptr;
 		D3D12_VIEWPORT currentViewport = viewport;
 		const std::array<float, 16> emptyParameters{};
 		const auto runTemporary = [&](const DX12GraphicsPipeline& pipeline, const std::uint32_t divisor,
@@ -1041,26 +1123,6 @@ namespace Engine
 				return true;
 			};
 		bool depthWasUsed = false;
-		const auto runDepthEffect = [&](const PostProcessBuiltin slot, const std::span<const float> parameters)
-			{
-				const PostProcessTargetDescription description{
-					static_cast<std::uint32_t>(outputDesc.Width), outputDesc.Height,
-				};
-				PostProcessImage* const next = m_targets.acquire(description);
-				const auto targetViewport = temporaryViewport(viewport, description, outputDesc);
-				if (next == nullptr || !draw(commandList, m_builtins[static_cast<std::size_t>(slot)],
-					*current, *next, currentViewport, targetViewport, effectiveExposure, false, parameters,
-					depth, &depthViewport))
-					return false;
-				if (borrowed && !m_targets.release(*borrowed))
-					return false;
-				borrowed = next;
-				current = next;
-				currentViewport = targetViewport;
-				depthWasUsed = true;
-				++m_statistics.effectPasses;
-				return true;
-			};
 		const auto runCustomEffects = [&](const PostProcessStage stage)
 			{
 				for (const auto& effect : camera.customEffects)
@@ -1128,19 +1190,6 @@ namespace Engine
 				++m_statistics.effectPasses;
 				return true;
 			};
-		if (depthOfField)
-		{
-			std::array<float, 16> parameters{};
-			parameters[0] = settings.depthOfFieldFocusDistance.value;
-			parameters[1] = settings.depthOfFieldFocusRange.value;
-			parameters[2] = settings.depthOfFieldMaxBlur.value;
-			parameters[3] = camera.nearClip;
-			parameters[4] = camera.farClip;
-			parameters[5] = depthOfFieldWeight;
-			parameters[8] = camera.perspectiveProjection ? 1.0f : 0.0f;
-			if (!runDepthEffect(PostProcessBuiltin::DepthOfField, parameters))
-				return false;
-		}
 		if (lightShafts)
 		{
 			const std::array<float, 12> parameters{
@@ -1591,7 +1640,7 @@ namespace Engine
 	{
 		if (m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
 			return false;
-		if (!m_targets.clear() || !releaseExposureHistory() || !releaseTemporalHistory())
+		if (!m_depthOfField.finalize() || !m_targets.clear() || !releaseExposureHistory() || !releaseTemporalHistory())
 			return false;
 		m_statistics.temporaryTargets = 0;
 		return true;

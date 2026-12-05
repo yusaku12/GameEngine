@@ -636,6 +636,9 @@
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Cacao.cpp">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\DepthOfField.cpp">
+      <Filter>Source\Graphics\DirectX12\Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Spd.cpp">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClCompile>
@@ -1326,6 +1329,9 @@
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Cacao.h">
+      <Filter>Source\Graphics\DirectX12\Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\DepthOfField.h">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Spd.h">

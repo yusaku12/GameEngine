@@ -85,12 +85,12 @@ if ($spdChanged) {
 
 & $CMakePath -S $source -B $build -G 'Visual Studio 18 2026' -A x64 `
     "-DCMAKE_GENERATOR_INSTANCE=$VisualStudioPath" -DFFX_API_BACKEND=DX12_X64 `
-    -DFFX_CACAO=ON -DFFX_SPD=ON -DFFX_ALL=OFF -DFFX_BUILD_AS_DLL=OFF `
+    -DFFX_CACAO=ON -DFFX_SPD=ON -DFFX_DOF=ON -DFFX_ALL=OFF -DFFX_BUILD_AS_DLL=OFF `
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
 if ($LASTEXITCODE -ne 0) {
-    throw 'CACAO/SPD SDK CMake configure failed.'
+    throw 'CACAO/SPD/DoF SDK CMake configure failed.'
 }
-& $CMakePath --build $build --config $Configuration --target ffx_cacao_x64 ffx_spd_x64 ffx_backend_dx12_x64 --parallel
+& $CMakePath --build $build --config $Configuration --target ffx_cacao_x64 ffx_spd_x64 ffx_dof_x64 ffx_backend_dx12_x64 --parallel
 if ($LASTEXITCODE -ne 0) {
-    throw 'CACAO/SPD SDK build failed.'
+    throw 'CACAO/SPD/DoF SDK build failed.'
 }
