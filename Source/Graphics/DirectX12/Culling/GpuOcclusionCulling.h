@@ -61,7 +61,7 @@ namespace Engine
 		 * @param depthPipeline Hi-Z生成Pipeline。
 		 * @param cullPipeline 可視判定Pipeline。
 		 * @param queue Rendererと同じソート済みQueue。
-		 * @param instances Queue Index順に並んだ128-byte Instance Constants。
+		 * @param instances Queue Index順に並んだ208-byte Instance Constants。
 		 * @param viewProjection CameraのView Projection。
 		 * @param viewport Depth Target内のCamera Viewport。右端・下端のFloat丸め誤差のみ許容する。
 		 * @param instancing Rendererと同じバッチ分割設定。
@@ -117,7 +117,7 @@ namespace Engine
 		static_assert(sizeof(Candidate) == 32);
 		static_assert(sizeof(Batch) == 20);
 		static_assert(sizeof(Command) == 24 && offsetof(Command, count) == 20);
-		static constexpr std::uint32_t INSTANCE_STRIDE = sizeof(float) * 48;
+		static constexpr std::uint32_t INSTANCE_STRIDE = sizeof(float) * 52;
 
 		bool ensureCapacity(ID3D12Device& device, const DX12Fence& fence, std::uint32_t itemCount);
 		bool ensureHierarchy(ID3D12Device& device, DX12Resource& depth);

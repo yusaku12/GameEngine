@@ -4,6 +4,7 @@ struct ObjectConstants
     row_major float4x4 worldViewProjection;
     row_major float4x4 worldMatrix;
     row_major float4x4 previousWorldViewProjection;
+    float4 reflectionOptions;
 };
 
 StructuredBuffer<ObjectConstants> objectInstances : register(t5);
@@ -146,6 +147,7 @@ struct PixelInput
     float3 worldPosition : TEXCOORD1;
     noperspective float2 currentNdc : TEXCOORD2;
     noperspective float2 previousNdc : TEXCOORD3;
+    nointerpolation float receiveSssr : TEXCOORD6;
 };
 
 row_major float3x3 getNormalMatrix(row_major float3x3 transform)
@@ -215,6 +217,7 @@ PixelInput vsMain(VertexInput input, uint instanceID : SV_InstanceID)
     output.currentNdc = output.position.xy / max(output.position.w, 0.00001f);
     const float4 previousPosition = mul(previousLocalPosition, object.previousWorldViewProjection);
     output.previousNdc = previousPosition.xy / max(previousPosition.w, 0.00001f);
+    output.receiveSssr = object.reflectionOptions.x;
     output.worldPosition = mul(localPosition, object.worldMatrix).xyz;
     const float4 resolvedBaseColor = (propertyOverrideMask & PROPERTY_BASE_COLOR) != 0
         ? propertyBaseColor : baseColor;
@@ -429,7 +432,7 @@ GBufferOutput psGBuffer(PixelInput input)
 
     GBufferOutput output;
     output.albedo = albedo;
-    output.normal = float4(normal, 1.0f);
+    output.normal = float4(normal, input.receiveSssr);
     output.material = float4(metallicValue, roughnessValue, occlusion, specularValue);
     output.emission = float4(emission, 1.0f);
     output.velocity = float4(

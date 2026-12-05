@@ -45,8 +45,8 @@ Game ビューのリサイズ要求は次フレームでリソースへ反映し
 CACAO は SDK 2.4.0 の配布対象ではないため、公式 FidelityFX SDK 1.1.4 の
 CACAO 1.4.0 と DX12 バックエンドを `Build\FidelityFX-CACAO-SDK` に分離して使用します。
 FSR の SDK や DLL は置き換えません。初回のエンジンビルドでは
-`Tools\Graphics\install_cacao.ps1` を自動実行し、CACAO・SPD・DoF のシェーダーと静的ライブラリを
-現在の構成でビルドします。
+`Tools\Graphics\install_cacao.ps1` を自動実行し、CACAO・SPD・DoF・SSSR と
+Denoiser のシェーダーと静的ライブラリを現在の構成でビルドします。
 Visual Studio 2026 と同梱 CMake、インターネット接続が必要です。
 手動で準備する場合は次のコマンドを実行してください。
 
@@ -73,6 +73,20 @@ ON/OFF や解像度変更によるコンテキストの解放・再作成は GPU
 現在フレームの設定は UI 描画前に確定するため、操作は次フレームから反映されます。
 ビルド時に SDK ライセンスを実行ファイルの隣へコピーします。CACAO は静的リンクされ、
 追加の実行時 DLL は必要ありません。
+
+### SSSR（スクリーンスペース反射）
+
+反射を受けるオブジェクトの Model Renderer または Terrain で **Receive SSSR** を ON にします。
+初期値は OFF で、設定はシーン・Prefab と Play 時の複製に引き継がれます。
+チェック対象は反射される物体ではなく、反射を表示する面です。
+Terrain の設定は地表に適用し、散布した Vegetation には適用しません。
+
+Deferred Rendering の全画面透視投影カメラで、不透明・アルファテスト面に適用します。
+内部レンダー解像度が 128×128 未満の場合や Forward、正投影、部分ビューポート、
+G-Buffer デバッグ表示では適用しません。透明物は反射の受信対象や画面内反射の入力に含まれません。
+画面外・遮蔽部分は画面情報から反射できないため環境マップにフォールバックします。
+粗さの高い面では従来の環境反射を維持します。カメラの切替や解像度変更、
+受信対象の変更、環境マップ回転時には GPU の完了を待って反射履歴を再作成します。
 
 ### SPD（深度ピラミッド生成）
 
@@ -1680,7 +1694,7 @@ Terrain Inspector では次の項目を設定できます。
 
 - **Size X / Size Z**: 原点を中心とするローカル空間での幅と奥行き。
 - **Height Scale / Height Offset**: `localY = offset + sample * scale`。
-- **UV Repeat X / Z** と **Cast Shadows**。
+- **UV Repeat X / Z**、**Cast Shadows**、地表の反射を受ける **Receive SSSR**。
 - **Chunk Cells (16..1024)** と **Apply Chunk Settings**: 適用済みサーフェスを高さデータや
   mesh 寸法を変えずに再分割します。
 - **Enable Terrain LOD**、**Maximum LOD (1..4)**、**LOD Distance**、**Apply LOD Settings**:
@@ -1705,7 +1719,7 @@ metadata を無視して red channel を取得し (alpha は無視)、画像の�
 UV repeat は0.001..10000 です。入力が無効な場合はログに記録して以前の Terrain を維持し、
 Inspector 操作では状態メッセージも表示します。
 
-Scene/Prefab payload には正規化サンプル、寸法、UV repeat、shadow flag を埋め込みます。
+Scene/Prefab payload には正規化サンプル、寸法、UV repeat、shadow flag、SSSR の受信設定を埋め込みます。
 通常どおり保存してください。個別の model asset を保存する必要はなく、インポート後に元画像も
 不要です。再読み込み、複製、Play clone では独立した生成ジオメトリを作成します。
 Inspector で未適用の項目は保存されません。Transform、親 Transform、layer、コンポーネントの

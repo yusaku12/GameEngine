@@ -12,7 +12,7 @@
       <ExternalIncludePath>$(CacaoSdkRoot)\sdk\include;%(ExternalIncludePath)</ExternalIncludePath>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_sssr_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_denoiser_x64$(CacaoLibraryPostfix).lib;$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -20,13 +20,13 @@
   </ItemGroup>
   <Target Name="PrepareCacaoSdk" Condition="'$(Platform)' == 'x64'">
     <MakeDir Directories="$(IntDir)NativeDependencies" />
-    <Delete Files="$(CacaoBuildStamp)" Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_cacao.h') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_spd.h') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_dof.h')" />
+    <Delete Files="$(CacaoBuildStamp)" Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_sssr_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_denoiser_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_cacao.h') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_spd.h') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_dof.h') or !Exists('$(CacaoSdkRoot)\sdk\include\FidelityFX\host\ffx_sssr.h')" />
   </Target>
   <Target Name="BuildCacaoSdk" BeforeTargets="ClCompile" DependsOnTargets="PrepareCacaoSdk" Condition="'$(Platform)' == 'x64'"
           Inputs="@(_CacaoSource)"
           Outputs="$(CacaoBuildStamp)">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Tools\Graphics\install_cacao.ps1&quot; -Configuration $(Configuration) -SdkRoot &quot;$(CacaoSdkRoot)&quot; -VisualStudioPath &quot;$(VSInstallDir.TrimEnd('\'))&quot; -CMakePath &quot;$(DependencyCMakeExecutable)&quot;" />
-    <Error Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib')" Text="CACAO/SPD/DoF SDK build did not produce the required static libraries." />
+    <Error Condition="!Exists('$(CacaoLibraryDirectory)\ffx_cacao_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_spd_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_dof_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_sssr_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_denoiser_x64$(CacaoLibraryPostfix).lib') or !Exists('$(CacaoLibraryDirectory)\ffx_backend_dx12_x64$(CacaoLibraryPostfix).lib')" Text="CACAO/SPD/DoF/SSSR SDK build did not produce the required static libraries." />
     <Touch Files="$(CacaoBuildStamp)" AlwaysCreate="true" />
   </Target>
   <Target Name="CopyCacaoLicense" AfterTargets="Build" Condition="'$(Platform)' == 'x64'">

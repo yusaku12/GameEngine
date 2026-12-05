@@ -17,6 +17,7 @@
 #include "Graphics\DirectX12\Rendering\ParticleRenderer.h"
 #include "Graphics\DirectX12\Rendering\Fsr3Upscaler.h"
 #include "Graphics\DirectX12\Rendering\Cacao.h"
+#include "Graphics\DirectX12\Rendering\Sssr.h"
 #include "Graphics\Shader\ShaderManager.h"
 #include "Graphics\DirectX12\Presentation\SwapChain.h"
 #include "Graphics\Camera\CameraData.h"
@@ -368,8 +369,9 @@ namespace Engine
 			Matrix worldViewProjection; //!< Current World View Projection matrix.
 			Matrix worldMatrix; //!< Current World matrix.
 			Matrix previousWorldViewProjection; //!< Previous submitted World View Projection matrix.
+			Vector4 reflectionOptions; //!< Per-instance SSSR receiver flag in x.
 		};
-		static_assert(sizeof(ModelInstanceConstants) == sizeof(float) * 48);
+		static_assert(sizeof(ModelInstanceConstants) == sizeof(float) * 52);
 
 		struct DeferredPassConstants
 		{
@@ -419,6 +421,14 @@ namespace Engine
 		PostProcessPipeline m_postProcess;
 		Fsr3Upscaler m_fsr3Upscaler;
 		Cacao m_cacao;
+		Sssr m_sssr;
+		TextureHandle m_sssrEnvironmentTexture;
+		TextureHandle m_sssrBrdfTexture;
+		std::vector<std::uint32_t> m_sssrReceivers;
+		std::vector<std::uint32_t> m_sssrFrameReceivers;
+		float m_sssrHistoryRotation = 0.0f;
+		bool m_sssrFrameActive = false;
+		bool m_sssrUnsupportedReported = false;
 		CacaoSettings m_cacaoSettings;
 		CacaoSettings m_cacaoFrameSettings;
 		Matrix m_cacaoProjection = Matrix::Identity;
@@ -443,6 +453,7 @@ namespace Engine
 		ShaderID m_gbufferAlphaTestPixelShaderID = 0;
 		ShaderID m_deferredVertexShaderID = 0;
 		ShaderID m_deferredLightingComputeShaderID = 0;
+		ShaderID m_sssrEnvironmentShaderID = 0;
 		ShaderID m_deferredDebugPixelShaderID = 0;
 		ShaderID m_postProcessVertexShaderID = 0;
 		ShaderID m_postProcessToneMappingShaderID = 0;
@@ -479,6 +490,7 @@ namespace Engine
 		DX12GraphicsPipeline m_deferredTransparentModelPipeline;
 		ParticleRenderer m_particleRenderer;
 		DX12ComputePipeline m_deferredLightingPipeline;
+		DX12ComputePipeline m_sssrEnvironmentPipeline;
 		DX12GraphicsPipeline m_deferredDebugPipeline;
 		DX12ComputePipeline m_hizPipeline;                                                                //!< Hi-Z生成PSO
 		DX12ComputePipeline m_occlusionPipeline;                                                          //!< 可視Instance圧縮・Indirect生成PSO

@@ -166,6 +166,7 @@
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Cacao.h" />
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\Sssr.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\DepthOfField.h" />
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Spd.h" />
     <ClInclude Include="Source\Graphics\Material\MaterialGpuCache.h" />
@@ -355,6 +356,7 @@
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\ParticleRenderer.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Fsr3Upscaler.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Cacao.cpp" />
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\Sssr.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\DepthOfField.cpp" />
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Spd.cpp" />
     <ClCompile Include="Source\Graphics\Material\MaterialGpuCache.cpp" />
@@ -453,6 +455,7 @@
   <ItemGroup>
     <None Include="Assets\Shaders\Model.hlsl" />
     <None Include="Assets\Shaders\Deferred.hlsl" />
+    <None Include="Assets\Shaders\SssrEnvironment.hlsl" />
     <None Include="Assets\Shaders\PostProcess.hlsl" />
     <None Include="Assets\Shaders\PostProcessEffects.hlsl" />
     <None Include="Assets\Shaders\Bloom.hlsl" />

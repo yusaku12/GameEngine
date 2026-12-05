@@ -177,9 +177,13 @@ namespace Engine
 		void setCastShadows(bool value) noexcept { m_castShadows = value; }
 		/** @brief Gets shadow participation. */
 		bool getCastShadows() const noexcept { return m_castShadows; }
+		/** @brief Sets whether the terrain surface receives screen-space reflections. */
+		void setReceiveSssr(bool value) noexcept { m_receiveSssr = value; }
+		/** @brief Gets whether the terrain surface receives screen-space reflections. */
+		bool getReceiveSssr() const noexcept { return m_receiveSssr; }
 
 		/** @brief Gets the version of the embedded terrain payload. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 7; }
+		std::uint32_t getPayloadVersion() const noexcept override { return 8; }
 		/** @brief Saves samples/settings and vegetation model references; terrain source images are not required. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores and validates samples and settings before replacing the terrain. */
@@ -250,6 +254,7 @@ namespace Engine
 		MaterialHandle m_material;
 		std::uint32_t m_objectID = 0;
 		bool m_castShadows = true;
+		bool m_receiveSssr = false;
 		bool m_generationFailed = false;
 		bool m_sculptModeEnabled = false;
 		bool m_sculptStrokeActive = false;

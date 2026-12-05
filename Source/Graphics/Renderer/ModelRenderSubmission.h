@@ -39,6 +39,7 @@ namespace Engine
 		std::uint32_t objectID = 0;                                     //!< オブジェクトID。レンダリングパスでの識別に使用される
 		LayerID layer = 0;                                              //!< Camera Culling Maskで判定するLayer
 		bool castShadows = true;                                        //!< シャドウをキャストするかどうか
+		bool receiveSssr = false;                                      //!< Whether this model receives SSSR.
 	};
 
 	/**

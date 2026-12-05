@@ -605,7 +605,8 @@ namespace Engine
 		const auto root = Serialization::CreateTerrainComponentPayload(builder,
 			m_heightmap.width(), m_heightmap.height(), builder.CreateVector(samples.data(), samples.size()),
 			m_settings.sizeX, m_settings.sizeZ, m_settings.heightScale, m_settings.heightOffset,
-			m_settings.uvRepeatX, m_settings.uvRepeatZ, m_castShadows, noise, surface, m_chunkSettings.cellsPerChunk, lod, erosion, vegetation);
+			m_settings.uvRepeatX, m_settings.uvRepeatZ, m_castShadows, noise, surface,
+			m_chunkSettings.cellsPerChunk, lod, erosion, vegetation, m_receiveSssr);
 		Serialization::FinishTerrainComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -615,7 +616,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if ((version < 1 || version > 7) || payload.size() < 8
+		if ((version < 1 || version > 8) || payload.size() < 8
 			|| !Serialization::VerifyTerrainComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[Terrain] Invalid terrain payload or version.");
@@ -718,6 +719,7 @@ namespace Engine
 				{ version >= 4 ? source->chunk_cells() : 1024u }, lod, vegetation))
 			return false;
 		m_castShadows = source->cast_shadows();
+		m_receiveSssr = version >= 8 && source->receive_sssr();
 		m_noiseSettings = noise;
 		m_editNoiseSettings = noise;
 		m_erosionSettings = erosion;
@@ -748,6 +750,7 @@ namespace Engine
 		if (!target->rebuild(m_heightmap, m_settings, m_materialSettings, m_chunkSettings, m_lodSettings, m_vegetationSettings))
 			return false;
 		target->m_castShadows = m_castShadows;
+		target->m_receiveSssr = m_receiveSssr;
 		target->m_noiseSettings = m_noiseSettings;
 		target->m_editNoiseSettings = m_noiseSettings;
 		target->m_erosionSettings = m_erosionSettings;
@@ -804,6 +807,7 @@ namespace Engine
 		submission.objectID = m_objectID;
 		submission.layer = getGameObject()->getLayer();
 		submission.castShadows = m_castShadows;
+		submission.receiveSssr = m_receiveSssr;
 		ModelRenderSubmissionQueue::instance().submit(std::move(submission));
 		for (const auto& vegetation : m_vegetationSubmissions)
 		{
@@ -1086,6 +1090,9 @@ namespace Engine
 		ImGui::DragFloat("UV Repeat X", &m_editSettings.uvRepeatX, 0.1f, 0.001f, 10000.0f);
 		ImGui::DragFloat("UV Repeat Z", &m_editSettings.uvRepeatZ, 0.1f, 0.001f, 10000.0f);
 		ImGui::Checkbox("Cast Shadows", &m_castShadows);
+		ImGui::Checkbox("Receive SSSR", &m_receiveSssr);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Receives screen-space reflections on the terrain surface, not vegetation.");
 		ImGui::InputScalar("Chunk Cells (16..1024)", ImGuiDataType_U32, &m_editChunkSettings.cellsPerChunk);
 		ImGui::Text("Applied Chunks: %zu", m_chunks.size());
 		ImGui::TextWrapped("Chunk edges share height, normal, UV and layer data. All chunks remain resident.");

@@ -77,6 +77,7 @@ table TerrainComponentPayload {
     lod_settings:TerrainLodSettings;
     erosion_settings:TerrainErosionSettings;
     vegetation_settings:TerrainVegetationSettings;
+    receive_sssr:bool = false;
 }
 
 root_type TerrainComponentPayload;

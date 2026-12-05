@@ -173,6 +173,10 @@ namespace Engine
 				return false;
 			}
 			m_imageBasedLightViews[index] = info->srv;
+			if (index == 1)
+				m_sssrEnvironmentTexture = handle;
+			else if (index == 2)
+				m_sssrBrdfTexture = handle;
 		}
 		if (!m_postProcess.initialize(*m_device.get(), m_directFence,
 			TextureManager::instance().getDescriptorHeap()))
@@ -205,7 +209,7 @@ namespace Engine
 
 		if (!m_gameRtvHeap.initialize(*m_device.get(), {
 				.type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-				.capacity = 7,
+				.capacity = 8,
 				.shaderVisible = false,
 			})
 			|| !m_dsvHeap.initialize(*m_device.get(), {
@@ -341,6 +345,11 @@ namespace Engine
 			.optimize = true,
 		};
 		m_deferredLightingComputeShaderID = m_shaderManager.registerShader(deferredComputeShaderDesc);
+		ShaderCompileDesc sssrEnvironmentDesc = deferredComputeShaderDesc;
+		sssrEnvironmentDesc.sourcePath = "Assets/Shaders/SssrEnvironment.hlsl";
+		sssrEnvironmentDesc.outputPath = "Assets/Shaders/Compiled/SssrEnvironment_csMain_cs.cso";
+		sssrEnvironmentDesc.entryPoint = "csMain";
+		m_sssrEnvironmentShaderID = m_shaderManager.registerShader(sssrEnvironmentDesc);
 		ShaderCompileDesc deferredPixelShaderDesc = deferredComputeShaderDesc;
 		deferredPixelShaderDesc.outputPath = "Assets/Shaders/Compiled/Deferred_psDebug_ps.cso";
 		deferredPixelShaderDesc.entryPoint = "psDebug";
@@ -503,6 +512,8 @@ namespace Engine
 			return false;
 		if (!m_cacao.finalize())
 			return false;
+		if (!m_sssr.finalize())
+			return false;
 		if (!m_postProcess.finalize())
 			return false;
 		m_postProcessRecorded = false;
@@ -618,6 +629,7 @@ namespace Engine
 		m_gbufferAlphaTestModelPipeline.finalize();
 		m_gbufferModelPipeline.finalize();
 		m_deferredLightingPipeline.finalize();
+		m_sssrEnvironmentPipeline.finalize();
 		m_deferredDebugPipeline.finalize();
 		m_alphaTestModelPipeline.finalize();
 		m_depthOnlyModelPipeline.finalize();
@@ -636,6 +648,7 @@ namespace Engine
 		m_gbufferAlphaTestPixelShaderID = 0;
 		m_deferredVertexShaderID = 0;
 		m_deferredLightingComputeShaderID = 0;
+		m_sssrEnvironmentShaderID = 0;
 		m_deferredDebugPixelShaderID = 0;
 		m_postProcessVertexShaderID = 0;
 		m_postProcessToneMappingShaderID = 0;
@@ -927,6 +940,52 @@ namespace Engine
 		std::vector<MaterialHandle> usedMaterials;
 		if (!buildModelRenderQueue(usedModels, usedMaterials))
 			return false;
+		m_sssrFrameReceivers.clear();
+		for (const ModelRenderSubmission& submission : m_modelSubmissions)
+			if (submission.receiveSssr && submission.objectID != 0)
+				m_sssrFrameReceivers.push_back(submission.objectID);
+		std::sort(m_sssrFrameReceivers.begin(), m_sssrFrameReceivers.end());
+		m_sssrFrameReceivers.erase(std::unique(m_sssrFrameReceivers.begin(), m_sssrFrameReceivers.end()),
+			m_sssrFrameReceivers.end());
+		const bool sssrSupported = m_deferredFrameActive && hasCameraView
+			&& m_cameraPostProcess.perspectiveProjection && isFullScreenViewport(m_cameraViewport)
+			&& m_renderWidth >= Sssr::MIN_DIMENSION && m_renderHeight >= Sssr::MIN_DIMENSION
+			&& m_deferredDebugView == 0;
+		m_sssrFrameActive = sssrSupported && !m_sssrFrameReceivers.empty();
+		if (!m_sssrFrameReceivers.empty() && !sssrSupported)
+		{
+			if (!m_sssrUnsupportedReported)
+				LOG_WARNING("[SSSR] Requires a full-screen perspective Deferred view of at least 128x128.");
+			m_sssrUnsupportedReported = true;
+		}
+		else
+			m_sssrUnsupportedReported = false;
+		const bool resetSssrHistory = m_sssrReceivers != m_sssrFrameReceivers
+			|| m_sssr.size() != desiredRenderSize || m_cameraPostProcess.temporalHistoryReset
+			|| !m_hasPreviousRenderView || m_previousRenderCamera != m_currentRenderCamera
+			|| m_previousRenderSize.x != m_currentRenderSize.x || m_previousRenderSize.y != m_currentRenderSize.y
+			|| m_sssrHistoryRotation != m_lighting.imageBasedLight.z;
+		if (m_sssr.isInitialized() && (!m_sssrFrameActive || resetSssrHistory))
+		{
+			if ((!waitedForGpu && !waitForLastFrame()) || !m_sssr.finalize())
+				return false;
+		}
+		if (m_sssrFrameActive && !m_sssr.isInitialized())
+		{
+			const Texture* const texture = TextureManager::instance().get(m_sssrEnvironmentTexture);
+			const TextureResourceInfo* const info = texture != nullptr ? texture->getResourceInfo() : nullptr;
+			if (info == nullptr || info->resource == nullptr)
+			{
+				LOG_ERROR("[SSSR] Prefiltered environment is unavailable.");
+				return false;
+			}
+			if ((!waitedForGpu && !waitForLastFrame())
+				|| !m_sssr.initialize(*m_device.get(), TextureManager::instance().getDescriptorHeap(),
+					m_gameRtvHeap, m_renderWidth, m_renderHeight, *info->resource))
+				return false;
+		}
+		m_sssrReceivers = m_sssrFrameReceivers;
+		m_sssrHistoryRotation = m_lighting.imageBasedLight.z;
 		if (m_imguiSystem != nullptr)
 			m_imguiSystem->beginFrame(&m_shaderManager,
 				m_imguiSystem->getGameTextureId(), m_requestedGameWidth, m_requestedGameHeight, [this]
@@ -1869,6 +1928,10 @@ namespace Engine
 		if (m_cacaoFrameActive
 			&& !m_cacao.dispatch(commandList, m_depthBuffer, m_cacaoProjection, m_cacaoFrameSettings))
 			return false;
+		if (m_sssrFrameActive
+			&& !m_sssr.prepareEnvironment(commandList, m_sssrEnvironmentPipeline,
+				m_imageBasedLightViews[1], m_lighting.imageBasedLight.z))
+			return false;
 
 		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
 		ID3D12DescriptorHeap* const descriptorHeap = TextureManager::instance().getDescriptorHeap().get();
@@ -1877,24 +1940,65 @@ namespace Engine
 			LOG_ERROR("[Renderer] Deferred Lighting is missing a command list or shader-visible heap.");
 			return false;
 		}
-		native->SetDescriptorHeaps(1, &descriptorHeap);
-		if (!m_deferredLightingPipeline.bind(commandList))
+		const auto dispatchLighting = [&](const D3D12_GPU_DESCRIPTOR_HANDLE output,
+			const D3D12_GPU_DESCRIPTOR_HANDLE reflections, const std::uint32_t mode) -> bool
+			{
+				native->SetDescriptorHeaps(1, &descriptorHeap);
+				if (!m_deferredLightingPipeline.bind(commandList))
+					return false;
+				native->SetComputeRootConstantBufferView(0, m_lightingBuffers[frameIndex].getGpuVirtualAddress());
+				native->SetComputeRootConstantBufferView(1, m_deferredConstantsBuffers[frameIndex].getGpuVirtualAddress());
+				native->SetComputeRootDescriptorTable(2, m_gbufferShaderViews[0]->gpu->native);
+				native->SetComputeRootDescriptorTable(3, m_gbufferShaderViews[1]->gpu->native);
+				native->SetComputeRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
+				native->SetComputeRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
+				native->SetComputeRootDescriptorTable(6, m_depthShaderView->gpu->native);
+				native->SetComputeRootDescriptorTable(7, m_cacaoFrameActive
+					? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
+				native->SetComputeRootDescriptorTable(8, m_shadowSrv->gpu->native);
+				native->SetComputeRootDescriptorTable(9, output);
+				for (std::uint32_t index = 0; index < m_imageBasedLightViews.size(); ++index)
+					native->SetComputeRootDescriptorTable(10 + index, m_imageBasedLightViews[index]);
+				native->SetComputeRootDescriptorTable(14, reflections);
+				native->SetComputeRoot32BitConstant(15, mode, 0);
+				native->Dispatch((m_renderWidth + 7) / 8, (m_renderHeight + 7) / 8, 1);
+				return true;
+			};
+		if (m_sssrFrameActive)
+		{
+			const Texture* const brdf = TextureManager::instance().get(m_sssrBrdfTexture);
+			const TextureResourceInfo* const brdfInfo = brdf != nullptr ? brdf->getResourceInfo() : nullptr;
+			if (brdfInfo == nullptr || brdfInfo->resource == nullptr)
+			{
+				LOG_ERROR("[SSSR] BRDF texture is unavailable.");
+				return false;
+			}
+			if (!m_sssr.directLighting().transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+				|| !dispatchLighting(m_sssr.directLightingUav()->gpu->native, m_gbufferShaderViews[0]->gpu->native, 1)
+				|| !m_sssr.directLighting().transition(commandList, shaderRead))
+				return false;
+			const SssrInputs inputs{
+				.color = m_sssr.directLighting(),
+				.depth = m_depthBuffer,
+				.motionVectors = m_gbufferTargets[4],
+				.normal = m_gbufferTargets[1],
+				.material = m_gbufferTargets[2],
+				.brdf = *brdfInfo->resource,
+				.inverseViewProjection = m_inverseViewProjection,
+				.projection = m_cacaoProjection,
+				.inverseProjection = m_cacaoProjection.Invert(),
+				.view = m_inverseView.Invert(),
+				.inverseView = m_inverseView,
+				.previousViewProjection = m_previousViewProjection,
+				.environmentIntensity = m_lighting.imageBasedLight.x > 0.0f ? m_lighting.imageBasedLight.y : 0.0f,
+			};
+			if (!m_sssr.dispatch(commandList, inputs))
+				return false;
+		}
+		if (!dispatchLighting(m_deferredLightingUnorderedView->gpu->native,
+			m_sssrFrameActive ? m_sssr.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native,
+			m_sssrFrameActive ? 2 : 0))
 			return false;
-
-		native->SetComputeRootConstantBufferView(0, m_lightingBuffers[frameIndex].getGpuVirtualAddress());
-		native->SetComputeRootConstantBufferView(1, m_deferredConstantsBuffers[frameIndex].getGpuVirtualAddress());
-		native->SetComputeRootDescriptorTable(2, m_gbufferShaderViews[0]->gpu->native);
-		native->SetComputeRootDescriptorTable(3, m_gbufferShaderViews[1]->gpu->native);
-		native->SetComputeRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
-		native->SetComputeRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
-		native->SetComputeRootDescriptorTable(6, m_depthShaderView->gpu->native);
-		native->SetComputeRootDescriptorTable(7, m_cacaoFrameActive
-			? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
-		native->SetComputeRootDescriptorTable(8, m_shadowSrv->gpu->native);
-		native->SetComputeRootDescriptorTable(9, m_deferredLightingUnorderedView->gpu->native);
-		for (std::uint32_t index = 0; index < m_imageBasedLightViews.size(); ++index)
-			native->SetComputeRootDescriptorTable(10 + index, m_imageBasedLightViews[index]);
-		native->Dispatch((m_renderWidth + 7) / 8, (m_renderHeight + 7) / 8, 1);
 		if (!m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE)
 			|| !m_deferredLightingTarget.transition(commandList, D3D12_RESOURCE_STATE_RENDER_TARGET)
 			|| !commandList.close())
@@ -2001,6 +2105,7 @@ namespace Engine
 		const auto gbufferAlphaTestPixelShader = m_shaderManager.get(m_gbufferAlphaTestPixelShaderID);
 		const auto deferredVertexShader = m_shaderManager.get(m_deferredVertexShaderID);
 		const auto deferredLightingComputeShader = m_shaderManager.get(m_deferredLightingComputeShaderID);
+		const auto sssrEnvironmentShader = m_shaderManager.get(m_sssrEnvironmentShaderID);
 		const auto deferredDebugPixelShader = m_shaderManager.get(m_deferredDebugPixelShaderID);
 		const auto postProcessVertexShader = m_shaderManager.get(m_postProcessVertexShaderID);
 		const auto postProcessToneMappingShader = m_shaderManager.get(m_postProcessToneMappingShaderID);
@@ -2031,7 +2136,7 @@ namespace Engine
 		const auto occlusionShader = m_shaderManager.get(m_occlusionShaderID);
 		if (!modelVertexShader || !skinningComputeShader || !modelPixelShader || !alphaTestPixelShader || !depthAlphaTestPixelShader
 			|| !gbufferPixelShader || !gbufferAlphaTestPixelShader || !deferredVertexShader
-			|| !deferredLightingComputeShader || !deferredDebugPixelShader
+			|| !deferredLightingComputeShader || !sssrEnvironmentShader || !deferredDebugPixelShader
 			|| !postProcessVertexShader || !postProcessToneMappingShader || !postProcessOutputShader
 			|| !debugVertexShader || !debugShapeVertexShader || !debugPixelShader
 			|| !particleVertexShader || !particleMeshVertexShader || !particlePixelShader
@@ -2042,6 +2147,7 @@ namespace Engine
 			|| !alphaTestPixelShader->isCompiled() || !depthAlphaTestPixelShader->isCompiled()
 			|| !gbufferPixelShader->isCompiled() || !gbufferAlphaTestPixelShader->isCompiled()
 			|| !deferredVertexShader->isCompiled() || !deferredLightingComputeShader->isCompiled()
+			|| !sssrEnvironmentShader->isCompiled()
 			|| !deferredDebugPixelShader->isCompiled()
 			|| !postProcessVertexShader->isCompiled() || !postProcessToneMappingShader->isCompiled()
 			|| !postProcessOutputShader->isCompiled()
@@ -2227,6 +2333,7 @@ namespace Engine
 		DX12GraphicsPipeline nextGBufferAlphaTestModelPipeline;
 		DX12GraphicsPipeline nextDeferredTransparentModelPipeline;
 		DX12ComputePipeline nextDeferredLightingPipeline;
+		DX12ComputePipeline nextSssrEnvironmentPipeline;
 		DX12GraphicsPipeline nextDeferredDebugPipeline;
 		DX12ComputePipeline nextHiZPipeline;
 		DX12ComputePipeline nextOcclusionPipeline;
@@ -2276,7 +2383,7 @@ namespace Engine
 			.staticSamplers = deferredStaticSamplers,
 			.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM,
 		};
-		std::array<D3D12_ROOT_PARAMETER, 14> deferredComputeParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 16> deferredComputeParameters{};
 		std::copy(deferredRootParameters.begin(), deferredRootParameters.end(), deferredComputeParameters.begin());
 		for (auto& parameter : deferredComputeParameters)
 			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -2294,9 +2401,27 @@ namespace Engine
 			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 			parameter.DescriptorTable = { 1, &range };
 		}
+		const D3D12_DESCRIPTOR_RANGE reflectionRange{
+			D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
+		deferredComputeParameters[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		deferredComputeParameters[14].DescriptorTable = { 1, &reflectionRange };
+		deferredComputeParameters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		deferredComputeParameters[15].Constants = { 6, 0, 1 };
 		std::array deferredComputeSamplers{ staticSamplers[1], staticSamplers[2] };
 		for (auto& sampler : deferredComputeSamplers)
 			sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		const D3D12_DESCRIPTOR_RANGE environmentSourceRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
+		const D3D12_DESCRIPTOR_RANGE environmentOutputRange{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
+		std::array<D3D12_ROOT_PARAMETER, 3> environmentParameters{};
+		environmentParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		environmentParameters[0].Constants = { 0, 0, 4 };
+		environmentParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		environmentParameters[1].DescriptorTable = { 1, &environmentSourceRange };
+		environmentParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		environmentParameters[2].DescriptorTable = { 1, &environmentOutputRange };
+		auto environmentSampler = staticSamplers[2];
+		environmentSampler.ShaderRegister = 0;
+		environmentSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
 		if (!nextModelPipeline.initialize(*m_device.get(), opaqueModelConfig)
 			|| !nextAlphaTestModelPipeline.initialize(*m_device.get(), alphaTestModelConfig)
@@ -2309,6 +2434,8 @@ namespace Engine
 			|| !nextSkinningPipeline.initialize(*m_device.get(), *skinningComputeShader, skinningParameters)
 			|| !nextDeferredLightingPipeline.initialize(*m_device.get(), *deferredLightingComputeShader,
 				deferredComputeParameters, deferredComputeSamplers)
+			|| !nextSssrEnvironmentPipeline.initialize(*m_device.get(), *sssrEnvironmentShader,
+				environmentParameters, std::span(&environmentSampler, 1))
 			|| !nextDeferredDebugPipeline.initialize(*m_device.get(), deferredDebugConfig)
 			|| !DX12GpuOcclusionCulling::createPipelines(*m_device.get(), *hizShader, *occlusionShader,
 				nextHiZPipeline, nextOcclusionPipeline)
@@ -2334,6 +2461,7 @@ namespace Engine
 		m_gbufferAlphaTestModelPipeline.swap(nextGBufferAlphaTestModelPipeline);
 		m_deferredTransparentModelPipeline.swap(nextDeferredTransparentModelPipeline);
 		m_deferredLightingPipeline.swap(nextDeferredLightingPipeline);
+		m_sssrEnvironmentPipeline.swap(nextSssrEnvironmentPipeline);
 		m_deferredDebugPipeline.swap(nextDeferredDebugPipeline);
 		m_occlusionPipeline.swap(nextOcclusionPipeline);
 		m_hizPipeline.swap(nextHiZPipeline);
@@ -2545,6 +2673,7 @@ namespace Engine
 									+ cameraRelativePosition.z * m_cameraForward.z,
 								.pass = pass,
 								.animationBoundsValid = submission.skinningPalette != nullptr && boundsCullable,
+								.receiveSssr = submission.receiveSssr,
 							};
 							const CameraFrustum* const cullingFrustum = m_frustum ? &*m_frustum : nullptr;
 							const bool submitted = terrainInCamera && m_modelRenderQueue.submit(colorItem, cullingFrustum);
@@ -2837,7 +2966,7 @@ namespace Engine
 			&& m_cameraPostProcess.weight > 0 && m_cameraPostProcess.effects.motionBlur > 0
 			&& m_cameraPostProcess.settings.motionBlurEnabled.value
 			&& m_cameraPostProcess.settings.motionBlurAmount.value > 0;
-		const bool trackSkinningHistory = m_temporalAAActive || m_fsr3FrameActive || motionBlurHistory;
+		const bool trackSkinningHistory = m_temporalAAActive || m_fsr3FrameActive || motionBlurHistory || m_sssrFrameActive;
 		if (!trackSkinningHistory)
 			m_previousSkinningPalettes.clear();
 		const std::span<const RenderItem> items = m_modelRenderQueue.getItems();
@@ -2867,6 +2996,7 @@ namespace Engine
 				item.worldMatrix * viewProjection,
 				item.worldMatrix,
 				previousWorld * previousViewProjection,
+				Vector4(item.receiveSssr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
 			};
 			if (item.objectID != 0 && (item.pass == RenderPassType::Opaque || item.pass == RenderPassType::AlphaTest))
 				m_currentObjectWorldMatrices.insert_or_assign(objectMeshKey, item.worldMatrix);

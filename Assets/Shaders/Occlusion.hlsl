@@ -30,7 +30,7 @@ ByteAddressBuffer instances : register(t2);
 StructuredBuffer<Batch> batches : register(t3);
 RWByteAddressBuffer visibleInstances : register(u0);
 RWByteAddressBuffer commands : register(u1);
-static const uint INSTANCE_STRIDE = 192;
+static const uint INSTANCE_STRIDE = 208;
 
 bool isVisible(Candidate candidate)
 {

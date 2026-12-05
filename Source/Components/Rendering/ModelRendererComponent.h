@@ -80,6 +80,11 @@ namespace Engine
 		 */
 		bool getCastShadows() const noexcept { return m_castShadows; }
 
+		/** @brief Sets whether this model receives screen-space reflections. */
+		void setReceiveSssr(bool enabled) noexcept { m_receiveSssr = enabled; }
+		/** @brief Returns whether this model receives screen-space reflections. */
+		bool getReceiveSssr() const noexcept { return m_receiveSssr; }
+
 	protected:
 
 		void onLateUpdate(float deltaTime) override;
@@ -110,6 +115,7 @@ namespace Engine
 		MaterialHandle m_inspectedMaterial;                              //!< Inspectorで表示中の共有Material。
 		std::uint32_t m_objectID = 0;                                    //!< 描画用のオブジェクトID。0は無効。
 		bool m_castShadows = true;                                       //!< Shadow Passへ登録するかどうか。
+		bool m_receiveSssr = false;                                      //!< SSSR reflection receiver.
 		std::string m_loadStatus;                                        //!< モデルのロード状態を表示する文字列。
 		ModelRenderSubmission m_pendingSubmission;                       //!< Render threadへ提出する準備中Snapshot。
 		std::shared_ptr<const ModelResource> m_pendingModelResource;     //!< boundsとmaterial slotsの読み取り元。

@@ -636,6 +636,9 @@
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\Cacao.cpp">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Graphics\DirectX12\Rendering\Sssr.cpp">
+      <Filter>Source\Graphics\DirectX12\Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Graphics\DirectX12\Rendering\DepthOfField.cpp">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClCompile>
@@ -1331,6 +1334,9 @@
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\Cacao.h">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Graphics\DirectX12\Rendering\Sssr.h">
+      <Filter>Source\Graphics\DirectX12\Rendering</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Graphics\DirectX12\Rendering\DepthOfField.h">
       <Filter>Source\Graphics\DirectX12\Rendering</Filter>
     </ClInclude>
@@ -1569,6 +1575,9 @@
       <Filter>Assets\Shaders</Filter>
     </None>
     <None Include="Assets\Shaders\Deferred.hlsl">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\SssrEnvironment.hlsl">
       <Filter>Assets\Shaders</Filter>
     </None>
     <None Include="Assets\Shaders\HiZ.hlsl">

@@ -55,6 +55,11 @@ cbuffer DeferredPassConstants : register(b5)
     float4 clipAndDebug;
 };
 
+cbuffer ReflectionPassConstants : register(b6)
+{
+    uint reflectionMode;
+};
+
 Texture2D<float4> albedoTexture : register(t0);
 Texture2D<float4> normalTexture : register(t1);
 Texture2D<float4> materialTexture : register(t2);
@@ -62,6 +67,7 @@ Texture2D<float4> emissionTexture : register(t3);
 Texture2D<float> depthTexture : register(t4);
 Texture2D<float> cacaoTexture : register(t5);
 Texture2DArray<float> shadowTexture : register(t6);
+Texture2D<float4> reflectionTexture : register(t7);
 RWTexture2D<float4> lightingOutput : register(u0);
 SamplerComparisonState shadowSampler : register(s1);
 
@@ -458,7 +464,7 @@ float3 applyVolumetricFog(float3 background, float3 viewDirection, float maximum
 }
 
 float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 material,
-    float3 emission, uint lightMask, float screenOcclusion)
+    float3 emission, uint lightMask, float screenOcclusion, int2 pixel, bool receiveReflection)
 {
     const float metallic = saturate(material.x);
     const float roughness = saturate(material.y);
@@ -469,9 +475,30 @@ float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 ma
     const float dielectricF0 = 0.08f * specularValue;
     const float3 f0 = lerp(dielectricF0.xxx, albedo, metallic);
     const float roughnessSquared = pow(max(roughness, 0.04f), 4.0f);
-    float3 color = imageBasedLight.x > 0.0f
-        ? evaluateImageBasedLighting(albedo, metallic, roughness, f0, normal, viewDirection, occlusion)
-        : albedo * environment.rgb * occlusion;
+    float3 color = 0.0f;
+    if (reflectionMode != 1u)
+    {
+        color = imageBasedLight.x > 0.0f
+            ? evaluateImageBasedLighting(albedo, metallic, roughness, f0, normal, viewDirection, occlusion)
+            : albedo * environment.rgb * occlusion;
+        if (receiveReflection && roughness * roughness < 0.2f)
+        {
+            const float nDotV = saturate(dot(normal, viewDirection));
+            const float2 brdf = iblBrdf.SampleLevel(iblSampler, float2(nDotV, roughness), 0).rg;
+            const float specularOcclusion = saturate(pow(nDotV + occlusion, exp2(-16.0f * roughness - 1.0f))
+                - 1.0f + occlusion);
+            float3 radiance = reflectionTexture.Load(int3(pixel, 0)).rgb;
+            if (imageBasedLight.x > 0.0f)
+            {
+                uint width, height, levels;
+                iblPrefiltered.GetDimensions(0, width, height, levels);
+                const float3 direction = reflect(-viewDirection, normal);
+                radiance -= iblPrefiltered.SampleLevel(iblSampler, iblDirection(direction),
+                    roughness * (levels - 1)).rgb * imageBasedLight.y;
+            }
+            color += radiance * (f0 * brdf.x + brdf.y) * specularOcclusion;
+        }
+    }
 
     while (lightMask != 0u)
     {
@@ -526,6 +553,8 @@ float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
     const float depth = depthTexture.Load(int3(pixel, 0));
     if (!isfinite(depth) || depth < 0.0f || depth >= 1.0f)
     {
+        if (reflectionMode == 1u)
+            return 0.0f;
         if (renderSize.z <= 0.0f)
             return backgroundColor;
 
@@ -564,7 +593,10 @@ float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
     const float4 material = materialTexture.Load(int3(pixel, 0));
     const float3 emission = emissionTexture.Load(int3(pixel, 0)).rgb;
     const float screenOcclusion = renderSize.w > 0.0f ? saturate(cacaoTexture.Load(int3(pixel, 0))) : 1.0f;
-    float3 result = evaluateLighting(position, albedo.rgb, normal, material, emission, lightMask, screenOcclusion);
+    float3 result = evaluateLighting(position, albedo.rgb, normal, material, emission, lightMask, screenOcclusion,
+        pixel, reflectionMode == 2u && packedNormal.w > 0.5f);
+    if (reflectionMode == 1u)
+        return float4(clamp(result, 0.0f, 65504.0f), albedo.a);
     if (atmosphereOptions.x > 0.0f)
     {
         const float3 worldOffset = position - cameraPosition.xyz;

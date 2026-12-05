@@ -390,7 +390,7 @@ namespace Engine
 
 		const auto root = Serialization::CreateModelRendererComponentPayload(builder,
 			builder.CreateString(modelPath.generic_string()), builder.CreateVector(overrides),
-			builder.CreateVector(defaultMaterialPaths), m_castShadows);
+			builder.CreateVector(defaultMaterialPaths), m_castShadows, m_receiveSssr);
 		Serialization::FinishModelRendererComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -424,6 +424,7 @@ namespace Engine
 		}
 		setModel(model);
 		m_castShadows = source->cast_shadows();
+		m_receiveSssr = version >= 2 && source->receive_sssr();
 		m_pendingMaterialOverrides.clear();
 
 		const std::shared_ptr<const ModelResource> modelResource = ModelManager::instance().get(m_model);
@@ -522,6 +523,7 @@ namespace Engine
 		target->m_pendingMaterialOverrides = m_pendingMaterialOverrides;
 		target->m_propertyBlock = m_propertyBlock;
 		target->m_castShadows = m_castShadows;
+		target->m_receiveSssr = m_receiveSssr;
 		return true;
 	}
 
@@ -564,6 +566,7 @@ namespace Engine
 		m_pendingSubmission.objectID = m_objectID;
 		m_pendingSubmission.layer = getGameObject()->getLayer();
 		m_pendingSubmission.castShadows = m_castShadows;
+		m_pendingSubmission.receiveSssr = m_receiveSssr;
 		m_submissionPending = true;
 	}
 
@@ -686,6 +689,9 @@ namespace Engine
 			m_loadStatus = "Model cleared.";
 		}
 		ImGui::Checkbox("Cast Shadows", &m_castShadows);
+		ImGui::Checkbox("Receive SSSR", &m_receiveSssr);
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("Receives screen-space reflections on opaque and alpha-tested surfaces.");
 
 		if (model != nullptr && ImGui::CollapsingHeader("Material Slots", ImGuiTreeNodeFlags_DefaultOpen))
 		{
