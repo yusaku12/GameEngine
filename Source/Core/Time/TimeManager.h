@@ -41,12 +41,6 @@ namespace Engine
 		void resetSimulation() noexcept;
 
 		/**
-		 * @brief フレーム終了時に呼び出す（EndFrame）
-		 * 現在はプレースホルダー。将来の拡張に備える
-		 */
-		void endFrame();
-
-		/**
 		 * @brief 時間を更新する（互換性維持）
 		 * 従来の update() は beginFrame() のエイリアス
 		 */

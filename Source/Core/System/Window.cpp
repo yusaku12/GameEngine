@@ -182,7 +182,6 @@ namespace Engine
 		waitForFrameJobs(renderCounter);
 		const std::array<std::uint32_t, 2> gameViewSize = m_renderer.getGameViewSize();
 		CameraManager::instance().setRenderTargetSize(gameViewSize[0], gameViewSize[1]);
-		TimeManager::instance().endFrame();
 
 		const auto elapsed = std::chrono::duration<double, std::milli>(
 			std::chrono::steady_clock::now() - frameStart);
@@ -214,7 +213,7 @@ namespace Engine
 	{
 		TimeManager& time = TimeManager::instance();
 
-		m_titleTimer += time.getUnscaledDeltaTime();
+		m_titleTimer += time.unscaledDeltaTime();
 		if (m_titleTimer < TITLE_BAR_INTERVAL)
 			return;
 
@@ -227,7 +226,7 @@ namespace Engine
 			"GameEngine | {}x{} | FPS {:.1f}",
 			rect.right - rect.left,
 			rect.bottom - rect.top,
-			time.getFrameRate());
+			time.averageFps());
 
 		SetWindowTextW(m_hwnd, title.toWide().c_str());
 	}

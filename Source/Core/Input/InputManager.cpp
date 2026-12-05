@@ -17,7 +17,7 @@ namespace Engine
 		updateKeyboard();
 		updateMouse();
 		updateGamepads();
-		updateVibration(TimeManager::instance().getDeltaTime());
+		updateVibration(TimeManager::instance().deltaTime());
 		updateBuffer();
 	}
 
@@ -576,7 +576,7 @@ namespace Engine
 
 	void InputManager::updateBuffer()
 	{
-		const float dt = TimeManager::instance().getDeltaTime();
+		const float dt = TimeManager::instance().deltaTime();
 
 		for (auto it = m_actionBuffers.begin(); it != m_actionBuffers.end(); )
 		{

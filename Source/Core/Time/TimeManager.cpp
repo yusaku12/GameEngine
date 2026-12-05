@@ -87,12 +87,6 @@ namespace Engine
 		updateFpsStats();
 	}
 
-	void TimeManager::endFrame()
-	{
-		// 現在は処理なし
-		// 将来的な拡張に備える
-	}
-
 	void TimeManager::setTimeScale(float scale) noexcept
 	{
 		double timeScale = static_cast<double>(scale);
