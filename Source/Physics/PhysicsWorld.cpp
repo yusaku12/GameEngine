@@ -449,7 +449,7 @@ namespace Engine
 			if (reportAllHits)
 				flags |= PxQueryFlag::eNO_BLOCK;
 			PxFilterData queryFilterData;
-			// Shape word0 stores a layer index, not a bitmask. Apply the mask in preFilter.
+			// word0はレイヤー番号を保持するため、レイヤーマスクはpreFilterで判定する。
 			return PxQueryFilterData(queryFilterData, flags);
 		}
 
@@ -515,13 +515,13 @@ namespace Engine
 		struct ColliderRecord
 		{
 			ColliderComponent* component = nullptr;
+			/** @brief Terrainでは最初の所有チャンクシェイプを指す。 */
 			PxShape* shape = nullptr;
 			PxRigidActor* actor = nullptr;
 			float staticFriction = 0.0f;
 			float dynamicFriction = 0.0f;
 			float restitution = 0.0f;
 			Vector3 lastWorldScale = Vector3::One;
-			// Nonempty for terrain; shape aliases the first owned chunk shape.
 			std::vector<ShapeOwner> chunkShapes;
 		};
 
@@ -2746,6 +2746,7 @@ namespace Engine
 		if (actor == nullptr || !actor->attachShape(*shape))
 		{
 			shape->release();
+			m_impl->removeEmptyStaticActor(gameObject);
 			LOG_ERROR("[PhysicsWorld] Failed to attach the Collider Shape to a Physics actor.");
 			return false;
 		}
@@ -3044,7 +3045,7 @@ namespace Engine
 		CharacterControllerFilterCallback controllerFilter;
 		PxFilterData filterData;
 		const PxControllerFilters filters(&filterData, &shapeFilter, &controllerFilter);
-		// Do not discard sub-millimeter root motion at low playback speeds.
+		// 再生速度が低い場合も、1mm未満のルートモーションを破棄しない。
 		const PxControllerCollisionFlags collisionFlags = found->second.controller->move(
 			PhysicsConversions::toPx(displacement),
 			0.0f,

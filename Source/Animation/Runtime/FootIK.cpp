@@ -175,7 +175,7 @@ namespace Engine
 				LOG_ERROR("[FootIK] Rest-pose knee bend is ambiguous; configure axes manually.");
 				return false;
 			}
-			// This sign makes ozz's initial knee angle positive (positive rotation opens the knee).
+			// この符号により、ozzの初期膝角度を正にし、正回転で膝が伸びるようにする。
 			target.kneeAxis = start.Cross(end);
 			if (target.kneeAxis.LengthSquared() <= 1.0e-6f)
 				target.kneeAxis = kneePole.Cross(start);
@@ -242,7 +242,7 @@ namespace Engine
 		const float minimumUp = std::cos(maxSlopeDegrees * DirectX::XM_PI / 180.0f);
 		if (normal.y <= 1.0e-4f || normal.y + 1.0e-6f < minimumUp)
 			return false;
-		// Keep the ankle on the ray; clearance is measured perpendicular to the ground plane.
+		// 足首を接地法線上に保ち、接地面に垂直な距離で高さを補正する。
 		target = hitPoint + Vector3::UnitY * (footHeight / normal.y);
 		if (!finite(target))
 		{
@@ -398,7 +398,7 @@ namespace Engine
 				LOG_ERROR("[FootIK] Cannot recover a finite, nonzero animated foot-up direction.");
 				return false;
 			}
-			// Blend the two swings separately; a combined 180-degree correction flips its weighted rotation path.
+			// 180度の補正を一度に補間すると回転経路が反転するため、2段階に分けて補間する。
 			const auto upright = simd(modelUp);
 			const auto partialRotation = [&target](const ozz::math::SimdQuaternion rotation)
 				{

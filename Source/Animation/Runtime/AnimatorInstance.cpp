@@ -691,7 +691,7 @@ namespace Engine
 		if (wrapMode == AnimationWrapMode::Loop
 			&& !rigidPower(track.cycle, std::floor((oldTime + step) / clip.duration), cycles))
 			return false;
-		// Extend the trajectory across wraps before differencing, including reverse/multiple loops.
+		// 逆再生や複数回のループを含め、差分計算の前に軌道をループ境界の先へ延長する。
 		const Matrix before = previous * track.inverseStart;
 		const Matrix after = current * track.inverseStart;
 		return rigidTransform(after * cycles * inverseRigidTransform(before), delta);

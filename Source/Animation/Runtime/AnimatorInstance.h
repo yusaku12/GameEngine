@@ -15,8 +15,8 @@ namespace Engine
 
 	/**
 	 * @brief GameObjectごとのController状態とozz評価Bufferを所有する。
-	 * @thread_safety Thread-safeではない。同一Instanceへのアクセスは直列化すること。
-	 * Engineでは評価をJobSystem workerで実行し、同時アクセスがないように同期する。
+	 * @thread_safety スレッドセーフではない。同一Instanceへのアクセスは直列化すること。
+	 * 評価をJobSystem workerで実行する場合も、同時アクセスがないよう同期すること。
 	 */
 	class AnimatorInstance
 	{
@@ -35,7 +35,7 @@ namespace Engine
 
 		/**
 		 * @brief Controllerとstate順に解決済みのClipを設定する。
-		 * @thread_safety Main thread only.
+		 * @thread_safety メインスレッドからのみ呼び出すこと。
 		 */
 		bool setController(std::shared_ptr<const SkeletonAsset> skeleton,
 			std::shared_ptr<const AnimatorControllerAsset> controller,
@@ -92,8 +92,14 @@ namespace Engine
 		 * @param value 設定する値。
 		 */
 		bool setFloat(AnimatorParameterID parameterId, float value) noexcept;
+
+		/** @brief Int型parameterを設定する。型不一致ではfalse。 */
 		bool setInt(AnimatorParameterID parameterId, std::int32_t value) noexcept;
+
+		/** @brief Bool型parameterを設定する。型不一致ではfalse。 */
 		bool setBool(AnimatorParameterID parameterId, bool value) noexcept;
+
+		/** @brief Trigger parameterを発火状態にする。型不一致ではfalse。 */
 		bool setTrigger(AnimatorParameterID parameterId) noexcept;
 
 		/**
@@ -109,7 +115,11 @@ namespace Engine
 		 * @return 取得に成功した場合はtrue、それ以外はfalse。
 		 */
 		bool getFloat(AnimatorParameterID parameterId, float& value) const noexcept;
+
+		/** @brief Int型parameterの現在値を取得する。型不一致ではfalse。 */
 		bool getInt(AnimatorParameterID parameterId, std::int32_t& value) const noexcept;
+
+		/** @brief Bool型またはTrigger型parameterの現在値を取得する。型不一致ではfalse。 */
 		bool getBool(AnimatorParameterID parameterId, bool& value) const noexcept;
 
 		/**
@@ -193,20 +203,54 @@ namespace Engine
 		 */
 		std::shared_ptr<const SkinningPaletteSnapshot> getSnapshot() const noexcept { return m_publishedSnapshot; }
 
+		/** @brief 現在設定されているSkeleton Assetを取得する。 */
 		std::shared_ptr<const SkeletonAsset> getSkeletonAsset() const noexcept { return m_skeleton; }
 
+		/** @brief 現在のモデル姿勢からPalette Snapshotを発行する。 */
 		bool publishCurrentPose() { return publishPose(); }
 
+		/**
+		 * @brief 指定ジョイントのワールド位置を取得する。
+		 * @param joint ジョイントインデックス。
+		 * @param world GameObjectのワールド変換。
+		 * @param position 取得した位置の格納先。
+		 * @return 位置を取得できた場合はtrue。
+		 */
 		bool getJointWorldPosition(int joint, const Matrix& world, Vector3& position) const;
 
+		/**
+		 * @brief 指定ジョイントのワールド方向を取得する。
+		 * @param joint ジョイントインデックス。
+		 * @param localDirection ジョイントローカル空間の方向。
+		 * @param world GameObjectのワールド変換。
+		 * @param direction 正規化した方向の格納先。
+		 * @return 方向を取得できた場合はtrue。
+		 */
 		bool getJointWorldDirection(int joint, const Vector3& localDirection, const Matrix& world,
 			Vector3& direction) const;
 
+		/**
+		 * @brief 現在の姿勢へ足IKを適用する。
+		 * @param targets 適用する足IKターゲット。
+		 * @param pelvisOffset 骨盤のオフセット。
+		 * @param world GameObjectのワールド変換。
+		 * @param publishSnapshot trueの場合は適用後のPalette Snapshotを発行する。
+		 * @return IKを適用できた場合はtrue。
+		 */
 		bool applyFootIK(std::span<const FootIKTarget> targets, const Vector3& pelvisOffset,
 			const Matrix& world, bool publishSnapshot = true);
 
+		/**
+		 * @brief 現在の姿勢へLookAtを適用する。
+		 * @param chain 先端から親へ並べたジョイントインデックス。
+		 * @param target 注視位置と向きの設定。
+		 * @param world GameObjectのワールド変換。
+		 * @param useFootIK trueの場合は足IK適用後の姿勢を入力にする。
+		 * @return LookAtを適用できた場合はtrue。
+		 */
 		bool applyLookAt(std::span<const int> chain, const LookAtTarget& target, const Matrix& world, bool useFootIK);
 
+		/** @brief IK適用後の姿勢からPalette Snapshotを発行する。 */
 		bool publishIKPose() { return publishPose(m_ikModelMatrices); }
 
 	private:
@@ -231,7 +275,7 @@ namespace Engine
 		bool getPoseRemoval(Matrix& removal) const;
 
 		/**
-		 * @brief 再生中のstateのozz runtime評価に必要な情報を保持する。
+		 * @brief Controller parameterの現在値を保持する。
 		 */
 		struct RuntimeParameter
 		{
@@ -296,57 +340,56 @@ namespace Engine
 		bool sampleControllerPose();
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
+		 * @brief 指定stateのClipをozz runtimeで評価する。
+		 * @param state 評価するstate。
 		 */
 		bool sampleState(RuntimeState& state);
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief 遷移先stateへのブレンドを開始する。
+		 * @param destinationStateIndex 遷移先stateのインデックス。
+		 * @param duration 遷移時間（秒）。0以下の場合は即時遷移する。
 		 */
 		bool beginTransition(std::size_t destinationStateIndex, float duration) noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief 遷移条件をすべて満たしているか判定する。
+		 * @param transition 判定する遷移。
+		 * @return すべての条件を満たす場合はtrue。
 		 */
 		bool conditionsPass(const RuntimeTransition& transition) const noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief 遷移成立時に使用したTrigger parameterを解除する。
+		 * @param transition 成立した遷移。
 		 */
 		void consumeTriggers(const RuntimeTransition& transition) noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief 再生時間を進め、Wrap Modeに応じて時刻とLoop回数を更新する。
+		 * @param state 更新するstate。
+		 * @param deltaTime 経過時間（秒）。
 		 */
 		void advanceState(RuntimeState& state, float deltaTime) noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief stable IDからstateのインデックスを検索する。
+		 * @param stateId 検索するstate ID。
+		 * @return 見つかったインデックス。未発見の場合はstate数を返す。
 		 */
 		std::size_t findState(AnimatorStateID stateId) const noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief stable IDからparameterのインデックスを検索する。
+		 * @param parameterId 検索するparameter ID。
+		 * @return 見つかったインデックス。未発見の場合はparameter数を返す。
 		 */
 		std::size_t findParameter(AnimatorParameterID parameterId) const noexcept;
 
 		/**
-		 * @brief 現在のstateをozz runtimeで評価し、Blended Transformを生成する。
-		 * @param state 評価するstate。m_states[m_currentStateIndex]が現在再生中のstate。
-		 * @param ratio 正規化時刻。0.0fでClip開始、1.0fでClip終了。
+		 * @brief state内時刻を0から1の正規化時刻へ変換する。
+		 * @param state 時刻を変換するstate。
+		 * @return Wrap Mode適用後の正規化時刻。
 		 */
 		float normalizedTime(const RuntimeState& state) const noexcept;
 
