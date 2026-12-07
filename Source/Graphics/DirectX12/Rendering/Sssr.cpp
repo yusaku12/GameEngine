@@ -38,12 +38,17 @@ namespace Engine
 		finalize();
 	}
 
-	bool Sssr::initialize(ID3D12Device& device, DX12DescriptorHeap& shaderHeap, DX12DescriptorHeap& rtvHeap,
+	bool Sssr::initialize(ID3D12Device& device, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+						  DX12DescriptorHeap& rtvHeap,
 						  const std::uint32_t width, const std::uint32_t height, ID3D12Resource& environment)
 	{
+		DX12DescriptorHeap& shaderHeap = descriptorHeaps.resourceHeap();
+		DX12DescriptorHeap& samplerHeap = descriptorHeaps.samplerHeap();
 		if (m_implementation || width < MIN_DIMENSION || height < MIN_DIMENSION || !shaderHeap.isShaderVisible()
+			|| !samplerHeap.isShaderVisible() || samplerHeap.get() == nullptr
 			|| rtvHeap.isShaderVisible() || shaderHeap.get() == nullptr || rtvHeap.get() == nullptr
 			|| shaderHeap.get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+			|| samplerHeap.get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
 			|| rtvHeap.get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
 		{
 			LOG_ERROR("[SSSR] Invalid initialization state, dimensions or descriptor heaps.");
@@ -109,17 +114,30 @@ namespace Engine
 		if (!m_output.initialize(device, config))
 			return false;
 		m_shaderHeap = &shaderHeap;
+		m_descriptorHeaps = &descriptorHeaps;
 		m_rtvHeap = &rtvHeap;
 		m_shaderView = shaderHeap.allocate();
 		m_renderTargetView = rtvHeap.allocate();
 		m_directLightingUav = shaderHeap.allocate();
+		m_environmentSampler = samplerHeap.allocate();
 		if (!m_shaderView || !m_shaderView->gpu || !m_renderTargetView
-			|| !m_directLightingUav || !m_directLightingUav->gpu)
+			|| !m_directLightingUav || !m_directLightingUav->gpu
+			|| !m_environmentSampler || !m_environmentSampler->gpu)
 		{
-			LOG_ERROR("[SSSR] Could not allocate the output descriptors.");
+			LOG_ERROR("[SSSR] Could not allocate the output descriptors or environment sampler.");
 			finalize();
 			return false;
 		}
+		const D3D12_SAMPLER_DESC environmentSampler{
+			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.MaxLOD = D3D12_FLOAT32_MAX,
+		};
+		device.CreateSampler(&environmentSampler, m_environmentSampler->cpu.native);
 		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 		srv.Format = output.Format;
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -195,6 +213,16 @@ namespace Engine
 			if (!m_shaderHeap->release(allocation.cpu.index))
 				return false;
 		m_environmentUavs.clear();
+		if (m_environmentSampler)
+		{
+			if (m_descriptorHeaps == nullptr
+				|| !m_descriptorHeaps->samplerHeap().release(m_environmentSampler->cpu.index))
+			{
+				LOG_ERROR("[SSSR] Could not release the environment sampler descriptor.");
+				return false;
+			}
+			m_environmentSampler.reset();
+		}
 		if (m_renderTargetView && m_rtvHeap && !m_rtvHeap->release(m_renderTargetView->cpu.index))
 			return false;
 		m_renderTargetView.reset();
@@ -202,6 +230,7 @@ namespace Engine
 		m_directLighting.finalize();
 		m_environment.finalize();
 		m_shaderHeap = nullptr;
+		m_descriptorHeaps = nullptr;
 		m_rtvHeap = nullptr;
 		m_size = {};
 		m_environmentPrepared = false;
@@ -211,13 +240,17 @@ namespace Engine
 	bool Sssr::isInitialized() const noexcept
 	{
 		return m_implementation && m_implementation->created && m_output.get() && m_shaderView
-			&& m_renderTargetView && m_directLighting.get() && m_directLightingUav && m_environment.get();
+			&& m_renderTargetView && m_directLighting.get() && m_directLightingUav
+			&& m_environment.get() && m_environmentSampler && m_environmentSampler->gpu;
 	}
 
 	bool Sssr::prepareEnvironment(DX12CommandList& commandList, const DX12ComputePipeline& pipeline,
-								  const D3D12_GPU_DESCRIPTOR_HANDLE source, const float rotation)
+								  const std::uint32_t sourceDescriptorIndex, const float rotation)
 	{
-		if (!isInitialized() || !commandList.getForRecording() || source.ptr == 0 || !std::isfinite(rotation))
+		if (!isInitialized() || !commandList.getForRecording() || m_shaderHeap == nullptr
+			|| m_shaderHeap->get() == nullptr
+			|| sourceDescriptorIndex >= m_shaderHeap->get()->GetDesc().NumDescriptors
+			|| !std::isfinite(rotation))
 		{
 			LOG_ERROR("[SSSR] Invalid environment rotation inputs.");
 			return false;
@@ -227,19 +260,22 @@ namespace Engine
 		if (!m_environment.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
 		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = m_shaderHeap->get();
-		native->SetDescriptorHeaps(1, &heap);
-		if (!pipeline.bind(commandList))
+		if (native == nullptr || m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*native)
+			|| !pipeline.bind(commandList))
 			return false;
-		native->SetComputeRootDescriptorTable(1, source);
 		const auto description = m_environment.getDescription();
 		for (std::uint32_t mip = 0; mip < m_environmentUavs.size(); ++mip)
 		{
-			struct Constants { std::uint32_t width, height, mip; float rotation; };
+			struct Constants
+			{
+				std::uint32_t width, height, mip;
+				float rotation;
+				std::uint32_t samplerIndex, sourceDescriptorIndex, targetDescriptorIndex;
+			};
 			const Constants constants{std::max(1u, static_cast<std::uint32_t>(description.Width) >> mip),
-				std::max(1u, description.Height >> mip), mip, rotation};
-			native->SetComputeRoot32BitConstants(0, 4, &constants, 0);
-			native->SetComputeRootDescriptorTable(2, m_environmentUavs[mip].gpu->native);
+				std::max(1u, description.Height >> mip), mip, rotation, m_environmentSampler->gpu->index,
+				sourceDescriptorIndex, m_environmentUavs[mip].gpu->index};
+			native->SetComputeRoot32BitConstants(0, 7, &constants, 0);
 			native->Dispatch((constants.width + 7) / 8, (constants.height + 7) / 8, 6);
 		}
 		if (!m_environment.transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE

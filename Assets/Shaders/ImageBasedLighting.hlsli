@@ -1,9 +1,3 @@
-TextureCube<float4> iblIrradiance : register(t21);
-TextureCube<float4> iblPrefiltered : register(t22);
-Texture2D<float4> iblBrdf : register(t23);
-TextureCube<float4> iblEnvironment : register(t24);
-SamplerState iblSampler : register(s2);
-
 float3 iblDirection(float3 direction)
 {
     float sine;
@@ -16,6 +10,10 @@ float3 iblDirection(float3 direction)
 float3 evaluateImageBasedLighting(float3 albedo, float metallic, float roughness,
     float3 f0, float3 normal, float3 viewDirection, float occlusion)
 {
+    SamplerState iblSampler = SamplerDescriptorHeap[iblSamplerDescriptorIndex];
+    TextureCube<float4> iblIrradiance = ResourceDescriptorHeap[iblTextureDescriptorIndices.x];
+    TextureCube<float4> iblPrefiltered = ResourceDescriptorHeap[iblTextureDescriptorIndices.y];
+    Texture2D<float4> iblBrdf = ResourceDescriptorHeap[iblTextureDescriptorIndices.z];
     const float nDotV = saturate(dot(normal, viewDirection));
     const float3 fresnel = f0 + (max((1.0f - roughness).xxx, f0) - f0)
         * pow(1.0f - nDotV, 5.0f);

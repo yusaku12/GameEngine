@@ -172,8 +172,7 @@ namespace Engine::Serialization
 		if (source == nullptr || source->header() == nullptr || source->guid() == nullptr || source->name() == nullptr
 			|| !readGuid(source->guid()).isValid()
 			|| source->header()->schema_version() != CURRENT_SCHEMA_VERSION
-			|| source->header()->asset_version() < MINIMUM_SUPPORTED_SCENE_VERSION
-			|| source->header()->asset_version() > CURRENT_SCENE_VERSION)
+			|| source->header()->asset_version() != CURRENT_SCENE_VERSION)
 			return false;
 
 		scene.clear();

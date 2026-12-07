@@ -11,6 +11,7 @@
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Command\Queue.h"
 #include "Graphics\DirectX12\Resource\Resource.h"
+#include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
 #include "Graphics\DirectX12\Diagnostics\GpuProfiler.h"
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
@@ -380,8 +381,9 @@ namespace Engine
 			Vector4 renderSize{};
 			Vector4 backgroundColor{};
 			Vector4 clipAndDebug{};
+			std::array<std::uint32_t, 8> textureDescriptorIndices{};
 		};
-		static_assert(sizeof(DeferredPassConstants) == sizeof(float) * 32);
+		static_assert(sizeof(DeferredPassConstants) == sizeof(float) * 32 + 8 * sizeof(std::uint32_t));
 
 		//! Frame In Flight 数
 		static constexpr std::uint32_t FRAME_COUNT = 2;
@@ -389,6 +391,10 @@ namespace Engine
 		DX12Device m_device;                                                                              //!< DirectX 12 デバイス
 		DX12CommandQueue m_directQueue;                                                                   //!< 描画コマンドキュー
 		DX12Fence m_directFence;                                                                          //!< 描画コマンドの完了 Fence
+		DX12ShaderVisibleDescriptorHeaps m_shaderVisibleDescriptorHeaps;                                 //!< Renderer共有Shader Visible Heap
+		std::optional<DX12DescriptorAllocation> m_iblSampler;                                           //!< IBL用Bindless Sampler
+		std::optional<DX12DescriptorAllocation> m_materialSampler;                                      //!< Model material用Bindless Sampler
+		std::optional<DX12DescriptorAllocation> m_shadowSampler;                                        //!< Shadow comparison用Bindless Sampler
 		DX12GpuProfiler m_gpuProfiler;                                                                    //!< Direct QueueのFrame Timestamp計測
 		DX12GpuProfiler m_particleGpuProfiler;
 		std::array<ParticleGpuStatistics, FRAME_COUNT> m_particleFrameStatistics{};
@@ -414,7 +420,7 @@ namespace Engine
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_deferredConstantsBuffers;
 		DeferredPassConstants m_deferredConstants;
 		LightingConstants m_lighting;
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 4> m_imageBasedLightViews{};
+		std::array<std::uint32_t, 4> m_imageBasedLightDescriptorIndices{};
 		std::optional<DX12DescriptorAllocation> m_shadowSrv;
 		bool m_queryListRecorded = false;
 		RuntimeUIRenderer m_runtimeUi;

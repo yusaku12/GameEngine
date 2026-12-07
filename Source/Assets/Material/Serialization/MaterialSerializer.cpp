@@ -105,7 +105,7 @@ namespace Engine::Serialization
 		const auto data = CreateMaterialAssetData(builder, &guid, builder.CreateString(material.name), &shaderGuid,
 			renderState, &baseColor, material.metallic, material.roughness, &emissiveColor,
 			material.emissiveIntensity, material.normalScale, material.occlusionStrength, material.alphaCutoff,
-			textures, 0, material.shaderKeywords & VALID_MATERIAL_KEYWORDS, terrain, material.specular);
+			textures, material.shaderKeywords & VALID_MATERIAL_KEYWORDS, terrain, material.specular);
 		const auto header = CreateFileHeader(builder, CURRENT_SCHEMA_VERSION, CURRENT_MATERIAL_VERSION, 0);
 		FinishMaterialFileBuffer(builder, CreateMaterialFile(builder, header, data));
 		return FlatBufferWriter{}.saveAtomic(path,
@@ -134,8 +134,7 @@ namespace Engine::Serialization
 			source->name() == nullptr || source->render_state() == nullptr || source->base_color() == nullptr ||
 			source->emissive_color() == nullptr || source->textures() == nullptr ||
 			file->header()->schema_version() != CURRENT_SCHEMA_VERSION ||
-			file->header()->asset_version() < MINIMUM_SUPPORTED_MATERIAL_VERSION ||
-			file->header()->asset_version() > CURRENT_MATERIAL_VERSION) {
+			file->header()->asset_version() != CURRENT_MATERIAL_VERSION) {
 			LOG_ERROR("Unsupported or invalid material version: {}", path.string());
 			return false;
 		}
@@ -184,29 +183,11 @@ namespace Engine::Serialization
 		loaded.textures.metallicRoughnessPath = textures->metallic_roughness_path() ? textures->metallic_roughness_path()->str() : "";
 		loaded.textures.ambientOcclusionPath = textures->ambient_occlusion_path() ? textures->ambient_occlusion_path()->str() : "";
 		loaded.textures.emissivePath = textures->emissive_path() ? textures->emissive_path()->str() : "";
-		if (const auto* keywords = source->shader_keywords(); keywords != nullptr && !keywords->empty())
-		{
-			for (const flatbuffers::String* keyword : *keywords)
-			{
-				if (keyword == nullptr)
-					return false;
-				if (keyword->string_view() == "USE_NORMAL_MAP") loaded.shaderKeywords |= toMask(MaterialKeyword::UseNormalMap);
-				else if (keyword->string_view() == "USE_EMISSIVE_MAP") loaded.shaderKeywords |= toMask(MaterialKeyword::UseEmissiveMap);
-				else if (keyword->string_view() == "USE_SKINNING") loaded.shaderKeywords |= toMask(MaterialKeyword::UseSkinning);
-				else if (keyword->string_view() == "USE_ALPHA_TEST") loaded.shaderKeywords |= toMask(MaterialKeyword::UseAlphaTest);
-				else LOG_WARNING("Ignoring unsupported Material shader keyword '{}': {}", keyword->str(), path.string());
-			}
-		}
-		else
-		{
-			if ((source->keyword_mask() & ~VALID_MATERIAL_KEYWORDS) != 0)
-				LOG_WARNING("Material contains unsupported shader keyword bits: {}", path.string());
-			loaded.shaderKeywords = source->keyword_mask() & VALID_MATERIAL_KEYWORDS;
-		}
+		if ((source->keyword_mask() & ~VALID_MATERIAL_KEYWORDS) != 0)
+			LOG_WARNING("Material contains unsupported shader keyword bits: {}", path.string());
+		loaded.shaderKeywords = source->keyword_mask() & VALID_MATERIAL_KEYWORDS;
 
-		// Version 1 material hints were working-directory-relative, not owner-relative.
-		const std::filesystem::path referenceOwner = file->header()->asset_version() >= 2 ? path : std::filesystem::path{};
-		if (!resolveTextureReferences(loaded.textures, referenceOwner))
+		if (!resolveTextureReferences(loaded.textures, path))
 			return false;
 		if (source->terrain())
 		{

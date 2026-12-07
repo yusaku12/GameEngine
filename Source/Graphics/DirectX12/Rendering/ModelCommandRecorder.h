@@ -13,6 +13,7 @@ namespace Engine
 	class DX12Fence;
 	class DX12GraphicsPipeline;
 	class DX12GpuOcclusionCulling;
+	class DX12ShaderVisibleDescriptorHeaps;
 
 	/**
 	 * @brief 描画コマンド記録のために準備されたモデル描画データ
@@ -29,8 +30,8 @@ namespace Engine
 		D3D12_GPU_VIRTUAL_ADDRESS bones = 0;                   //!< 描画対象の RenderItem のボーンデータへの GPU 仮想アドレス
 		const D3D12_VERTEX_BUFFER_VIEW* vertices = nullptr;    //!< 描画に使用する頂点Buffer View。
 		const D3D12_VERTEX_BUFFER_VIEW* cachedSkinning = nullptr; //!< Skinning済みの追加頂点データ。未使用時はnullptr。
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 5> textures{}; //!< 描画対象の RenderItem のテクスチャへの GPU ディスクリプタハンドル
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, TERRAIN_LAYER_TEXTURE_COUNT> terrainTextures{}; //!< 描画対象の RenderItem のテクスチャへの GPU ディスクリプタハンドル
+		std::array<std::uint32_t, 5> textureDescriptorIndices{}; //!< Material texture SRV indices in the shared resource heap.
+		std::array<std::uint32_t, TERRAIN_LAYER_TEXTURE_COUNT> terrainTextureDescriptorIndices{}; //!< Terrain layer SRV indices in the shared resource heap.
 	};
 
 	/**
@@ -39,10 +40,8 @@ namespace Engine
 	 */
 	struct DX12ModelRecordingState
 	{
-		ID3D12DescriptorHeap* textureHeap = nullptr;   //!< 描画対象の RenderItem のテクスチャ用ディスクリプタヒープへの非所有参照
+		DX12ShaderVisibleDescriptorHeaps* shaderVisibleHeaps = nullptr; //!< Renderer共有Resource/Sampler Heap（非所有）
 		D3D12_GPU_VIRTUAL_ADDRESS lighting = 0;         //!< Frame-local lighting constant buffer.
-		D3D12_GPU_DESCRIPTOR_HANDLE shadowTexture{};   //!< Directional shadow-map SRV.
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 3> imageBasedLightTextures{}; //!< IBL SRVs.
 		D3D12_CPU_DESCRIPTOR_HANDLE colorTarget{};     //!< 描画対象の RenderItem のカラーレンダーターゲットへの CPU ディスクリプタハンドル
 		std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 5> geometryTargets{}; //!< Deferred Geometry Pass MRT
 		D3D12_CPU_DESCRIPTOR_HANDLE deferredTarget{};  //!< HDR target for deferred transparent draws

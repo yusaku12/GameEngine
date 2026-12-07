@@ -3,6 +3,7 @@
 #include <span>
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
@@ -49,7 +50,7 @@ namespace Engine
 		/** @brief Validates and assigns the reference resolution and draw order. */
 		bool setSettings(const CanvasSettings& value) noexcept;
 		/** @brief Returns the versioned Canvas configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves reference resolution and draw order. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores Canvas configuration. */
@@ -71,7 +72,7 @@ namespace Engine
 		/** @brief Validates finite ordered anchors and assigns offsets. */
 		bool setSettings(const RectSettings& value) noexcept;
 		/** @brief Returns the versioned rectangle configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves parent-relative anchors and offsets. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores rectangle configuration. */
@@ -93,7 +94,7 @@ namespace Engine
 		/** @brief Validates color and assigns the image path. */
 		bool setSettings(const UIImageSettings& value);
 		/** @brief Returns the versioned image configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves a UTF-8 image path and its tint. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores image configuration. */
@@ -115,7 +116,7 @@ namespace Engine
 		/** @brief Validates UTF-8, font size, alignment and color before assignment. */
 		bool setSettings(const UITextSettings& value);
 		/** @brief Returns the versioned text configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves Unicode text, font and appearance. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores text configuration. */
@@ -137,7 +138,7 @@ namespace Engine
 		/** @brief Validates colors and event-name UTF-8 before assignment. */
 		bool setSettings(const UIButtonSettings& value);
 		/** @brief Returns the versioned button configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves interaction settings and the named event, never callbacks. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores button configuration. */

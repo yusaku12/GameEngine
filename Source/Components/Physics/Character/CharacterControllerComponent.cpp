@@ -128,11 +128,8 @@ namespace Engine
 		const std::uint32_t version,
 		const std::span<const std::uint8_t> payload)
 	{
-		if (version == 0 && payload.empty())
-			return true;
 		const Serialization::CharacterControllerComponentPayload* source = nullptr;
-		if (version < Serialization::MINIMUM_SUPPORTED_PHYSICS_COMPONENT_VERSION
-			|| version > Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
+		if (version != Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
 			|| !PhysicsSerialization::readPayload(payload, "CCCP", source)
 			|| !std::isfinite(source->radius()) || !std::isfinite(source->height())
 			|| source->radius() <= 0.0f || source->height() <= source->radius() * 2.0f

@@ -23,6 +23,14 @@ cbuffer CachedSkinningConstants : register(b5)
     uint useCachedSkinning;
 };
 
+cbuffer MaterialTextureIndices : register(b7)
+{
+    uint4 materialTextureDescriptorIndices;
+    uint4 terrainTextureDescriptorIndices[3];
+    uint emissiveTextureDescriptorIndex;
+    uint3 materialTextureIndexPadding;
+};
+
 struct TerrainLayerConstants
 {
     float4 color;
@@ -70,27 +78,6 @@ static const uint PROPERTY_OCCLUSION_STRENGTH = 1u << 6;
 static const uint PROPERTY_ALPHA_CUTOFF = 1u << 7;
 static const uint PROPERTY_SPECULAR = 1u << 8;
 
-Texture2D<float4> baseColorTexture : register(t0);
-Texture2D<float4> normalTexture : register(t1);
-Texture2D<float4> metallicRoughnessTexture : register(t2);
-Texture2D<float4> ambientOcclusionTexture : register(t3);
-Texture2D<float4> emissiveTexture : register(t4);
-SamplerState linearSampler : register(s0);
-Texture2DArray<float> shadowTexture : register(t6);
-Texture2D<float4> terrainBase0 : register(t7);
-Texture2D<float4> terrainNormal0 : register(t8);
-Texture2D<float4> terrainMr0 : register(t9);
-Texture2D<float4> terrainBase1 : register(t10);
-Texture2D<float4> terrainNormal1 : register(t11);
-Texture2D<float4> terrainMr1 : register(t12);
-Texture2D<float4> terrainBase2 : register(t13);
-Texture2D<float4> terrainNormal2 : register(t14);
-Texture2D<float4> terrainMr2 : register(t15);
-Texture2D<float4> terrainBase3 : register(t16);
-Texture2D<float4> terrainNormal3 : register(t17);
-Texture2D<float4> terrainMr3 : register(t18);
-SamplerComparisonState shadowSampler : register(s1);
-
 struct SceneLight
 {
     float4 positionKind;
@@ -117,6 +104,22 @@ cbuffer LightingConstants : register(b4)
     float4 atmosphereArtistic;
     float4 atmospherePlanetCenterFromCamera;
     float4 atmosphereSuns[4];
+    float4 cloudOptions;
+    float4 cloudShape;
+    float4 cloudCameraFromAnchor;
+    float4 fogOptions;
+    float4 fogAppearance;
+    float4 fogEmissive;
+    float4 fogDistances;
+    float4 fogSamples;
+    float4 lightShaftOptions;
+    float4 lightShaftTint;
+    float4 lightShaftScreenPosition;
+    uint iblSamplerDescriptorIndex;
+    uint materialSamplerDescriptorIndex;
+    uint shadowSamplerDescriptorIndex;
+    uint shadowTextureDescriptorIndex;
+    uint4 iblTextureDescriptorIndices;
 };
 
 #include "CascadedShadow.hlsli"
@@ -283,11 +286,18 @@ float3 safeTangentNormal(float3 normal)
     return dot(normal, normal) > 0.00000001f ? normalize(normal) : float3(0, 0, 1);
 }
 
-void accumulateTerrainLayer(uint index, Texture2D<float4> baseMap, Texture2D<float4> normalMap,
-    Texture2D<float4> mrMap, float2 baseUv, float weight, inout SurfaceSample surface)
+void accumulateTerrainLayer(uint index, float2 baseUv, float weight, inout SurfaceSample surface)
 {
     if (index >= (uint)terrainOptions.x)
         return;
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    const uint firstTextureIndex = index * 3;
+    Texture2D<float4> baseMap = ResourceDescriptorHeap[
+        terrainTextureDescriptorIndices[firstTextureIndex / 4][firstTextureIndex % 4]];
+    Texture2D<float4> normalMap = ResourceDescriptorHeap[
+        terrainTextureDescriptorIndices[(firstTextureIndex + 1) / 4][(firstTextureIndex + 1) % 4]];
+    Texture2D<float4> mrMap = ResourceDescriptorHeap[
+        terrainTextureDescriptorIndices[(firstTextureIndex + 2) / 4][(firstTextureIndex + 2) % 4]];
     const TerrainLayerConstants layer = terrainLayers[index];
     const float2 uv = baseUv * layer.parameters.w;
     surface.albedo.rgb += weight * layer.color.rgb * baseMap.Sample(linearSampler, uv).rgb;
@@ -301,6 +311,7 @@ void accumulateTerrainLayer(uint index, Texture2D<float4> baseMap, Texture2D<flo
 
 SurfaceSample sampleSurface(PixelInput input)
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
     SurfaceSample surface;
     if (terrainOptions.x > 0)
     {
@@ -311,13 +322,16 @@ SurfaceSample sampleSurface(PixelInput input)
         surface.roughness = 0;
         surface.specular = 0.5f;
         surface.tangentNormal = 0;
-        accumulateTerrainLayer(0, terrainBase0, terrainNormal0, terrainMr0, input.texCoord, weights.x, surface);
-        accumulateTerrainLayer(1, terrainBase1, terrainNormal1, terrainMr1, input.texCoord, weights.y, surface);
-        accumulateTerrainLayer(2, terrainBase2, terrainNormal2, terrainMr2, input.texCoord, weights.z, surface);
-        accumulateTerrainLayer(3, terrainBase3, terrainNormal3, terrainMr3, input.texCoord, weights.w, surface);
+        accumulateTerrainLayer(0, input.texCoord, weights.x, surface);
+        accumulateTerrainLayer(1, input.texCoord, weights.y, surface);
+        accumulateTerrainLayer(2, input.texCoord, weights.z, surface);
+        accumulateTerrainLayer(3, input.texCoord, weights.w, surface);
         surface.tangentNormal = safeTangentNormal(surface.tangentNormal);
         return surface;
     }
+    Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.x];
+    Texture2D<float4> normalTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.y];
+    Texture2D<float4> metallicRoughnessTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.z];
     const float resolvedMetallic = (propertyOverrideMask & PROPERTY_METALLIC) != 0 ? propertyMetallic : metallic;
     const float resolvedRoughness = (propertyOverrideMask & PROPERTY_ROUGHNESS) != 0 ? propertyRoughness : roughness;
     const float resolvedSpecular = (propertyOverrideMask & PROPERTY_SPECULAR) != 0 ? propertySpecular : specular;
@@ -334,6 +348,9 @@ SurfaceSample sampleSurface(PixelInput input)
 
 float4 psMain(PixelInput input) : SV_TARGET
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    Texture2D<float4> ambientOcclusionTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.w];
+    Texture2D<float4> emissiveTexture = ResourceDescriptorHeap[emissiveTextureDescriptorIndex];
     const float3 resolvedEmissiveColor = (propertyOverrideMask & PROPERTY_EMISSIVE_COLOR) != 0 ? propertyEmissiveColor : emissiveColor;
     const float resolvedEmissiveIntensity = (propertyOverrideMask & PROPERTY_EMISSIVE_INTENSITY) != 0 ? propertyEmissiveIntensity : emissiveIntensity;
     const float resolvedOcclusionStrength = (propertyOverrideMask & PROPERTY_OCCLUSION_STRENGTH) != 0 ? propertyOcclusionStrength : occlusionStrength;
@@ -393,6 +410,8 @@ float4 psMain(PixelInput input) : SV_TARGET
 
 float4 psAlphaTest(PixelInput input) : SV_TARGET
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.x];
     const float4 color = input.color * baseColorTexture.Sample(linearSampler, input.texCoord);
     const float resolvedAlphaCutoff = (propertyOverrideMask & PROPERTY_ALPHA_CUTOFF) != 0
         ? propertyAlphaCutoff : alphaCutoff;
@@ -411,6 +430,9 @@ struct GBufferOutput
 
 GBufferOutput psGBuffer(PixelInput input)
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    Texture2D<float4> ambientOcclusionTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.w];
+    Texture2D<float4> emissiveTexture = ResourceDescriptorHeap[emissiveTextureDescriptorIndex];
     const float3 resolvedEmissiveColor = (propertyOverrideMask & PROPERTY_EMISSIVE_COLOR) != 0
         ? propertyEmissiveColor : emissiveColor;
     const float resolvedEmissiveIntensity = (propertyOverrideMask & PROPERTY_EMISSIVE_INTENSITY) != 0
@@ -444,6 +466,8 @@ GBufferOutput psGBuffer(PixelInput input)
 
 GBufferOutput psGBufferAlphaTest(PixelInput input)
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.x];
     const float4 color = input.color * baseColorTexture.Sample(linearSampler, input.texCoord);
     const float resolvedAlphaCutoff = (propertyOverrideMask & PROPERTY_ALPHA_CUTOFF) != 0
         ? propertyAlphaCutoff : alphaCutoff;
@@ -453,6 +477,8 @@ GBufferOutput psGBufferAlphaTest(PixelInput input)
 
 void psDepthAlphaTest(PixelInput input)
 {
+    SamplerState linearSampler = SamplerDescriptorHeap[materialSamplerDescriptorIndex];
+    Texture2D<float4> baseColorTexture = ResourceDescriptorHeap[materialTextureDescriptorIndices.x];
     const float alpha = input.color.a * baseColorTexture.Sample(linearSampler, input.texCoord).a;
     const float resolvedAlphaCutoff = (propertyOverrideMask & PROPERTY_ALPHA_CUTOFF) != 0
         ? propertyAlphaCutoff : alphaCutoff;

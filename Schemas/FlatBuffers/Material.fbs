@@ -67,7 +67,7 @@ table MaterialAssetData {
     occlusion_strength:float = 1.0;
     alpha_cutoff:float = 0.5;
     textures:MaterialTextureReferences;
-    shader_keywords:[string];
+    shader_keywords:[string] (deprecated);
     keyword_mask:uint;
     terrain:TerrainMaterialData;
     specular:float = 0.5;

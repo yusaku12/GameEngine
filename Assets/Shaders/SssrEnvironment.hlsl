@@ -1,13 +1,12 @@
-TextureCube<float4> sourceEnvironment : register(t0);
-RWTexture2DArray<float4> rotatedEnvironment : register(u0);
-SamplerState environmentSampler : register(s0);
-
 cbuffer RotationConstants : register(b0)
 {
     uint width;
     uint height;
     uint mipLevel;
     float rotation;
+    uint environmentSamplerDescriptorIndex;
+    uint sourceEnvironmentDescriptorIndex;
+    uint rotatedEnvironmentDescriptorIndex;
 };
 
 [numthreads(8, 8, 1)]
@@ -30,5 +29,8 @@ void csMain(uint3 id : SV_DispatchThreadID)
     sincos(rotation, sine, cosine);
     direction = float3(cosine * direction.x - sine * direction.z, direction.y,
         sine * direction.x + cosine * direction.z);
+    SamplerState environmentSampler = SamplerDescriptorHeap[environmentSamplerDescriptorIndex];
+    TextureCube<float4> sourceEnvironment = ResourceDescriptorHeap[sourceEnvironmentDescriptorIndex];
+    RWTexture2DArray<float4> rotatedEnvironment = ResourceDescriptorHeap[rotatedEnvironmentDescriptorIndex];
     rotatedEnvironment[id] = sourceEnvironment.SampleLevel(environmentSampler, direction, mipLevel);
 }

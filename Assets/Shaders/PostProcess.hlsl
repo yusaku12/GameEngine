@@ -16,7 +16,7 @@ float3 displayEncoded(float3 color)
     const float autoExposureWeight = saturate(parameters[3].x);
     if (autoExposureWeight > 0.0f)
     {
-        const float autoEV = secondaryColor.Load(int3(0, 0, 0)).r;
+        const float autoEV = loadSecondaryColor(int3(0, 0, 0)).r;
         automaticMultiplier = exp2(autoEV * autoExposureWeight);
     }
     color = min(max(color * (getPostProcessExposure() * automaticMultiplier), 0.0f), 65504.0f);
@@ -25,12 +25,12 @@ float3 displayEncoded(float3 color)
 
 float4 psToneMapping(PostProcessVertex input) : SV_Target0
 {
-    return float4(decodeSrgb(displayEncoded(loadInputColor(input.position.xy).rgb)), 1.0f);
+    return float4(decodeSrgb(displayEncoded(loadInputColorBindless(input.position.xy).rgb)), 1.0f);
 }
 
 float4 psOutput(PostProcessVertex input) : SV_Target0
 {
-    float3 color = loadInputColor(input.position.xy).rgb;
+    float3 color = loadInputColorBindless(input.position.xy).rgb;
     if (shouldApplyToneMapping())
         return float4(displayEncoded(color), 1.0f);
     return float4(encodeSrgb(color), 1.0f);

@@ -209,8 +209,7 @@ namespace Engine::Serialization
 			const PrefabFile* source = GetPrefabFile(reader.data());
 			if (source == nullptr || source->header() == nullptr || source->root() == nullptr
 				|| source->header()->schema_version() != CURRENT_SCHEMA_VERSION
-				|| source->header()->asset_version() < MINIMUM_SUPPORTED_PREFAB_VERSION
-				|| source->header()->asset_version() > CURRENT_PREFAB_VERSION)
+				|| source->header()->asset_version() != CURRENT_PREFAB_VERSION)
 				return false;
 
 			PrefabNode root;

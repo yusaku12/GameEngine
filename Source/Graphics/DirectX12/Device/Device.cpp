@@ -158,6 +158,30 @@ namespace Engine
 		}
 
 		m_capabilities.resourceBindingTier = options.ResourceBindingTier;
+		if (m_capabilities.resourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3)
+		{
+			LOG_ERROR("[DX12] Resource Binding Tier 3 is required for direct heap indexing; detected tier {}",
+				static_cast<unsigned int>(m_capabilities.resourceBindingTier));
+			return false;
+		}
+
+		D3D12_FEATURE_DATA_ROOT_SIGNATURE rootSignature{ D3D_ROOT_SIGNATURE_VERSION_1_1 };
+		const HRESULT rootSignatureResult = m_device->CheckFeatureSupport(
+			D3D12_FEATURE_ROOT_SIGNATURE, &rootSignature, sizeof(rootSignature));
+		if (FAILED(rootSignatureResult))
+		{
+			LOG_ERROR("[DX12] Root Signature version capability query failed (HRESULT: 0x{:08X})",
+				static_cast<unsigned long>(rootSignatureResult));
+			return false;
+		}
+		m_capabilities.rootSignatureVersion = rootSignature.HighestVersion;
+		if (m_capabilities.rootSignatureVersion < D3D_ROOT_SIGNATURE_VERSION_1_1)
+		{
+			LOG_ERROR("[DX12] Root Signature 1.1 is required for direct heap indexing; highest supported version is 0x{:X}",
+				static_cast<unsigned int>(m_capabilities.rootSignatureVersion));
+			return false;
+		}
+
 		struct ShaderModelFeature
 		{
 			UINT highestShaderModel;

@@ -68,7 +68,8 @@ namespace Engine
 		 * @return 記録成功時true。
 		 */
 		bool record(DX12CommandList& commandList, ID3D12Device& device, const DX12Fence& fence,
-			DX12Resource& depth, const DX12ComputePipeline& depthPipeline, const DX12ComputePipeline& cullPipeline,
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps, DX12Resource& depth,
+			const DX12ComputePipeline& depthPipeline, const DX12ComputePipeline& cullPipeline,
 			const RenderQueue& queue, ID3D12Resource& instances, const Matrix& viewProjection,
 			const D3D12_VIEWPORT& viewport, bool instancing);
 
@@ -120,11 +121,15 @@ namespace Engine
 		static constexpr std::uint32_t INSTANCE_STRIDE = sizeof(float) * 52;
 
 		bool ensureCapacity(ID3D12Device& device, const DX12Fence& fence, std::uint32_t itemCount);
-		bool ensureHierarchy(ID3D12Device& device, DX12Resource& depth);
+		bool ensureHierarchy(ID3D12Device& device, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+			DX12Resource& depth);
 		bool buildHierarchy(DX12CommandList& commandList, DX12Resource& depth, const DX12ComputePipeline& pipeline);
+		bool releaseHeapDescriptors();
 
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_signature;
-		DX12DescriptorHeap m_heap;
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;
+		std::vector<std::uint32_t> m_descriptorIndices;
+		std::optional<DX12DescriptorAllocation> m_depthAllocation;
 		Spd m_spd;
 		DX12Resource m_hierarchy;
 		DX12Resource m_visibleInstances;
@@ -136,10 +141,10 @@ namespace Engine
 		std::vector<Batch> m_batches;
 		std::vector<std::uint32_t> m_itemBatches;
 		std::vector<Command> m_completedCommands;
-		std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> m_mipSources;
-		std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> m_mipTargets;
-		D3D12_GPU_DESCRIPTOR_HANDLE m_depthSource{};
-		D3D12_GPU_DESCRIPTOR_HANDLE m_hierarchySource{};
+		std::vector<std::uint32_t> m_mipSourceDescriptorIndices;
+		std::vector<std::uint32_t> m_mipTargetDescriptorIndices;
+		std::uint32_t m_depthSourceDescriptorIndex = 0;
+		std::uint32_t m_hierarchySourceDescriptorIndex = 0;
 		std::uint32_t m_capacity = 0;
 		std::uint32_t m_depthWidth = 0;
 		std::uint32_t m_depthHeight = 0;

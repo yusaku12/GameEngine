@@ -263,10 +263,10 @@ SkeletonまたはController変更時に必要容量を再確保し、通常Frame
 - Schema追加時は`Tools/FlatBuffers/build_schema.ps1`、`.bat`、`GameEngine.vcxproj`のInput / Outputも更新する。
 - Generated Headerを手編集しない。
 - Save直後のLoadで同値になるRound Trip Testを追加する。
-- 旧`.model` v2のSkeleton / Animationを読める移行期間を設け、新形式へ変換できるようにする。
-- Migration完了前に`ModelResource::skeleton`や`animations`を削除しない。
+- 現行実装はModel asset version 3のみを受け付ける。旧`.model` v2は読み込まず、移行処理も行わない。
+- FBX import stagingで使う`ModelResource::skeleton`と`animations`は、managed Animation Assetへの変換で必要な間は維持する。
 
-現在のScene / PrefabはComponent型名だけを保存している。Animatorの設定値だけをSchemaへ特例追加せず、Componentが型付きPayloadを保存・復元できる共通契約を先に設計する。未知Component Payloadを安全に無視でき、既存Scene / Prefabを読み込める後方互換性を維持する。
+Scene / PrefabはComponent型名と型付きPayloadを保存する。未知Component型は読み飛ばすが、既知ComponentのpayloadとScene / Prefabのファイルversionは現行versionとの完全一致を要求し、旧versionは拒否する。
 
 ## ManagerとHandle
 
@@ -311,7 +311,7 @@ Skeleton、Animation Clip、Animator Controllerは既存のModelManager / Materi
 - Skeleton / Clip型、Handle、Manager、Serializer
 - FBX SDKからozz Offline型への変換
 - Skeleton Signatureと互換性検証
-- 旧Model内データのMigration Path
+- FBX import stagingからmanaged Skeleton / Animation Clip assetsへの登録
 
 完了条件: 実AssetをImport、保存、再読込し、Joint数、Duration、Signatureが一致する。
 
@@ -396,7 +396,7 @@ Visual Testだけで完了とせず、変換規約とState Machineは自動テ�
 - Joint名を毎Frame検索すること
 - Generated FlatBuffers Headerを直接編集すること
 - Skeleton不一致をIndex Clampで隠すこと
-- 既存AssetをMigrationなしで読めなくすること
+- 現行versionのAssetを破壊的に変更すること。旧versionを拒否する場合は、最新versionのみを受け付ける方針を明示して保存形式を検証する。
 - Animation実装のついでに無関係なRenderer / Resource全面改修を行うこと
 
 ## 各Phaseの進め方

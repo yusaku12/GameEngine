@@ -3,6 +3,7 @@
 #include <span>
 #include "Audio\AudioSystem.h"
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
@@ -43,7 +44,7 @@ namespace Engine
 		/** @brief True while audio remains queued, even when individually paused. */
 		bool isPlaying() const noexcept;
 		/** @brief Returns the versioned playback configuration format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_AUDIO_COMPONENT_VERSION; }
 		/** @brief Persists playback settings and a UTF-8 resource path. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores validated configuration without starting playback. */
@@ -69,7 +70,7 @@ namespace Engine
 	{
 	public:
 		/** @brief Returns the versioned listener marker format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_AUDIO_COMPONENT_VERSION; }
 		/** @brief Persists the listener marker. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates a listener payload. */

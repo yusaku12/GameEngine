@@ -3,6 +3,7 @@
 #include <span>
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
@@ -36,7 +37,10 @@ namespace Engine
 		/** @brief Validates and replaces all fog settings. */
 		bool setSettings(const VolumetricFogSettings& settings) noexcept;
 		/** @brief Returns the persisted configuration version. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_VOLUMETRIC_FOG_COMPONENT_VERSION;
+		}
 		/** @brief Serializes fog settings, excluding runtime state. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores a versioned fog payload. */

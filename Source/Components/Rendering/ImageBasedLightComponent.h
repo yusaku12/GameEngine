@@ -3,6 +3,7 @@
 #include <span>
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
@@ -28,7 +29,10 @@ namespace Engine
 		/** @brief Validates and replaces the IBL settings. */
 		bool setSettings(const ImageBasedLightSettings& settings) noexcept;
 		/** @brief Returns the serialized payload version. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_IMAGE_BASED_LIGHT_COMPONENT_VERSION;
+		}
 		/** @brief Serializes the authored settings. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores and validates an IBL payload. */

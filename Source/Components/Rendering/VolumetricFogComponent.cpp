@@ -64,7 +64,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if (version != 1 || payload.size() < 8
+		if (version != Serialization::CURRENT_VOLUMETRIC_FOG_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::VerifyVolumetricFogComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[Volumetric Fog] Invalid fog payload.");

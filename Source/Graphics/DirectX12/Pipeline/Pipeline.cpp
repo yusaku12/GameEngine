@@ -6,6 +6,66 @@
 
 namespace Engine
 {
+	namespace
+	{
+		HRESULT serializeRootSignature(
+			const std::span<const D3D12_ROOT_PARAMETER> sourceParameters,
+			const std::span<const D3D12_STATIC_SAMPLER_DESC> staticSamplers,
+			const D3D12_ROOT_SIGNATURE_FLAGS baseFlags,
+			const bool enableDirectResourceHeapIndexing,
+			const bool enableDirectSamplerHeapIndexing,
+			Microsoft::WRL::ComPtr<ID3DBlob>& serialized,
+			Microsoft::WRL::ComPtr<ID3DBlob>& errors)
+		{
+			std::vector<D3D12_ROOT_PARAMETER1> parameters(sourceParameters.size());
+			for (std::size_t index = 0; index < sourceParameters.size(); ++index)
+			{
+				const D3D12_ROOT_PARAMETER& source = sourceParameters[index];
+				D3D12_ROOT_PARAMETER1& destination = parameters[index];
+				destination.ParameterType = source.ParameterType;
+				destination.ShaderVisibility = source.ShaderVisibility;
+				switch (source.ParameterType)
+				{
+				case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+					destination.Constants = source.Constants;
+					break;
+				case D3D12_ROOT_PARAMETER_TYPE_CBV:
+				case D3D12_ROOT_PARAMETER_TYPE_SRV:
+				case D3D12_ROOT_PARAMETER_TYPE_UAV:
+					destination.Descriptor = {
+						source.Descriptor.ShaderRegister,
+						source.Descriptor.RegisterSpace,
+						D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+					};
+					break;
+				default:
+					LOG_ERROR("[DX12] 未対応の Root Parameter 種別です");
+					return E_INVALIDARG;
+				}
+			}
+
+			D3D12_ROOT_SIGNATURE_FLAGS flags = baseFlags;
+			if (enableDirectResourceHeapIndexing)
+				flags = static_cast<D3D12_ROOT_SIGNATURE_FLAGS>(
+					flags | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED);
+			if (enableDirectSamplerHeapIndexing)
+				flags = static_cast<D3D12_ROOT_SIGNATURE_FLAGS>(
+					flags | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED);
+
+			D3D12_VERSIONED_ROOT_SIGNATURE_DESC rootSignatureDescription{};
+			rootSignatureDescription.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+			rootSignatureDescription.Desc_1_1 = {
+				static_cast<UINT>(parameters.size()),
+				parameters.data(),
+				static_cast<UINT>(staticSamplers.size()),
+				staticSamplers.data(),
+				flags,
+			};
+			return D3D12SerializeVersionedRootSignature(
+				&rootSignatureDescription, &serialized, &errors);
+		}
+	}
+
 	void DX12GraphicsPipeline::swap(DX12GraphicsPipeline& other) noexcept
 	{
 		m_rootSignature.Swap(other.m_rootSignature);
@@ -52,20 +112,16 @@ namespace Engine
 			return false;
 		}
 
-		D3D12_ROOT_SIGNATURE_DESC rootSignatureDescription{};
-		rootSignatureDescription.NumParameters = static_cast<UINT>(config.rootParameters.size());
-		rootSignatureDescription.pParameters = config.rootParameters.data();
-		rootSignatureDescription.NumStaticSamplers = static_cast<UINT>(config.staticSamplers.size());
-		rootSignatureDescription.pStaticSamplers = config.staticSamplers.data();
-		rootSignatureDescription.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-
 		Microsoft::WRL::ComPtr<ID3DBlob> serializedRootSignature;
 		Microsoft::WRL::ComPtr<ID3DBlob> rootSignatureErrors;
-		HRESULT result = D3D12SerializeRootSignature(
-			&rootSignatureDescription,
-			D3D_ROOT_SIGNATURE_VERSION_1,
-			&serializedRootSignature,
-			&rootSignatureErrors);
+		HRESULT result = serializeRootSignature(
+			config.rootParameters,
+			config.staticSamplers,
+			D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+			config.enableDirectResourceHeapIndexing,
+			config.enableDirectSamplerHeapIndexing,
+			serializedRootSignature,
+			rootSignatureErrors);
 		if (FAILED(result))
 		{
 			if (rootSignatureErrors != nullptr)
@@ -189,7 +245,9 @@ namespace Engine
 
 	bool DX12ComputePipeline::initialize(ID3D12Device& device, const DX12Shader& shader,
 		const std::span<const D3D12_ROOT_PARAMETER> parameters,
-		const std::span<const D3D12_STATIC_SAMPLER_DESC> staticSamplers)
+		const std::span<const D3D12_STATIC_SAMPLER_DESC> staticSamplers,
+		const bool enableDirectResourceHeapIndexing,
+		const bool enableDirectSamplerHeapIndexing)
 	{
 		if (m_rootSignature != nullptr || m_pipelineState != nullptr || !shader.isCompiled()
 			|| parameters.size() > (std::numeric_limits<UINT>::max)()
@@ -198,14 +256,11 @@ namespace Engine
 			LOG_ERROR("[DX12] Invalid compute pipeline initialization.");
 			return false;
 		}
-		const D3D12_ROOT_SIGNATURE_DESC description{
-			static_cast<UINT>(parameters.size()), parameters.data(),
-			static_cast<UINT>(staticSamplers.size()), staticSamplers.data(),
-			D3D12_ROOT_SIGNATURE_FLAG_NONE };
 		Microsoft::WRL::ComPtr<ID3DBlob> serialized;
 		Microsoft::WRL::ComPtr<ID3DBlob> errors;
-		HRESULT result = D3D12SerializeRootSignature(&description, D3D_ROOT_SIGNATURE_VERSION_1,
-			&serialized, &errors);
+		HRESULT result = serializeRootSignature(
+			parameters, staticSamplers, D3D12_ROOT_SIGNATURE_FLAG_NONE,
+			enableDirectResourceHeapIndexing, enableDirectSamplerHeapIndexing, serialized, errors);
 		if (FAILED(result))
 		{
 			if (errors != nullptr)

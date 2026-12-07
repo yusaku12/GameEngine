@@ -13,7 +13,7 @@ namespace Engine
 {
 	namespace
 	{
-		constexpr std::size_t MAX_OCIO_TEXTURES = 38; // 64 root DWORDs minus input and constants.
+		constexpr std::size_t MAX_OCIO_TEXTURES = 38;
 
 		D3D12_VIEWPORT temporaryViewport(const D3D12_VIEWPORT& viewport,
 			const PostProcessTargetDescription& description, const D3D12_RESOURCE_DESC& fullSize)
@@ -48,13 +48,55 @@ namespace Engine
 	}
 
 	bool PostProcessPipeline::initialize(ID3D12Device& device, const DX12Fence& fence,
-		DX12DescriptorHeap& srvHeap)
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps)
 	{
-		if (!finalize() || !m_targets.initialize(device, fence, srvHeap))
+		DX12DescriptorHeap& srvHeap = descriptorHeaps.resourceHeap();
+		DX12DescriptorHeap& samplerHeap = descriptorHeaps.samplerHeap();
+		if (!finalize() || !srvHeap.isShaderVisible() || srvHeap.get() == nullptr
+			|| !samplerHeap.isShaderVisible() || samplerHeap.get() == nullptr
+			|| !m_targets.initialize(device, fence, srvHeap))
 			return false;
 		m_device = &device;
 		m_fence = &fence;
 		m_srvHeap = &srvHeap;
+		m_descriptorHeaps = &descriptorHeaps;
+		const auto samplerAllocation = samplerHeap.allocate();
+		if (!samplerAllocation || !samplerAllocation->gpu)
+		{
+			LOG_ERROR("[PostProcess] Cannot allocate a shader-visible linear-clamp sampler.");
+			if (samplerAllocation && !samplerHeap.release(samplerAllocation->cpu.index))
+				LOG_ERROR("[PostProcess] Cannot release an invalid sampler allocation.");
+			if (!finalize())
+				LOG_ERROR("[PostProcess] Cleanup failed after sampler allocation failure.");
+			return false;
+		}
+		m_linearClampSampler = *samplerAllocation;
+		m_linearClampSamplerIndex = samplerAllocation->gpu->index;
+		const auto pointSamplerAllocation = samplerHeap.allocate();
+		if (!pointSamplerAllocation || !pointSamplerAllocation->gpu)
+		{
+			LOG_ERROR("[PostProcess] Cannot allocate a shader-visible point-clamp sampler.");
+			if (pointSamplerAllocation && !samplerHeap.release(pointSamplerAllocation->cpu.index))
+				LOG_ERROR("[PostProcess] Cannot release an invalid point sampler allocation.");
+			if (!finalize())
+				LOG_ERROR("[PostProcess] Cleanup failed after point sampler allocation failure.");
+			return false;
+		}
+		m_pointClampSampler = *pointSamplerAllocation;
+		m_pointClampSamplerIndex = pointSamplerAllocation->gpu->index;
+		const D3D12_SAMPLER_DESC linearClampSampler{
+			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.MaxLOD = D3D12_FLOAT32_MAX,
+		};
+		device.CreateSampler(&linearClampSampler, m_linearClampSampler->cpu.native);
+		auto pointClampSampler = linearClampSampler;
+		pointClampSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+		device.CreateSampler(&pointClampSampler, m_pointClampSampler->cpu.native);
 		try
 		{
 			PostProcessOcioDescription description;
@@ -62,16 +104,16 @@ namespace Engine
 			reach.dimension = PostProcessOcioTextureDimension::Texture1D;
 			reach.width = static_cast<std::uint32_t>(Aces2Luts::reach.size());
 			reach.channels = 1;
-			reach.textureRegister = 3;
-			reach.samplerRegister = 1;
+			reach.resourceIndexSlot = 0;
+			reach.samplerIndexSlot = 1;
 			reach.linearInterpolation = false;
 			reach.values.assign(Aces2Luts::reach.begin(), Aces2Luts::reach.end());
 			auto& cusp = description.textures.emplace_back();
 			cusp.dimension = PostProcessOcioTextureDimension::Texture1D;
 			cusp.width = static_cast<std::uint32_t>(Aces2Luts::cusp.size() / 3);
 			cusp.channels = 3;
-			cusp.textureRegister = 4;
-			cusp.samplerRegister = 1;
+			cusp.resourceIndexSlot = 1;
+			cusp.samplerIndexSlot = 1;
 			cusp.linearInterpolation = false;
 			cusp.values.assign(Aces2Luts::cusp.begin(), Aces2Luts::cusp.end());
 			return configureOcioPass(&description, m_acesLuts, true);
@@ -105,6 +147,28 @@ namespace Engine
 		m_lightShafts.finalize();
 		m_autoExposure.finalize();
 		m_lightShaftsFallback.finalize();
+		if (m_linearClampSampler)
+		{
+			if (m_descriptorHeaps == nullptr
+				|| !m_descriptorHeaps->samplerHeap().release(m_linearClampSampler->cpu.index))
+			{
+				LOG_ERROR("[PostProcess] Cannot release the Bindless sampler descriptor.");
+				return false;
+			}
+			m_linearClampSampler.reset();
+			m_linearClampSamplerIndex = 0;
+		}
+		if (m_pointClampSampler)
+		{
+			if (m_descriptorHeaps == nullptr
+				|| !m_descriptorHeaps->samplerHeap().release(m_pointClampSampler->cpu.index))
+			{
+				LOG_ERROR("[PostProcess] Cannot release the Bindless point sampler descriptor.");
+				return false;
+			}
+			m_pointClampSampler.reset();
+			m_pointClampSamplerIndex = 0;
+		}
 		m_vertexShader.reset();
 		m_lastFenceValue = 0;
 		m_recorded = false;
@@ -113,156 +177,78 @@ namespace Engine
 		m_device = nullptr;
 		m_fence = nullptr;
 		m_srvHeap = nullptr;
+		m_descriptorHeaps = nullptr;
 		return true;
 	}
 
 	bool PostProcessPipeline::createPipeline(DX12GraphicsPipeline& pipeline,
 		const DX12Shader& vertex, const DX12Shader& pixel, const DXGI_FORMAT format,
-		const bool outputTransform)
+		const bool outputTransform, const bool directResourceHeapIndexing)
 	{
-		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE secondaryRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE tertiaryRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE reachRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE cuspRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
-		std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
-		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[0].DescriptorTable = { 1, &range };
+		std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
+		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		parameters[0].Constants = { 0, 0, 14 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[1].Constants = { 0, 0, 9 };
-		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[2].Constants = { 1, 0, 48 };
-		parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[3].DescriptorTable = { 1, &secondaryRange };
-		if (outputTransform)
+		parameters[1].Constants = { 1, 0, 44 };
+		if (!outputTransform)
 		{
-			parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameters[4].DescriptorTable = { 1, &reachRange };
-			parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameters[5].DescriptorTable = { 1, &cuspRange };
+			parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+			parameters[2].Constants = { 2, 0, 4 };
 		}
-		else
-		{
-			parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-			parameters[4].Constants = { 2, 0, 4 };
-			parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameters[5].DescriptorTable = { 1, &tertiaryRange };
-		}
-		for (auto& parameter : parameters)
+		const auto activeParameters = std::span(parameters).first(outputTransform ? 2 : 3);
+		for (auto& parameter : activeParameters)
 			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		const D3D12_STATIC_SAMPLER_DESC sampler{
-			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.MaxAnisotropy = 1,
-			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
-			.MaxLOD = D3D12_FLOAT32_MAX,
-			.ShaderRegister = 0,
-			.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
-		};
-		auto pointSampler = sampler;
-		pointSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-		pointSampler.ShaderRegister = 1;
-		const std::array samplers{ sampler, pointSampler };
 		return pipeline.initialize(*m_device, {
 			.vertexShader = &vertex,
 			.pixelShader = &pixel,
-			.rootParameters = parameters,
-			.staticSamplers = std::span(samplers).first(outputTransform ? 2 : 1),
+			.rootParameters = activeParameters,
 			.renderTargetFormat = format,
 			.enableDepthWrite = false,
 			.cullMode = D3D12_CULL_MODE_NONE,
+			.enableDirectResourceHeapIndexing = directResourceHeapIndexing,
+			.enableDirectSamplerHeapIndexing = true,
 			});
 	}
 
 	bool PostProcessPipeline::createOcioPipeline(DX12GraphicsPipeline& pipeline,
 		const DX12Shader& vertex, const OcioPass& pass)
 	{
-		std::array<D3D12_DESCRIPTOR_RANGE, MAX_OCIO_TEXTURES + 1> ranges{};
-		std::array<D3D12_ROOT_PARAMETER, MAX_OCIO_TEXTURES + 3> parameters{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
-		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[0].DescriptorTable = { 1, &ranges[0] };
+		std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
+		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		parameters[0].Constants = { 0, 0, 14 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[1].Constants = { 0, 0, 9 };
-		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[2].Constants = { 1, 0, 16 };
-
-		std::array<D3D12_STATIC_SAMPLER_DESC, D3D12_COMMONSHADER_SAMPLER_REGISTER_COUNT> samplers{};
-		std::size_t samplerCount = 0;
-		const auto addSampler = [&samplers, &samplerCount](const std::uint32_t slot, const bool linear)
-			{
-				auto& sampler = samplers[samplerCount++];
-				sampler.Filter = linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT;
-				sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-				sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-				sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-				sampler.MaxAnisotropy = 1;
-				sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-				sampler.MaxLOD = D3D12_FLOAT32_MAX;
-				sampler.ShaderRegister = slot;
-				sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-			};
-		addSampler(0, true);
-		for (std::size_t index = 0; index < pass.textures.size(); ++index)
-		{
-			const auto& texture = *pass.textures[index];
-			ranges[index + 1] = {
-				D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, texture.textureRegister, 0, 0 };
-			auto& parameter = parameters[index + 3];
-			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameter.DescriptorTable = { 1, &ranges[index + 1] };
-			if (std::none_of(samplers.begin(), samplers.begin() + samplerCount, [&texture](const auto& sampler)
-				{ return sampler.ShaderRegister == texture.samplerRegister; }))
-				addSampler(texture.samplerRegister, texture.linearInterpolation);
-		}
-		const auto activeParameters = std::span(parameters).first(pass.textures.size() + 3);
+		parameters[1].Constants = { 1, 0, 16 };
+		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		parameters[2].Descriptor = { 0, 1 };
+		const auto activeParameters = std::span(parameters);
 		for (auto& parameter : activeParameters)
 			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		return pipeline.initialize(*m_device, {
 			.vertexShader = &vertex,
 			.pixelShader = pass.shader.get(),
 			.rootParameters = activeParameters,
-			.staticSamplers = std::span(samplers).first(samplerCount),
 			.renderTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT,
 			.enableDepthWrite = false,
 			.cullMode = D3D12_CULL_MODE_NONE,
+			.enableDirectResourceHeapIndexing = true,
+			.enableDirectSamplerHeapIndexing = true,
 			});
 	}
 
-	bool PostProcessPipeline::createComputePipeline(DX12ComputePipeline& pipeline, const DX12Shader& shader)
+	bool PostProcessPipeline::createComputePipeline(DX12ComputePipeline& pipeline, const DX12Shader& shader,
+		const bool directResourceHeapIndexing)
 	{
-		const D3D12_DESCRIPTOR_RANGE inputRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE secondaryRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE outputRange{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		std::array<D3D12_ROOT_PARAMETER, 7> parameters{};
-		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[0].DescriptorTable = { 1, &inputRange };
+		std::array<D3D12_ROOT_PARAMETER, 4> parameters{};
+		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		parameters[0].Constants = { 0, 0, 14 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[1].Constants = { 0, 0, 9 };
+		parameters[1].Constants = { 1, 0, 12 };
 		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[2].Constants = { 1, 0, 12 };
-		parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[3].DescriptorTable = { 1, &secondaryRange };
-		parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[4].Constants = { 2, 0, 4 };
-		parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		parameters[5].DescriptorTable = { 1, &outputRange };
-		parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[6].Constants = { 3, 0, 4 };
-		const D3D12_STATIC_SAMPLER_DESC sampler{
-			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-			.MaxAnisotropy = 1,
-			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
-			.MaxLOD = D3D12_FLOAT32_MAX,
-			.ShaderRegister = 0,
-			.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
-		};
-		return pipeline.initialize(*m_device, shader, parameters, std::span(&sampler, 1));
+		parameters[2].Constants = { 2, 0, 4 };
+		parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		parameters[3].Constants = { 3, 0, 5 };
+		return pipeline.initialize(*m_device, shader, parameters, {},
+			directResourceHeapIndexing, true);
 	}
 
 	bool PostProcessPipeline::configureOcio(const PostProcessOcioDescription* description)
@@ -323,15 +309,13 @@ namespace Engine
 				const std::uint64_t count = static_cast<std::uint64_t>(source.width)
 					* source.height * source.depth * source.channels;
 				const auto duplicateTexture = [&source](const auto& texture)
-					{ return texture->textureRegister == source.textureRegister; };
+					{ return texture->resourceIndexSlot == source.resourceIndexSlot; };
 				const auto conflictingSampler = [&source](const auto& texture)
-					{ return texture->samplerRegister == source.samplerRegister
+					{ return texture->samplerIndexSlot == source.samplerIndexSlot
 					&& texture->linearInterpolation != source.linearInterpolation; };
 				if (!validDimensions || (source.channels != 1 && source.channels != 3)
-					|| source.textureRegister == 0
-					|| source.textureRegister >= D3D12_COMMONSHADER_INPUT_RESOURCE_REGISTER_COUNT
-					|| source.samplerRegister >= D3D12_COMMONSHADER_SAMPLER_REGISTER_COUNT
-					|| (source.samplerRegister == 0 && !source.linearInterpolation)
+					|| source.resourceIndexSlot >= MAX_OCIO_TEXTURES
+					|| source.samplerIndexSlot >= MAX_OCIO_TEXTURES
 					|| count != source.values.size()
 					|| std::any_of(candidate->textures.begin(), candidate->textures.end(), duplicateTexture)
 					|| std::any_of(candidate->textures.begin(), candidate->textures.end(), conflictingSampler)
@@ -344,8 +328,8 @@ namespace Engine
 				auto texture = std::make_unique<OcioTexture>();
 				auto& entry = *texture;
 				candidate->textures.push_back(std::move(texture));
-				entry.textureRegister = source.textureRegister;
-				entry.samplerRegister = source.samplerRegister;
+				entry.resourceIndexSlot = source.resourceIndexSlot;
+				entry.samplerIndexSlot = source.samplerIndexSlot;
 				entry.linearInterpolation = source.linearInterpolation;
 				const std::uint32_t gpuChannels = source.channels == 3 ? 4 : 1;
 				const std::size_t texelCount = static_cast<std::size_t>(count / source.channels);
@@ -418,8 +402,23 @@ namespace Engine
 				}
 				m_device->CreateShaderResourceView(entry.resource.get(), &srv, entry.srv->cpu.native);
 			}
-			if (!lutOnly && !createOcioPipeline(candidate->pipeline, *m_vertexShader, *candidate))
-				return false;
+			if (!lutOnly)
+			{
+				std::array<std::uint32_t, MAX_OCIO_TEXTURES * 2> indices{};
+				for (const auto& texture : candidate->textures)
+				{
+					indices[texture->resourceIndexSlot] = texture->srv->gpu->index;
+					indices[MAX_OCIO_TEXTURES + texture->samplerIndexSlot] =
+						texture->linearInterpolation ? m_linearClampSamplerIndex : m_pointClampSamplerIndex;
+				}
+				if (!candidate->bindingIndices.initialize(*m_device, *m_fence, sizeof(indices))
+					|| !candidate->bindingIndices.write(std::as_bytes(std::span(indices)))
+					|| !createOcioPipeline(candidate->pipeline, *m_vertexShader, *candidate))
+				{
+					LOG_ERROR("[PostProcess] Cannot initialize the OCIO bindless index buffer or pipeline.");
+					return false;
+				}
+			}
 			if (m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
 				return false;
 			destination.swap(candidate);
@@ -490,7 +489,8 @@ namespace Engine
 			}
 			auto pass = std::make_unique<Pass>();
 			pass->description = description;
-			if (!createPipeline(pass->pipeline, vertex, *description.pixelShader, DXGI_FORMAT_R16G16B16A16_FLOAT))
+			if (!createPipeline(pass->pipeline, vertex, *description.pixelShader,
+				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 				return false;
 			destination.push_back(std::move(pass));
 		}
@@ -511,7 +511,8 @@ namespace Engine
 		{
 			auto candidate = std::make_unique<CustomPass>();
 			candidate->shader = shader;
-			if (!createPipeline(candidate->pipeline, *m_vertexShader, *shader, DXGI_FORMAT_R16G16B16A16_FLOAT))
+			if (!createPipeline(candidate->pipeline, *m_vertexShader, *shader,
+				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 				return nullptr;
 			auto* const result = &candidate->pipeline;
 			m_customPipelines.emplace(shader.get(), std::move(candidate));
@@ -560,7 +561,8 @@ namespace Engine
 				LOG_ERROR("[PostProcess] Missing built-in shader '{}'.", POST_PROCESS_BUILTIN_ENTRIES[index]);
 				return false;
 			}
-			if (!createPipeline(nextBuiltins[index], *vertex, *builtins[index], DXGI_FORMAT_R16G16B16A16_FLOAT))
+			if (!createPipeline(nextBuiltins[index], *vertex, *builtins[index],
+				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 				return false;
 		}
 		for (std::size_t index = 0; index < bloom.size(); ++index)
@@ -570,12 +572,13 @@ namespace Engine
 				LOG_ERROR("[PostProcess] Missing Bloom shader '{}'.", POST_PROCESS_BLOOM_ENTRIES[index]);
 				return false;
 			}
-			if (!createComputePipeline(nextBloom[index], *bloom[index]))
+			if (!createComputePipeline(nextBloom[index], *bloom[index], true))
 				return false;
 		}
-		if (!createComputePipeline(nextLightShafts, *lightShafts)
-			|| !createComputePipeline(nextAutoExposure, *autoExposure)
-			|| !createPipeline(nextLightShaftsFallback, *vertex, *lightShaftsFallback, DXGI_FORMAT_R16G16B16A16_FLOAT))
+		if (!createComputePipeline(nextLightShafts, *lightShafts, true)
+			|| !createComputePipeline(nextAutoExposure, *autoExposure, true)
+			|| !createPipeline(nextLightShaftsFallback, *vertex, *lightShaftsFallback,
+				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 			return false;
 		std::vector<PostProcessPassDescription> descriptions;
 		for (const auto& pass : m_passes)
@@ -587,12 +590,13 @@ namespace Engine
 		{
 			auto candidate = std::make_unique<CustomPass>();
 			candidate->shader = pass->shader;
-			if (!createPipeline(candidate->pipeline, *vertex, *candidate->shader, DXGI_FORMAT_R16G16B16A16_FLOAT))
+			if (!createPipeline(candidate->pipeline, *vertex, *candidate->shader,
+				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 				return false;
 			nextCustomPipelines.emplace(key, std::move(candidate));
 		}
-		if (!createPipeline(nextToneMapping, *vertex, *toneMapping, DXGI_FORMAT_R16G16B16A16_FLOAT, true)
-			|| !createPipeline(nextOutput, *vertex, *output, DXGI_FORMAT_R8G8B8A8_UNORM, true)
+		if (!createPipeline(nextToneMapping, *vertex, *toneMapping, DXGI_FORMAT_R16G16B16A16_FLOAT, true, true)
+			|| !createPipeline(nextOutput, *vertex, *output, DXGI_FORMAT_R8G8B8A8_UNORM, true, true)
 			|| !createPasses(descriptions, *vertex, nextPasses)
 			|| (m_ocio && !createOcioPipeline(nextOcio, *vertex, *m_ocio))
 			|| (m_cameraOcio && !createOcioPipeline(nextCameraOcio, *vertex, *m_cameraOcio)))
@@ -644,13 +648,16 @@ namespace Engine
 	{
 		if (input.resource == output.resource || (secondary && secondary->resource == output.resource)
 			|| (tertiary && tertiary->resource == output.resource)
-			|| parameters.size() > (ocio ? 16u : 48u)
+			|| parameters.size() > (ocio ? 16u : 44u)
 			|| (ocio && (secondary || secondaryViewport || externalSecondary || tertiary || outputTransform)))
 		{
 			LOG_ERROR("[PostProcess] A texture cannot be read and rendered to in the same pass.");
 			return false;
 		}
 		if (outputTransform && (!m_acesLuts || !uploadOcioTextures(commandList, *m_acesLuts)))
+			return false;
+		auto* const native = commandList.getForRecording();
+		if (native == nullptr || m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*native))
 			return false;
 		if (!input.resource->transition(commandList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
 			|| (secondary && !secondary->resource->transition(commandList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
@@ -664,8 +671,13 @@ namespace Engine
 			Vector4 source;
 			Vector4 target;
 			std::uint32_t exposureMode;
+			std::uint32_t sourceDescriptorIndex;
+			std::uint32_t secondaryDescriptorIndex;
+			std::uint32_t tertiaryDescriptorIndex;
+			std::uint32_t samplerDescriptorIndex;
+			std::uint32_t pointSamplerDescriptorIndex;
 		};
-		static_assert(sizeof(Constants) == sizeof(float) * 9);
+		static_assert(sizeof(Constants) == sizeof(float) * 14);
 		std::uint32_t exposureMode = std::bit_cast<std::uint32_t>(exposure) & 0x7fffffffu;
 		if (toneMapping)
 			exposureMode |= 0x80000000u;
@@ -673,10 +685,14 @@ namespace Engine
 			Vector4(sourceViewport.TopLeftX, sourceViewport.TopLeftY, sourceViewport.Width, sourceViewport.Height),
 			Vector4(targetViewport.TopLeftX, targetViewport.TopLeftY, targetViewport.Width, targetViewport.Height),
 			exposureMode,
+			input.srv.index,
+			outputTransform ? m_acesLuts->textures[0]->srv->gpu->index
+				: (secondary ? secondary->srv.index : externalSecondary ? externalSecondary->index : input.srv.index),
+			outputTransform ? m_acesLuts->textures[1]->srv->gpu->index
+				: (tertiary ? tertiary->srv.index : input.srv.index),
+			m_linearClampSamplerIndex,
+				m_pointClampSamplerIndex,
 		};
-		auto* const native = commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = m_srvHeap->get();
-		native->SetDescriptorHeaps(1, &heap);
 		native->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		native->OMSetRenderTargets(1, &output.rtv.native, FALSE, nullptr);
 		native->RSSetViewports(1, &targetViewport);
@@ -687,35 +703,19 @@ namespace Engine
 			static_cast<LONG>(std::ceil(targetViewport.TopLeftY + targetViewport.Height)),
 		};
 		native->RSSetScissorRects(1, &scissor);
-		native->SetGraphicsRootDescriptorTable(0, input.srv.native);
-		native->SetGraphicsRoot32BitConstants(1, 9, &constants, 0);
-		std::array<float, 48> rootParameters{};
+		native->SetGraphicsRoot32BitConstants(0, 14, &constants, 0);
+		std::array<float, 44> rootParameters{};
 		std::copy(parameters.begin(), parameters.end(), rootParameters.begin());
-		native->SetGraphicsRoot32BitConstants(2, ocio ? 16 : static_cast<UINT>(rootParameters.size()),
+		native->SetGraphicsRoot32BitConstants(1, ocio ? 16 : static_cast<UINT>(rootParameters.size()),
 			rootParameters.data(), 0);
 		if (ocio)
+			native->SetGraphicsRootShaderResourceView(2, ocio->bindingIndices.getGpuVirtualAddress());
+		else if (!outputTransform)
 		{
-			for (std::size_t index = 0; index < ocio->textures.size(); ++index)
-				native->SetGraphicsRootDescriptorTable(static_cast<UINT>(index + 3),
-					ocio->textures[index]->srv->gpu->native);
-		}
-		else
-		{
-			native->SetGraphicsRootDescriptorTable(3, secondary ? secondary->srv.native
-				: externalSecondary ? externalSecondary->native : input.srv.native);
-			if (outputTransform)
-			{
-				native->SetGraphicsRootDescriptorTable(4, m_acesLuts->textures[0]->srv->gpu->native);
-				native->SetGraphicsRootDescriptorTable(5, m_acesLuts->textures[1]->srv->gpu->native);
-			}
-			else
-			{
-				const auto& auxiliaryViewport = secondaryViewport ? *secondaryViewport : sourceViewport;
-				const Vector4 auxiliary(auxiliaryViewport.TopLeftX, auxiliaryViewport.TopLeftY,
-					auxiliaryViewport.Width, auxiliaryViewport.Height);
-				native->SetGraphicsRoot32BitConstants(4, 4, &auxiliary, 0);
-				native->SetGraphicsRootDescriptorTable(5, tertiary ? tertiary->srv.native : input.srv.native);
-			}
+			const auto& auxiliaryViewport = secondaryViewport ? *secondaryViewport : sourceViewport;
+			const Vector4 auxiliary(auxiliaryViewport.TopLeftX, auxiliaryViewport.TopLeftY,
+				auxiliaryViewport.Width, auxiliaryViewport.Height);
+			native->SetGraphicsRoot32BitConstants(2, 4, &auxiliary, 0);
 		}
 		native->DrawInstanced(3, 1, 0, 0);
 		++m_statistics.drawCalls;
@@ -736,6 +736,9 @@ namespace Engine
 			LOG_ERROR("[PostProcess] Invalid or aliased compute resources.");
 			return false;
 		}
+		auto* const native = commandList.getForRecording();
+		if (native == nullptr || m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*native))
+			return false;
 		if (!input.resource->transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 			|| (secondary && !secondary->resource->transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
 			|| !output.resource->transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
@@ -746,12 +749,22 @@ namespace Engine
 			Vector4 source;
 			Vector4 target;
 			std::uint32_t exposureMode;
+			std::uint32_t sourceDescriptorIndex;
+			std::uint32_t secondaryDescriptorIndex;
+			std::uint32_t tertiaryDescriptorIndex;
+			std::uint32_t samplerDescriptorIndex;
+			std::uint32_t pointSamplerDescriptorIndex;
 		};
-		static_assert(sizeof(Constants) == sizeof(float) * 9);
+		static_assert(sizeof(Constants) == sizeof(float) * 14);
 		const Constants constants{
 			Vector4(sourceViewport.TopLeftX, sourceViewport.TopLeftY, sourceViewport.Width, sourceViewport.Height),
 			Vector4(targetViewport.TopLeftX, targetViewport.TopLeftY, targetViewport.Width, targetViewport.Height),
 			0,
+			input.srv.index,
+			secondary ? secondary->srv.index : input.srv.index,
+			input.srv.index,
+			m_linearClampSamplerIndex,
+			m_pointClampSamplerIndex,
 		};
 		const auto& description = output.resource->getDescription();
 		const std::uint32_t left = static_cast<std::uint32_t>(std::floor(targetViewport.TopLeftX));
@@ -762,22 +775,16 @@ namespace Engine
 			static_cast<std::uint32_t>(std::ceil(targetViewport.TopLeftY + targetViewport.Height)));
 		if (left >= right || top >= bottom)
 			return true;
-		const std::array<std::uint32_t, 4> dispatch{ left, top, right, bottom };
+		const std::array<std::uint32_t, 5> dispatch{ left, top, right, bottom, output.uav.index };
 		std::array<float, 12> values{};
 		std::copy(parameters.begin(), parameters.end(), values.begin());
 		const auto& auxiliaryViewport = secondaryViewport ? *secondaryViewport : sourceViewport;
 		const Vector4 auxiliary(auxiliaryViewport.TopLeftX, auxiliaryViewport.TopLeftY,
 			auxiliaryViewport.Width, auxiliaryViewport.Height);
-		auto* const native = commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = m_srvHeap->get();
-		native->SetDescriptorHeaps(1, &heap);
-		native->SetComputeRootDescriptorTable(0, input.srv.native);
-		native->SetComputeRoot32BitConstants(1, 9, &constants, 0);
-		native->SetComputeRoot32BitConstants(2, static_cast<UINT>(values.size()), values.data(), 0);
-		native->SetComputeRootDescriptorTable(3, secondary ? secondary->srv.native : input.srv.native);
-		native->SetComputeRoot32BitConstants(4, 4, &auxiliary, 0);
-		native->SetComputeRootDescriptorTable(5, output.uav.native);
-		native->SetComputeRoot32BitConstants(6, 4, dispatch.data(), 0);
+		native->SetComputeRoot32BitConstants(0, 14, &constants, 0);
+		native->SetComputeRoot32BitConstants(1, static_cast<UINT>(values.size()), values.data(), 0);
+		native->SetComputeRoot32BitConstants(2, 4, &auxiliary, 0);
+		native->SetComputeRoot32BitConstants(3, 5, dispatch.data(), 0);
 		native->Dispatch(groupPerPixel ? right - left : (right - left + 7) / 8,
 			groupPerPixel ? bottom - top : (bottom - top + 7) / 8, 1);
 		++m_statistics.dispatchCalls;
@@ -1623,13 +1630,18 @@ namespace Engine
 		}
 		for (auto* const pass : { m_acesLuts.get(), m_ocio.get(), m_cameraOcio.get() })
 		{
-			if (!pass || !pass->uploadRecorded)
+			if (!pass)
 				continue;
-			pass->uploaded = true;
-			pass->uploadRecorded = false;
-			pass->uploadFenceValue = fenceValue;
-			for (const auto& texture : pass->textures)
-				std::vector<float>{}.swap(texture->pixels);
+			if (pass->bindingIndices.get() != nullptr && !pass->bindingIndices.markUsed(fenceValue))
+				return false;
+			if (pass->uploadRecorded)
+			{
+				pass->uploaded = true;
+				pass->uploadRecorded = false;
+				pass->uploadFenceValue = fenceValue;
+				for (const auto& texture : pass->textures)
+					std::vector<float>{}.swap(texture->pixels);
+			}
 		}
 		m_lastFenceValue = fenceValue;
 		m_recorded = false;

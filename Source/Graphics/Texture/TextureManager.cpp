@@ -14,7 +14,7 @@ namespace Engine
 		DX12Device& device,
 		DX12CommandQueue& directQueue,
 		DX12Fence& directFence,
-		uint32_t descriptorHeapCapacity)
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps)
 	{
 		if (!finalize())
 		{
@@ -31,16 +31,12 @@ namespace Engine
 		m_device = &device;
 		m_directQueue = &directQueue;
 		m_directFence = &directFence;
-
-		// SRV ディスクリプタヒープを作成
-		DX12DescriptorHeapConfig heapConfig{};
-		heapConfig.type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-		heapConfig.capacity = descriptorHeapCapacity;
-		heapConfig.shaderVisible = true;
-
-		if (!m_descriptorHeap.initialize(*device.get(), heapConfig))
+		m_descriptorHeaps = &descriptorHeaps;
+		if (!descriptorHeaps.resourceHeap().isShaderVisible()
+			|| descriptorHeaps.resourceHeap().get() == nullptr
+			|| descriptorHeaps.resourceHeap().get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
 		{
-			LOG_ERROR("[TextureManager] SRV ヒープ作成失敗");
+			LOG_ERROR("[TextureManager] Renderer共有CBV/SRV/UAV Heapが無効です");
 			return false;
 		}
 
@@ -79,7 +75,8 @@ namespace Engine
 				const std::uint32_t srvIndex = info != nullptr ? info->srvIndex : TextureHandle::INVALID_INDEX;
 				if (!entry.texture->finalize())
 					return false;
-				if (srvIndex != TextureHandle::INVALID_INDEX && !m_descriptorHeap.release(srvIndex))
+				if (srvIndex != TextureHandle::INVALID_INDEX
+					&& !m_descriptorHeaps->resourceHeap().release(srvIndex))
 				{
 					LOG_ERROR("[TextureManager] Texture SRV Descriptor を解放できませんでした");
 					return false;
@@ -88,10 +85,10 @@ namespace Engine
 		}
 		m_textures.clear();
 		m_pathToHandle.clear();
-		m_descriptorHeap.finalize();
 		m_device = nullptr;
 		m_directQueue = nullptr;
 		m_directFence = nullptr;
+		m_descriptorHeaps = nullptr;
 		m_defaultWhite = TextureHandle::Invalid();
 		m_defaultBlack = TextureHandle::Invalid();
 		m_defaultNormal = TextureHandle::Invalid();
@@ -317,7 +314,8 @@ namespace Engine
 			LOG_ERROR("[TextureManager] GPU完了を確認できないためTextureをUnloadできません");
 			return;
 		}
-		if (srvIndex != TextureHandle::INVALID_INDEX && !m_descriptorHeap.release(srvIndex))
+		if (srvIndex != TextureHandle::INVALID_INDEX
+			&& !m_descriptorHeaps->resourceHeap().release(srvIndex))
 			LOG_ERROR("[TextureManager] Texture SRV Descriptor を解放できませんでした");
 
 		for (auto it = m_pathToHandle.begin(); it != m_pathToHandle.end();)
@@ -355,7 +353,8 @@ namespace Engine
 				LOG_ERROR("[TextureManager] GPU完了を確認できないためClearを中止します");
 				return;
 			}
-			if (srvIndex != TextureHandle::INVALID_INDEX && !m_descriptorHeap.release(srvIndex))
+			if (srvIndex != TextureHandle::INVALID_INDEX
+				&& !m_descriptorHeaps->resourceHeap().release(srvIndex))
 			{
 				LOG_ERROR("[TextureManager] Texture SRV Descriptor を解放できないためClearを中止します");
 				return;
@@ -410,7 +409,8 @@ namespace Engine
 				}
 
 				auto texture = std::make_unique<Texture>();
-				if (!texture->initializeSolidColor(*m_device->get(), m_descriptorHeap, *m_directQueue, *m_directFence, color))
+				if (!texture->initializeSolidColor(*m_device->get(), m_descriptorHeaps->resourceHeap(),
+					*m_directQueue, *m_directFence, color))
 					return false;
 				const std::uint32_t generation = m_nextGeneration++;
 				destination = TextureHandle{ static_cast<std::uint32_t>(m_textures.size()), generation };
@@ -444,7 +444,8 @@ namespace Engine
 		{
 			const auto cachePath = path;
 			auto texture = std::make_unique<Texture>();
-			if (!texture->initialize(*m_device->get(), m_descriptorHeap, *m_directQueue, *m_directFence, path, desc))
+			if (!texture->initialize(*m_device->get(), m_descriptorHeaps->resourceHeap(),
+				*m_directQueue, *m_directFence, path, desc))
 			{
 				LOG_ERROR("[TextureManager] テクスチャ初期化失敗: {}", String::fromWide(path.c_str()).c_str());
 				return TextureHandle::Invalid();
@@ -485,7 +486,7 @@ namespace Engine
 		catch (const std::bad_alloc&)
 		{
 			if (allocatedSrvIndex != TextureHandle::INVALID_INDEX
-				&& !m_descriptorHeap.release(allocatedSrvIndex))
+				&& !m_descriptorHeaps->resourceHeap().release(allocatedSrvIndex))
 				LOG_ERROR("[TextureManager] Failed to release Texture SRV Descriptor after allocation failure.");
 			LOG_ERROR("[TextureManager] メモリ確保に失敗したためテクスチャを登録できません: {}", String::fromWide(path.c_str()).c_str());
 			return TextureHandle::Invalid();
@@ -493,7 +494,7 @@ namespace Engine
 		catch (const std::length_error&)
 		{
 			if (allocatedSrvIndex != TextureHandle::INVALID_INDEX
-				&& !m_descriptorHeap.release(allocatedSrvIndex))
+				&& !m_descriptorHeaps->resourceHeap().release(allocatedSrvIndex))
 				LOG_ERROR("[TextureManager] Failed to release Texture SRV Descriptor after capacity failure.");
 			LOG_ERROR("[TextureManager] テクスチャ管理容量の上限に達しました: {}", String::fromWide(path.c_str()).c_str());
 			return TextureHandle::Invalid();

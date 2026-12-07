@@ -3,6 +3,7 @@
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
+#include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Graphics\Renderer\RenderQueue.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
@@ -38,32 +39,24 @@ namespace Engine
 	bool DX12GpuOcclusionCulling::createPipelines(ID3D12Device& device, const DX12Shader& depthShader,
 		const DX12Shader& cullShader, DX12ComputePipeline& depthPipeline, DX12ComputePipeline& cullPipeline)
 	{
-		const D3D12_DESCRIPTOR_RANGE sourceRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE targetRange{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		std::array<D3D12_ROOT_PARAMETER, 3> depthParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 1> depthParameters{};
 		depthParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		depthParameters[0].Constants = { 0, 0, 5 };
-		depthParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		depthParameters[1].DescriptorTable = { 1, &sourceRange };
-		depthParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		depthParameters[2].DescriptorTable = { 1, &targetRange };
-		std::array<D3D12_ROOT_PARAMETER, 7> cullParameters{};
+		depthParameters[0].Constants = { 0, 0, 7 };
+		std::array<D3D12_ROOT_PARAMETER, 6> cullParameters{};
 		cullParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		cullParameters[0].Constants = { 0, 0, 24 };
-		cullParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		cullParameters[1].DescriptorTable = { 1, &sourceRange };
-		for (std::uint32_t index = 2; index < 5; ++index)
+		cullParameters[0].Constants = { 0, 0, 25 };
+		for (std::uint32_t index = 1; index < 4; ++index)
 		{
 			cullParameters[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-			cullParameters[index].Descriptor.ShaderRegister = index - 1;
+			cullParameters[index].Descriptor.ShaderRegister = index;
 		}
-		for (std::uint32_t index = 5; index < 7; ++index)
+		for (std::uint32_t index = 4; index < 6; ++index)
 		{
 			cullParameters[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-			cullParameters[index].Descriptor.ShaderRegister = index - 5;
+			cullParameters[index].Descriptor.ShaderRegister = index - 4;
 		}
-		return depthPipeline.initialize(device, depthShader, depthParameters)
-			&& cullPipeline.initialize(device, cullShader, cullParameters);
+		return depthPipeline.initialize(device, depthShader, depthParameters, {}, true)
+			&& cullPipeline.initialize(device, cullShader, cullParameters, {}, true);
 	}
 
 	bool DX12GpuOcclusionCulling::collectCompletedResults(GpuOcclusionStatistics& statistics)
@@ -144,13 +137,23 @@ namespace Engine
 		return true;
 	}
 
-	bool DX12GpuOcclusionCulling::ensureHierarchy(ID3D12Device& device, DX12Resource& depth)
+	bool DX12GpuOcclusionCulling::ensureHierarchy(ID3D12Device& device,
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps, DX12Resource& depth)
 	{
 		const auto& description = depth.getDescription();
 		const std::uint32_t width = static_cast<std::uint32_t>(description.Width);
 		const std::uint32_t height = description.Height;
 		if (m_hierarchy.get() == nullptr || m_depthWidth != width || m_depthHeight != height)
 		{
+			if (m_descriptorHeaps != nullptr && m_descriptorHeaps != &descriptorHeaps)
+			{
+				LOG_ERROR("[Occlusion] Descriptor heap manager changed while hierarchy resources were alive.");
+				return false;
+			}
+			if (!releaseHeapDescriptors())
+				return false;
+			m_hierarchy.finalize();
+			m_descriptorHeaps = &descriptorHeaps;
 			m_width = std::bit_ceil(width);
 			m_height = std::bit_ceil(height);
 			m_mipCount = std::bit_width(std::max(m_width, m_height));
@@ -162,28 +165,50 @@ namespace Engine
 			hierarchyDescription.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 			if (!m_hierarchy.initialize(device, {
 				.description = hierarchyDescription,
-				.initialState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE })
-				|| !m_heap.initialize(device, { .capacity = 2 + m_mipCount * 2, .shaderVisible = true }))
+				.initialState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE }))
 				return false;
 
-			const auto depthAllocation = m_heap.allocate();
-			const auto hierarchyAllocation = m_heap.allocate();
+			DX12DescriptorHeap& heap = descriptorHeaps.resourceHeap();
+			try
+			{
+				m_descriptorIndices.reserve(2 + m_mipCount * 2);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[Occlusion] Failed to reserve shared heap descriptor tracking.");
+				return false;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[Occlusion] Shared heap descriptor tracking exceeds its capacity.");
+				return false;
+			}
+			const auto allocateDescriptor = [&heap, this]()
+				{
+					const auto allocation = heap.allocate();
+					if (allocation)
+						m_descriptorIndices.push_back(allocation->cpu.index);
+					return allocation;
+				};
+			const auto depthAllocation = allocateDescriptor();
+			const auto hierarchyAllocation = allocateDescriptor();
 			if (!depthAllocation || !depthAllocation->gpu || !hierarchyAllocation || !hierarchyAllocation->gpu)
 				return false;
-			m_depthSource = depthAllocation->gpu->native;
-			m_hierarchySource = hierarchyAllocation->gpu->native;
+			m_depthAllocation = depthAllocation;
+			m_depthSourceDescriptorIndex = depthAllocation->gpu->index;
+			m_hierarchySourceDescriptorIndex = hierarchyAllocation->gpu->index;
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 			srv.Format = DXGI_FORMAT_R32_FLOAT;
 			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 			srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			srv.Texture2D.MipLevels = m_mipCount;
 			device.CreateShaderResourceView(m_hierarchy.get(), &srv, hierarchyAllocation->cpu.native);
-			m_mipSources.clear();
-			m_mipTargets.clear();
+			m_mipSourceDescriptorIndices.clear();
+			m_mipTargetDescriptorIndices.clear();
 			for (std::uint32_t mip = 0; mip < m_mipCount; ++mip)
 			{
-				const auto source = m_heap.allocate();
-				const auto target = m_heap.allocate();
+				const auto source = allocateDescriptor();
+				const auto target = allocateDescriptor();
 				if (!source || !source->gpu || !target || !target->gpu)
 					return false;
 				srv.Texture2D.MostDetailedMip = mip;
@@ -194,8 +219,8 @@ namespace Engine
 				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 				uav.Texture2D.MipSlice = mip;
 				device.CreateUnorderedAccessView(m_hierarchy.get(), nullptr, &uav, target->cpu.native);
-				m_mipSources.push_back(source->gpu->native);
-				m_mipTargets.push_back(target->gpu->native);
+				m_mipSourceDescriptorIndices.push_back(source->gpu->index);
+				m_mipTargetDescriptorIndices.push_back(target->gpu->index);
 			}
 			m_depthWidth = width;
 			m_depthHeight = height;
@@ -208,7 +233,10 @@ namespace Engine
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		srv.Texture2D.MipLevels = 1;
-		device.CreateShaderResourceView(depth.get(), &srv, m_heap.get()->GetCPUDescriptorHandleForHeapStart());
+		if (!m_depthAllocation || !m_depthAllocation->gpu)
+			return false;
+		device.CreateShaderResourceView(depth.get(), &srv, m_depthAllocation->cpu.native);
+		m_depthSourceDescriptorIndex = m_depthAllocation->gpu->index;
 		return true;
 	}
 
@@ -216,11 +244,11 @@ namespace Engine
 		const DX12ComputePipeline& pipeline)
 	{
 		if (!depth.transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
-			|| !pipeline.bind(commandList))
+			|| m_descriptorHeaps == nullptr)
 			return false;
 		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = m_heap.get();
-		native.SetDescriptorHeaps(1, &heap);
+		if (!m_descriptorHeaps->bind(native) || !pipeline.bind(commandList))
+			return false;
 		const bool useSpd = Spd::supports(m_hierarchy.getDescription());
 		const std::uint32_t dispatchCount = useSpd ? 1u : m_mipCount;
 		for (std::uint32_t mip = 0; mip < dispatchCount; ++mip)
@@ -230,13 +258,13 @@ namespace Engine
 			const std::array constants{ width, height,
 				mip == 0 ? m_depthWidth : std::max(1u, m_width >> (mip - 1)),
 				mip == 0 ? m_depthHeight : std::max(1u, m_height >> (mip - 1)),
-				mip == 0 ? 1u : 0u };
+				mip == 0 ? 1u : 0u,
+				mip == 0 ? m_depthSourceDescriptorIndex : m_mipSourceDescriptorIndices[mip - 1],
+				m_mipTargetDescriptorIndices[mip] };
 			// Every mip starts and ends in NON_PIXEL_SHADER_RESOURCE; only the destination is UAV.
 			transitionMip(native, *m_hierarchy.get(), mip, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			native.SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
-			native.SetComputeRootDescriptorTable(1, mip == 0 ? m_depthSource : m_mipSources[mip - 1]);
-			native.SetComputeRootDescriptorTable(2, m_mipTargets[mip]);
 			native.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 			transitionMip(native, *m_hierarchy.get(), mip, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -247,7 +275,8 @@ namespace Engine
 	}
 
 	bool DX12GpuOcclusionCulling::record(DX12CommandList& commandList, ID3D12Device& device,
-		const DX12Fence& fence, DX12Resource& depth, const DX12ComputePipeline& depthPipeline,
+		const DX12Fence& fence, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+		DX12Resource& depth, const DX12ComputePipeline& depthPipeline,
 		const DX12ComputePipeline& cullPipeline, const RenderQueue& queue, ID3D12Resource& instances,
 		const Matrix& viewProjection, const D3D12_VIEWPORT& viewport, const bool instancing)
 	{
@@ -299,13 +328,12 @@ namespace Engine
 		if (m_batches.empty())
 			return true;
 		if (!ensureCapacity(device, fence, static_cast<std::uint32_t>(items.size()))
-			|| !ensureHierarchy(device, depth)
+			|| !ensureHierarchy(device, descriptorHeaps, depth)
 			|| !m_candidateUpload.write(std::as_bytes(std::span(m_candidates)))
 			|| !m_batchUpload.write(std::as_bytes(std::span(m_batches)))
 			|| !buildHierarchy(commandList, depth, depthPipeline)
 			|| !m_visibleInstances.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-			|| !m_commands.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-			|| !cullPipeline.bind(commandList))
+			|| !m_commands.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
 
 		struct Constants
@@ -316,25 +344,25 @@ namespace Engine
 			std::uint32_t height;
 			std::uint32_t mipCount;
 			std::uint32_t batchOffset;
+			std::uint32_t hierarchyDescriptorIndex;
 		};
-		static_assert(sizeof(Constants) == 24 * sizeof(std::uint32_t));
+		static_assert(sizeof(Constants) == 25 * sizeof(std::uint32_t));
 		Constants constants{ viewProjection,
 			Vector4(viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height),
-			m_depthWidth, m_depthHeight, m_mipCount, 0 };
+			m_depthWidth, m_depthHeight, m_mipCount, 0, m_hierarchySourceDescriptorIndex };
 		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = m_heap.get();
-		native.SetDescriptorHeaps(1, &heap);
-		native.SetComputeRootDescriptorTable(1, m_hierarchySource);
-		native.SetComputeRootShaderResourceView(2, m_candidateUpload.getGpuVirtualAddress());
-		native.SetComputeRootShaderResourceView(3, instances.GetGPUVirtualAddress());
-		native.SetComputeRootShaderResourceView(4, m_batchUpload.getGpuVirtualAddress());
-		native.SetComputeRootUnorderedAccessView(5, m_visibleInstances.get()->GetGPUVirtualAddress());
-		native.SetComputeRootUnorderedAccessView(6, m_commands.get()->GetGPUVirtualAddress());
+		if (!descriptorHeaps.bind(native) || !cullPipeline.bind(commandList))
+			return false;
+		native.SetComputeRootShaderResourceView(1, m_candidateUpload.getGpuVirtualAddress());
+		native.SetComputeRootShaderResourceView(2, instances.GetGPUVirtualAddress());
+		native.SetComputeRootShaderResourceView(3, m_batchUpload.getGpuVirtualAddress());
+		native.SetComputeRootUnorderedAccessView(4, m_visibleInstances.get()->GetGPUVirtualAddress());
+		native.SetComputeRootUnorderedAccessView(5, m_commands.get()->GetGPUVirtualAddress());
 		while (constants.batchOffset < getBatchCount())
 		{
 			const std::uint32_t count = std::min(getBatchCount() - constants.batchOffset,
 				static_cast<std::uint32_t>(D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION));
-			native.SetComputeRoot32BitConstants(0, 24, &constants, 0);
+			native.SetComputeRoot32BitConstants(0, 25, &constants, 0);
 			native.Dispatch(count, 1, 1);
 			constants.batchOffset += count;
 		}
@@ -385,22 +413,49 @@ namespace Engine
 			return false;
 		if (!m_spd.finalize())
 			return false;
+		if (!releaseHeapDescriptors())
+			return false;
 		m_commands.finalize();
 		m_visibleInstances.finalize();
 		m_hierarchy.finalize();
-		m_heap.finalize();
+		m_descriptorHeaps = nullptr;
+		m_depthAllocation.reset();
 		m_signature.Reset();
 		m_candidates.clear();
 		m_batches.clear();
 		m_itemBatches.clear();
 		m_completedCommands.clear();
-		m_mipSources.clear();
-		m_mipTargets.clear();
+		m_mipSourceDescriptorIndices.clear();
+		m_mipTargetDescriptorIndices.clear();
 		m_capacity = 0;
 		m_depthWidth = m_depthHeight = m_width = m_height = m_mipCount = 0;
-		m_depthSource = {};
-		m_hierarchySource = {};
+		m_depthSourceDescriptorIndex = 0;
+		m_hierarchySourceDescriptorIndex = 0;
 		m_recorded = m_pending = false;
+		return true;
+	}
+
+	bool DX12GpuOcclusionCulling::releaseHeapDescriptors()
+	{
+		if (m_descriptorIndices.empty())
+			return true;
+		if (m_descriptorHeaps == nullptr)
+		{
+			LOG_ERROR("[Occlusion] Cannot release descriptors without the shared heap manager.");
+			return false;
+		}
+		DX12DescriptorHeap& heap = m_descriptorHeaps->resourceHeap();
+		while (!m_descriptorIndices.empty())
+		{
+			if (!heap.release(m_descriptorIndices.back()))
+				return false;
+			m_descriptorIndices.pop_back();
+		}
+		m_depthAllocation.reset();
+		m_depthSourceDescriptorIndex = 0;
+		m_hierarchySourceDescriptorIndex = 0;
+		m_mipSourceDescriptorIndices.clear();
+		m_mipTargetDescriptorIndices.clear();
 		return true;
 	}
 } // namespace Engine

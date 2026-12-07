@@ -44,6 +44,11 @@ cbuffer LightingConstants : register(b4)
     float4 lightShaftOptions;
     float4 lightShaftTint;
     float4 lightShaftScreenPosition;
+    uint iblSamplerDescriptorIndex;
+    uint materialSamplerDescriptorIndex;
+    uint shadowSamplerDescriptorIndex;
+    uint shadowTextureDescriptorIndex;
+    uint4 iblTextureDescriptorIndices;
 };
 
 cbuffer DeferredPassConstants : register(b5)
@@ -53,23 +58,16 @@ cbuffer DeferredPassConstants : register(b5)
     float4 renderSize;
     float4 backgroundColor;
     float4 clipAndDebug;
+    uint4 deferredTextureDescriptorIndices0;
+    uint4 deferredTextureDescriptorIndices1;
 };
 
 cbuffer ReflectionPassConstants : register(b6)
 {
     uint reflectionMode;
+    uint reflectionTextureDescriptorIndex;
+    uint lightingOutputDescriptorIndex;
 };
-
-Texture2D<float4> albedoTexture : register(t0);
-Texture2D<float4> normalTexture : register(t1);
-Texture2D<float4> materialTexture : register(t2);
-Texture2D<float4> emissionTexture : register(t3);
-Texture2D<float> depthTexture : register(t4);
-Texture2D<float> cacaoTexture : register(t5);
-Texture2DArray<float> shadowTexture : register(t6);
-Texture2D<float4> reflectionTexture : register(t7);
-RWTexture2D<float4> lightingOutput : register(u0);
-SamplerComparisonState shadowSampler : register(s1);
 
 #include "CascadedShadow.hlsli"
 #include "ImageBasedLighting.hlsli"
@@ -466,6 +464,10 @@ float3 applyVolumetricFog(float3 background, float3 viewDirection, float maximum
 float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 material,
     float3 emission, uint lightMask, float screenOcclusion, int2 pixel, bool receiveReflection)
 {
+    SamplerState iblSampler = SamplerDescriptorHeap[iblSamplerDescriptorIndex];
+    Texture2D<float4> reflectionTexture = ResourceDescriptorHeap[reflectionTextureDescriptorIndex];
+    TextureCube<float4> iblPrefiltered = ResourceDescriptorHeap[iblTextureDescriptorIndices.y];
+    Texture2D<float4> iblBrdf = ResourceDescriptorHeap[iblTextureDescriptorIndices.z];
     const float metallic = saturate(material.x);
     const float roughness = saturate(material.y);
     const float occlusion = saturate(material.z) * screenOcclusion;
@@ -550,6 +552,12 @@ float3 evaluateLighting(float3 position, float3 albedo, float3 normal, float4 ma
 float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
 {
     const int2 pixel = int2(pixelPosition);
+    Texture2D<float4> albedoTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.x];
+    Texture2D<float4> normalTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.y];
+    Texture2D<float4> materialTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.z];
+    Texture2D<float4> emissionTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.w];
+    Texture2D<float> depthTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices1.x];
+    Texture2D<float> cacaoTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices1.y];
     const float depth = depthTexture.Load(int3(pixel, 0));
     if (!isfinite(depth) || depth < 0.0f || depth >= 1.0f)
     {
@@ -561,6 +569,8 @@ float4 evaluateDeferredLighting(float2 pixelPosition, uint lightMask)
         float3 sky = backgroundColor.rgb;
         if (imageBasedLight.x > 0.0f && imageBasedLight.w > 0.0f)
         {
+            SamplerState iblSampler = SamplerDescriptorHeap[iblSamplerDescriptorIndex];
+            TextureCube<float4> iblEnvironment = ResourceDescriptorHeap[iblTextureDescriptorIndices.w];
             float3 nearPoint;
             float3 skyPoint;
             if (reconstructWorldPosition(pixelPosition, 0.0f, nearPoint)
@@ -636,6 +646,8 @@ bool isDeferredPixel(uint2 pixel)
 [numthreads(8, 8, 1)]
 void csLighting(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 {
+    Texture2D<float> depthTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices1.x];
+    RWTexture2D<float4> lightingOutput = ResourceDescriptorHeap[lightingOutputDescriptorIndex];
     const bool activePixel = isDeferredPixel(id.xy);
     const uint lightCount = min((uint)environment.w, 32u);
     uint lightMask = lightCount == 32u ? 0xffffffffu : (1u << lightCount) - 1u;
@@ -695,6 +707,12 @@ void csLighting(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
 float4 psDebug(VertexOutput input) : SV_Target0
 {
+    Texture2D<float4> albedoTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.x];
+    Texture2D<float4> normalTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.y];
+    Texture2D<float4> materialTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.z];
+    Texture2D<float4> emissionTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices0.w];
+    Texture2D<float> depthTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices1.x];
+    Texture2D<float> cacaoTexture = ResourceDescriptorHeap[deferredTextureDescriptorIndices1.y];
     const int2 pixel = int2(input.position.xy);
     const uint debugView = (uint)clipAndDebug.z;
     if (debugView == 10u)
@@ -744,6 +762,7 @@ float4 psDebug(VertexOutput input) : SV_Target0
         if (shadowOptions.x == 0.0f)
             return float4(1.0f, 1.0f, 1.0f, 1.0f);
         const float2 uv = (input.position.xy - viewport.xy) / max(viewport.zw, 1.0f);
+        Texture2DArray<float> shadowTexture = ResourceDescriptorHeap[shadowTextureDescriptorIndex];
         uint width, height, layers;
         shadowTexture.GetDimensions(width, height, layers);
         if (width == 0u || height == 0u || layers == 0u || !all(isfinite(uv)))

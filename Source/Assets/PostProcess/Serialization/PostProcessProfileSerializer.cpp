@@ -153,14 +153,9 @@ namespace Engine::Serialization
 		const auto motionBlurMaxVelocity = toFlat(settings.motionBlurMaxVelocity);
 		const auto depthOfFieldEnabled = toFlat(settings.depthOfFieldEnabled);
 		const auto depthOfFieldFocusDistance = toFlat(settings.depthOfFieldFocusDistance);
-		const auto depthOfFieldFocusRange = toFlat(PostProcessParameter<float>{ 5.0f });
 		const auto depthOfFieldMaxBlur = toFlat(settings.depthOfFieldMaxBlur);
 		const auto depthOfFieldFocalLength = toFlat(settings.depthOfFieldFocalLength);
 		const auto depthOfFieldFStop = toFlat(settings.depthOfFieldFStop);
-		const auto legacyFogEnabled = toFlat(PostProcessParameter<bool>{});
-		const auto legacyFogDensity = toFlat(PostProcessParameter<float>{});
-		const auto legacyFogStartDistance = toFlat(PostProcessParameter<float>{});
-		const auto legacyFogColor = toFlat(PostProcessParameter<Vector3>{});
 		const auto autoExposureEnabled = toFlat(settings.autoExposureEnabled);
 		const auto autoExposureKey = toFlat(settings.autoExposureKey);
 		const auto autoExposureMinEV = toFlat(settings.autoExposureMinEV);
@@ -192,8 +187,7 @@ namespace Engine::Serialization
 			&bloomThreshold, &bloomScatter, &exposureEnabled, &exposureEV, &vignetteEnabled, &vignetteIntensity,
 			&vignetteSmoothness, &vignetteRoundness, &vignetteColor, &fxaaEnabled,
 			&fxaaSubpixel, &fxaaThreshold, &fxaaMinimum, &depthOfFieldEnabled,
-			&depthOfFieldFocusDistance, &depthOfFieldFocusRange, &depthOfFieldMaxBlur,
-			&legacyFogEnabled, &legacyFogDensity, &legacyFogStartDistance, &legacyFogColor,
+			&depthOfFieldFocusDistance, &depthOfFieldMaxBlur,
 			&autoExposureEnabled, &autoExposureKey,
 			&autoExposureMinEV, &autoExposureMaxEV, &autoExposureCompensation,
 			&autoExposureSpeedUp, &autoExposureSpeedDown, &bloomSizeScale,
@@ -222,91 +216,62 @@ namespace Engine::Serialization
 			|| !read(source->fxaa_enabled(), loaded.fxaaEnabled)
 			|| !read(source->fxaa_subpixel(), loaded.fxaaSubpixel)
 			|| !read(source->fxaa_edge_threshold(), loaded.fxaaEdgeThreshold)
-			|| !read(source->fxaa_edge_threshold_min(), loaded.fxaaEdgeThresholdMin))
+			|| !read(source->fxaa_edge_threshold_min(), loaded.fxaaEdgeThresholdMin)
+			|| !read(source->depth_of_field_enabled(), loaded.depthOfFieldEnabled)
+			|| !read(source->depth_of_field_focus_distance(), loaded.depthOfFieldFocusDistance)
+			|| !read(source->depth_of_field_max_blur(), loaded.depthOfFieldMaxBlur)
+			|| !read(source->auto_exposure_enabled(), loaded.autoExposureEnabled)
+			|| !read(source->auto_exposure_key(), loaded.autoExposureKey)
+			|| !read(source->auto_exposure_min_ev(), loaded.autoExposureMinEV)
+			|| !read(source->auto_exposure_max_ev(), loaded.autoExposureMaxEV)
+			|| !read(source->auto_exposure_compensation(), loaded.autoExposureCompensation)
+			|| !read(source->auto_exposure_speed_up(), loaded.autoExposureSpeedUp)
+			|| !read(source->auto_exposure_speed_down(), loaded.autoExposureSpeedDown)
+			|| !read(source->bloom_size_scale(), loaded.bloomSizeScale)
+			|| !read(source->chromatic_aberration_enabled(), loaded.chromaticAberrationEnabled)
+			|| !read(source->chromatic_aberration_intensity(), loaded.chromaticAberrationIntensity)
+			|| !read(source->chromatic_aberration_start_offset(), loaded.chromaticAberrationStartOffset)
+			|| !read(source->film_grain_enabled(), loaded.filmGrainEnabled)
+			|| !read(source->film_grain_intensity(), loaded.filmGrainIntensity)
+			|| !read(source->film_grain_response(), loaded.filmGrainResponse)
+			|| !read(source->temporal_aa_enabled(), loaded.temporalAAEnabled)
+			|| !read(source->temporal_aa_feedback(), loaded.temporalAAFeedback)
+			|| !read(source->motion_blur_enabled(), loaded.motionBlurEnabled)
+			|| !read(source->motion_blur_amount(), loaded.motionBlurAmount)
+			|| !read(source->motion_blur_max_velocity(), loaded.motionBlurMaxVelocity)
+			|| !read(source->ocio_enabled(), loaded.ocioEnabled)
+			|| !read(source->ocio_intensity(), loaded.ocioIntensity)
+			|| !read(source->depth_of_field_focal_length(), loaded.depthOfFieldFocalLength)
+			|| !read(source->depth_of_field_f_stop(), loaded.depthOfFieldFStop))
 		{
-			LOG_ERROR("[PostProcess] Serialized settings are missing required parameters.");
+			LOG_ERROR("[PostProcess] Serialized settings are missing or contain invalid parameters.");
 			return false;
 		}
-		const auto readOptional = [](const auto* serialized, auto& destination)
-			{
-				return serialized == nullptr || read(serialized, destination);
-			};
-		PostProcessParameter<float> legacyFocusRange{ 5.0f };
-		if (!readOptional(source->depth_of_field_enabled(), loaded.depthOfFieldEnabled)
-			|| !readOptional(source->depth_of_field_focus_distance(), loaded.depthOfFieldFocusDistance)
-			|| !readOptional(source->depth_of_field_focus_range(), legacyFocusRange)
-			|| !readOptional(source->depth_of_field_max_blur(), loaded.depthOfFieldMaxBlur)
-			|| !readOptional(source->depth_of_field_focal_length(), loaded.depthOfFieldFocalLength)
-			|| !readOptional(source->depth_of_field_f_stop(), loaded.depthOfFieldFStop)
-			|| !readOptional(source->auto_exposure_enabled(), loaded.autoExposureEnabled)
-			|| !readOptional(source->auto_exposure_key(), loaded.autoExposureKey)
-			|| !readOptional(source->auto_exposure_min_ev(), loaded.autoExposureMinEV)
-			|| !readOptional(source->auto_exposure_max_ev(), loaded.autoExposureMaxEV)
-			|| !readOptional(source->auto_exposure_compensation(), loaded.autoExposureCompensation)
-			|| !readOptional(source->auto_exposure_speed_up(), loaded.autoExposureSpeedUp)
-			|| !readOptional(source->auto_exposure_speed_down(), loaded.autoExposureSpeedDown)
-			|| !readOptional(source->bloom_size_scale(), loaded.bloomSizeScale)
-			|| !readOptional(source->chromatic_aberration_enabled(), loaded.chromaticAberrationEnabled)
-			|| !readOptional(source->chromatic_aberration_intensity(), loaded.chromaticAberrationIntensity)
-			|| !readOptional(source->chromatic_aberration_start_offset(), loaded.chromaticAberrationStartOffset)
-			|| !readOptional(source->film_grain_enabled(), loaded.filmGrainEnabled)
-			|| !readOptional(source->film_grain_intensity(), loaded.filmGrainIntensity)
-			|| !readOptional(source->film_grain_response(), loaded.filmGrainResponse)
-			|| !readOptional(source->temporal_aa_enabled(), loaded.temporalAAEnabled)
-			|| !readOptional(source->temporal_aa_feedback(), loaded.temporalAAFeedback)
-			|| !readOptional(source->motion_blur_enabled(), loaded.motionBlurEnabled)
-			|| !readOptional(source->motion_blur_amount(), loaded.motionBlurAmount)
-			|| !readOptional(source->motion_blur_max_velocity(), loaded.motionBlurMaxVelocity)
-			|| !readOptional(source->ocio_enabled(), loaded.ocioEnabled)
-			|| !readOptional(source->ocio_intensity(), loaded.ocioIntensity))
+		const auto* path = source->ocio_asset_path();
+		if (path == nullptr)
 		{
-			LOG_ERROR("[PostProcess] Serialized Phase 6 settings are invalid.");
+			LOG_ERROR("[OCIO] Serialized compiled asset path is missing.");
 			return false;
 		}
-		if (source->depth_of_field_focal_length() == nullptr && source->depth_of_field_f_stop() == nullptr
-			&& legacyFocusRange.overrideState)
+		const std::string text = path->str();
+		if (text.find('\0') != std::string::npos)
 		{
-			const float focus = loaded.depthOfFieldFocusDistance.value;
-			const float radius = loaded.depthOfFieldMaxBlur.value;
-			const float range = legacyFocusRange.value;
-			if (!std::isfinite(focus) || focus < 0.1f || focus > 10000
-				|| !std::isfinite(radius) || radius < 0 || radius > 16
-				|| !std::isfinite(range) || range < 0.01f || range > 1000)
-			{
-				LOG_ERROR("[DoF] Invalid legacy focus settings.");
-				return false;
-			}
-			if (radius > 0)
-			{
-				constexpr double focal = 0.05;
-				const double fStop = focal * focal * 1080.0 * range
-					/ (2.0 * 0.024 * (focus - focal) * radius * (focus + range));
-				loaded.depthOfFieldFStop = { static_cast<float>(std::clamp(fStop, 0.1, 64.0)), true };
-			}
-			LOG_WARNING("[DoF] Legacy Focus Range was approximately migrated to F-Stop at 1080p; review the lens settings.");
+			LOG_ERROR("[OCIO] Compiled asset path contains a null character.");
+			return false;
 		}
-		if (const auto* path = source->ocio_asset_path())
+		loaded.ocioAsset.overrideState = source->ocio_asset_overridden();
+		if (!text.empty())
 		{
-			const std::string text = path->str();
-			if (text.find('\0') != std::string::npos)
+			const auto wide = String(text).toWide();
+			if (wide.empty())
 			{
-				LOG_ERROR("[OCIO] Compiled asset path contains a null character.");
+				LOG_ERROR("[OCIO] Invalid compiled asset path encoding.");
 				return false;
 			}
-			loaded.ocioAsset.overrideState = source->ocio_asset_overridden();
-			if (!text.empty())
-			{
-				const auto wide = String(text).toWide();
-				if (wide.empty())
-				{
-					LOG_ERROR("[OCIO] Invalid compiled asset path encoding.");
-					return false;
-				}
-				auto asset = std::make_shared<PostProcessOcioAsset>();
-				if (!loadPostProcessOcioAsset(std::filesystem::path(wide), *asset))
-					return false;
-				loaded.ocioAsset.value = std::move(asset);
-			}
+			auto asset = std::make_shared<PostProcessOcioAsset>();
+			if (!loadPostProcessOcioAsset(std::filesystem::path(wide), *asset))
+				return false;
+			loaded.ocioAsset.value = std::move(asset);
 		}
 		if (!validatePostProcessSettings(loaded))
 			return false;
@@ -367,8 +332,7 @@ namespace Engine::Serialization
 		const auto* file = GetPostProcessProfileFile(reader.data());
 		const auto* source = file->profile();
 		if (file->header()->schema_version() != CURRENT_SCHEMA_VERSION
-			|| file->header()->asset_version() < MINIMUM_SUPPORTED_POST_PROCESS_PROFILE_VERSION
-			|| file->header()->asset_version() > CURRENT_POST_PROCESS_PROFILE_VERSION
+			|| file->header()->asset_version() != CURRENT_POST_PROCESS_PROFILE_VERSION
 			|| source->guid() == nullptr || source->name()->size() == 0)
 		{
 			LOG_ERROR("[PostProcess] Unsupported Profile version or missing identity: {}.", String::fromWide(path.c_str()).view());
@@ -384,36 +348,39 @@ namespace Engine::Serialization
 		}
 		if (!readPostProcessSettings(source->settings(), loaded.settings))
 			return false;
-		if (file->header()->asset_version() >= 2 && source->custom_effects() != nullptr)
+		const auto* customEffects = source->custom_effects();
+		if (customEffects == nullptr)
 		{
-			loaded.customEffects.reserve(source->custom_effects()->size());
-			for (const auto* serialized : *source->custom_effects())
+			LOG_ERROR("[PostProcess] Profile is missing its custom Effect list.");
+			return false;
+		}
+		loaded.customEffects.reserve(customEffects->size());
+		for (const auto* serialized : *customEffects)
+		{
+			if (serialized == nullptr || serialized->guid() == nullptr || serialized->path() == nullptr
+				|| serialized->parameters() == nullptr || serialized->path()->str().find('\0') != std::string::npos)
 			{
-				if (serialized == nullptr || serialized->guid() == nullptr || serialized->path() == nullptr
-					|| serialized->parameters() == nullptr || serialized->path()->str().find('\0') != std::string::npos)
-				{
-					LOG_ERROR("[PostProcess] Profile contains an invalid custom Effect reference.");
-					return false;
-				}
-				const PostProcessEffectReference reference{
-					{ serialized->guid()->high(), serialized->guid()->low() }, serialized->path()->str()
-				};
-				PostProcessEffectHandle handle;
-				if (!readPostProcessEffectReference(reference, handle))
-					return false;
-				const auto effect = PostProcessEffectAssetManager::instance().get(handle);
-				if (!effect || serialized->parameters()->size() != effect->parameters.size())
-				{
-					LOG_ERROR("[PostProcess] Custom Effect parameter layout does not match the referenced asset.");
-					return false;
-				}
-				PostProcessEffectInstance instance;
-				instance.effect = handle;
-				instance.enabled = serialized->enabled();
-				for (std::size_t index = 0; index < effect->parameters.size(); ++index)
-					instance.parameters[index] = serialized->parameters()->Get(static_cast<flatbuffers::uoffset_t>(index));
-				loaded.customEffects.push_back(std::move(instance));
+				LOG_ERROR("[PostProcess] Profile contains an invalid custom Effect reference.");
+				return false;
 			}
+			const PostProcessEffectReference reference{
+				{ serialized->guid()->high(), serialized->guid()->low() }, serialized->path()->str()
+			};
+			PostProcessEffectHandle handle;
+			if (!readPostProcessEffectReference(reference, handle))
+				return false;
+			const auto effect = PostProcessEffectAssetManager::instance().get(handle);
+			if (!effect || serialized->parameters()->size() != effect->parameters.size())
+			{
+				LOG_ERROR("[PostProcess] Custom Effect parameter layout does not match the referenced asset.");
+				return false;
+			}
+			PostProcessEffectInstance instance;
+			instance.effect = handle;
+			instance.enabled = serialized->enabled();
+			for (std::size_t index = 0; index < effect->parameters.size(); ++index)
+				instance.parameters[index] = serialized->parameters()->Get(static_cast<flatbuffers::uoffset_t>(index));
+			loaded.customEffects.push_back(std::move(instance));
 		}
 		if (!validateEffectInstances(loaded.customEffects))
 			return false;

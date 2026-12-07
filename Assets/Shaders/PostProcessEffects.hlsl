@@ -3,8 +3,8 @@
 
 float4 psCustomComposite(PostProcessVertex input) : SV_Target0
 {
-    const float4 original = loadInputColor(input.position.xy);
-    const float4 effect = sampleViewport(secondaryColor, secondaryViewport, input.position.xy, 0);
+    const float4 original = loadInputColorBindless(input.position.xy);
+    const float4 effect = sampleSecondaryViewport(secondaryViewport, input.position.xy, 0);
     return float4(lerp(original.rgb, effect.rgb, saturate(parameters[0].x)), original.a);
 }
 
@@ -16,7 +16,7 @@ float4 psVignette(PostProcessVertex input) : SV_Target0
     const float radius = length(offset);
     const float falloff = smoothstep(1.0f - parameters[0].y, 1.0f, radius);
     const float strength = saturate(falloff * parameters[0].x);
-    return float4(lerp(loadInputColor(input.position.xy).rgb, parameters[1].rgb, strength), 1.0f);
+    return float4(lerp(loadInputColorBindless(input.position.xy).rgb, parameters[1].rgb, strength), 1.0f);
 }
 
 float4 psChromaticAberration(PostProcessVertex input) : SV_Target0
@@ -27,15 +27,15 @@ float4 psChromaticAberration(PostProcessVertex input) : SV_Target0
     const float onset = parameters[0].y >= 1.0f
         ? step(1.0f, distanceFromCenter) : smoothstep(parameters[0].y, 1.0f, distanceFromCenter);
     const float2 offset = radial * (parameters[0].x * 0.75f * onset);
-    const float3 center = loadInputColor(input.position.xy).rgb;
-    const float red = sampleInputOffset(input.position.xy, offset).r;
-    const float blue = sampleInputOffset(input.position.xy, -offset).b;
+    const float3 center = loadInputColorBindless(input.position.xy).rgb;
+    const float red = sampleInputOffsetBindless(input.position.xy, offset).r;
+    const float blue = sampleInputOffsetBindless(input.position.xy, -offset).b;
     return float4(red, center.g, blue, 1.0f);
 }
 
 float4 psFilmGrain(PostProcessVertex input) : SV_Target0
 {
-    const float3 color = loadInputColor(input.position.xy).rgb;
+    const float3 color = loadInputColorBindless(input.position.xy).rgb;
     const float luminance = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
     const float response = lerp(1.0f, 1.0f - saturate(luminance), parameters[0].y);
     const uint frame = uint(max(round(parameters[0].z), 0.0f));
@@ -51,13 +51,13 @@ float perceptualLuma(float3 color)
 
 float sampleLuma(float2 pixel, float2 offset)
 {
-    return perceptualLuma(sampleInputOffset(pixel, offset));
+    return perceptualLuma(sampleInputOffsetBindless(pixel, offset));
 }
 
 float4 psFxaa(PostProcessVertex input) : SV_Target0
 {
     const float2 pixel = input.position.xy;
-    const float3 original = loadInputColor(pixel).rgb;
+    const float3 original = loadInputColorBindless(pixel).rgb;
     const float center = perceptualLuma(original);
     const float north = sampleLuma(pixel, float2(0, -1));
     const float south = sampleLuma(pixel, float2(0, 1));
@@ -121,7 +121,7 @@ float4 psFxaa(PostProcessVertex input) : SV_Target0
     subpixel = subpixel * subpixel * (3.0f - 2.0f * subpixel);
     subpixel = subpixel * subpixel * parameters[0].x;
     const float blend = max(edgeBlend, subpixel);
-    const float3 filtered = sampleInputOffset(pixel, perpendicular * blend);
+    const float3 filtered = sampleInputOffsetBindless(pixel, perpendicular * blend);
     return float4(lerp(original, filtered, parameters[0].w), 1.0f);
 }
 
@@ -135,22 +135,22 @@ float linearViewDepth(float deviceDepth, float nearClip, float farClip, bool per
 float4 psMotionBlur(PostProcessVertex input) : SV_Target0
 {
     const float2 pixel = input.position.xy;
-    const float4 centerMotion = sampleViewport(secondaryColor, secondaryViewport, pixel, 0);
+    const float4 centerMotion = sampleSecondaryViewport(secondaryViewport, pixel, 0);
     const float2 viewportSize = targetViewport.zw;
     const float2 motionPixels = clamp(centerMotion.xy * viewportSize,
         -parameters[0].y, parameters[0].y) * parameters[0].x;
-    float3 accumulated = loadInputColor(pixel).rgb;
+    float3 accumulated = loadInputColorBindless(pixel).rgb;
     float weightSum = 1.0f;
     [unroll]
     for (uint index = 0; index < 8; ++index)
     {
         const float amount = (index + 0.5f) / 8.0f;
         const float2 offset = motionPixels * amount;
-        const float4 sampleMotion = sampleViewport(secondaryColor, secondaryViewport, pixel, offset);
+        const float4 sampleMotion = sampleSecondaryViewport(secondaryViewport, pixel, offset);
         const float depthTolerance = max(0.001f, centerMotion.z * 0.01f);
         if (abs(sampleMotion.z - centerMotion.z) <= depthTolerance)
         {
-            accumulated += sampleInputOffset(pixel, offset);
+            accumulated += sampleInputOffsetBindless(pixel, offset);
             weightSum += 1.0f;
         }
     }
@@ -160,8 +160,8 @@ float4 psMotionBlur(PostProcessVertex input) : SV_Target0
 float4 psTemporalAA(PostProcessVertex input) : SV_Target0
 {
     const float2 pixel = input.position.xy;
-    const float3 current = loadInputColor(pixel).rgb;
-    const float4 motion = sampleViewport(secondaryColor, secondaryViewport, pixel, 0);
+    const float3 current = loadInputColorBindless(pixel).rgb;
+    const float4 motion = sampleSecondaryViewport(secondaryViewport, pixel, 0);
     const float2 historyPixel = pixel + motion.xy * targetViewport.zw;
     const float2 viewportMin = targetViewport.xy + 0.5f;
     const float2 viewportMax = targetViewport.xy + targetViewport.zw - 0.5f;
@@ -174,7 +174,7 @@ float4 psTemporalAA(PostProcessVertex input) : SV_Target0
         [unroll]
         for (int x = -1; x <= 1; ++x)
         {
-            const float3 neighbor = sampleInputOffset(pixel, float2(x, y));
+            const float3 neighbor = sampleInputOffsetBindless(pixel, float2(x, y));
             neighborhoodMin = min(neighborhoodMin, neighbor);
             neighborhoodMax = max(neighborhoodMax, neighbor);
         }
@@ -183,7 +183,7 @@ float4 psTemporalAA(PostProcessVertex input) : SV_Target0
         parameters[0].w, parameters[1].x > 0.5f);
     if (parameters[0].y < 0.5f || !insideViewport)
         return float4(current, currentDepth);
-    const float4 previous = sampleViewport(tertiaryColor, targetViewport, historyPixel, 0);
+    const float4 previous = sampleTertiaryViewport(targetViewport, historyPixel, 0);
     const float depthTolerance = max(0.02f, currentDepth * 0.02f);
     const bool depthMatches = abs(previous.a - currentDepth) <= depthTolerance;
     const float3 clampedHistory = clamp(previous.rgb, neighborhoodMin, neighborhoodMax);
@@ -193,13 +193,13 @@ float4 psTemporalAA(PostProcessVertex input) : SV_Target0
 
 float4 psAutoExposureAdapt(PostProcessVertex input) : SV_Target0
 {
-    const float averageLogLuminance = loadInputColor(input.position.xy).r;
+    const float averageLogLuminance = loadInputColorBindless(input.position.xy).r;
     const float targetEV = clamp(log2(max(parameters[0].w, 0.0001f))
         - averageLogLuminance + parameters[1].z, parameters[1].x, parameters[1].y);
     if (parameters[1].w < 0.5f)
         return float4(targetEV, 0.0f, 0.0f, 1.0f);
 
-    const float previousEV = secondaryColor.Load(int3(0, 0, 0)).r;
+    const float previousEV = loadSecondaryColor(int3(0, 0, 0)).r;
     const float speed = targetEV > previousEV ? parameters[0].y : parameters[0].z;
     const float blend = 1.0f - exp(-speed * max(parameters[0].x, 0.0f));
     return float4(lerp(previousEV, targetEV, blend), 0.0f, 0.0f, 1.0f);

@@ -23,23 +23,22 @@ namespace Engine
 		ID3D12Device& device,
 		ID3D12CommandQueue& commandQueue,
 		const HWND hwnd,
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
 		const std::wstring& japaneseFontPath)
 	{
 		if (m_initialized || hwnd == nullptr)
 			return false;
-
-		DX12DescriptorHeapConfig heapConfig{};
-		heapConfig.type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-		heapConfig.capacity = 64;
-		heapConfig.shaderVisible = true;
-		if (!m_srvHeap.initialize(device, heapConfig))
+		if (!descriptorHeaps.resourceHeap().isShaderVisible()
+			|| descriptorHeaps.resourceHeap().get() == nullptr
+			|| descriptorHeaps.samplerHeap().get() == nullptr)
 			return false;
+		m_descriptorHeaps = &descriptorHeaps;
 
 		IMGUI_CHECKVERSION();
 		m_context = ImGui::CreateContext();
 		if (m_context == nullptr)
 		{
-			m_srvHeap.finalize();
+			m_descriptorHeaps = nullptr;
 			return false;
 		}
 		ImGui::SetCurrentContext(m_context);
@@ -76,7 +75,7 @@ namespace Engine
 		initInfo.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		initInfo.DSVFormat = DXGI_FORMAT_UNKNOWN;
 		initInfo.UserData = this;
-		initInfo.SrvDescriptorHeap = m_srvHeap.get();
+		initInfo.SrvDescriptorHeap = m_descriptorHeaps->resourceHeap().get();
 		initInfo.SrvDescriptorAllocFn = &ImGuiSystem::allocateDescriptor;
 		initInfo.SrvDescriptorFreeFn = &ImGuiSystem::freeDescriptor;
 		if (!ImGui_ImplDX12_Init(&initInfo))
@@ -107,7 +106,7 @@ namespace Engine
 		m_gameTextureGpuHandle = {};
 		m_imguiDescriptorIndices.clear();
 		m_gameTextureId = 0;
-		m_srvHeap.finalize();
+		m_descriptorHeaps = nullptr;
 		m_initialized = false;
 	}
 
@@ -118,13 +117,14 @@ namespace Engine
 
 		if (m_gameTextureId == 0)
 		{
-			const std::optional<DX12DescriptorAllocation> allocation = m_srvHeap.allocate();
+			const std::optional<DX12DescriptorAllocation> allocation =
+				m_descriptorHeaps->resourceHeap().allocate();
 			if (!allocation.has_value())
 				return false;
 			if (!allocation->gpu.has_value())
 			{
 				LOG_ERROR("[ImGui] Shader-visible Descriptor Heap returned an allocation without a GPU handle.");
-				m_srvHeap.release(allocation->cpu.index);
+				m_descriptorHeaps->resourceHeap().release(allocation->cpu.index);
 				return false;
 			}
 			m_gameTextureCpuHandle = allocation->cpu;
@@ -167,9 +167,11 @@ namespace Engine
 			return;
 
 		ImGui::SetCurrentContext(m_context);
-		ID3D12DescriptorHeap* const heap = m_srvHeap.get();
-		commandList.SetDescriptorHeaps(1, &heap);
+		if (!m_descriptorHeaps->bind(commandList))
+			return;
 		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), &commandList);
+		if (!m_descriptorHeaps->bind(commandList))
+			LOG_ERROR("[ImGui] Failed to restore the shared shader-visible descriptor heaps.");
 	}
 
 	bool ImGuiSystem::processMessage(const HWND hwnd, const UINT message, const WPARAM wparam, const LPARAM lparam)
@@ -196,13 +198,19 @@ namespace Engine
 
 		ImGuiSystem& system = *static_cast<ImGuiSystem*>(info->UserData);
 		const std::scoped_lock lock(system.m_contextMutex);
-		const std::optional<DX12DescriptorAllocation> allocation = system.m_srvHeap.allocate();
+		if (system.m_descriptorHeaps == nullptr)
+		{
+			LOG_ERROR("[ImGui] Shared shader-visible descriptor heaps are unavailable.");
+			return;
+		}
+		const std::optional<DX12DescriptorAllocation> allocation =
+			system.m_descriptorHeaps->resourceHeap().allocate();
 		if (!allocation.has_value())
 			return;
 		if (!allocation->gpu.has_value())
 		{
 			LOG_ERROR("[ImGui] Shader-visible Descriptor Heap returned an allocation without a GPU handle.");
-			system.m_srvHeap.release(allocation->cpu.index);
+			system.m_descriptorHeaps->resourceHeap().release(allocation->cpu.index);
 			return;
 		}
 
@@ -214,20 +222,20 @@ namespace Engine
 			if (!inserted)
 			{
 				LOG_ERROR("[ImGui] Descriptor handle is already registered.");
-				system.m_srvHeap.release(allocation->cpu.index);
+				system.m_descriptorHeaps->resourceHeap().release(allocation->cpu.index);
 				return;
 			}
 		}
 		catch (const std::bad_alloc&)
 		{
 			LOG_ERROR("[ImGui] Failed to track an allocated Descriptor.");
-			system.m_srvHeap.release(allocation->cpu.index);
+			system.m_descriptorHeaps->resourceHeap().release(allocation->cpu.index);
 			return;
 		}
 		catch (const std::length_error&)
 		{
 			LOG_ERROR("[ImGui] Descriptor tracking capacity is exhausted.");
-			system.m_srvHeap.release(allocation->cpu.index);
+			system.m_descriptorHeaps->resourceHeap().release(allocation->cpu.index);
 			return;
 		}
 
@@ -252,7 +260,8 @@ namespace Engine
 			LOG_ERROR("[ImGui] Attempted to release an unknown Descriptor handle.");
 			return;
 		}
-		if (!system.m_srvHeap.release(entry->second))
+		if (system.m_descriptorHeaps == nullptr
+			|| !system.m_descriptorHeaps->resourceHeap().release(entry->second))
 		{
 			LOG_ERROR("[ImGui] Failed to release Descriptor slot {}.", entry->second);
 			return;

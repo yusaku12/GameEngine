@@ -8,13 +8,13 @@
 #include <fstream>
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
 	namespace
 	{
 		constexpr std::uint32_t PHYSICS_ASSET_MAGIC = 0x53594850u;
-		constexpr std::uint32_t PHYSICS_ASSET_VERSION = 1;
 		constexpr std::uint64_t MAX_COOKED_DATA_SIZE = 1024ull * 1024ull * 1024ull;
 	}
 
@@ -205,7 +205,7 @@ namespace Engine
 			|| !stream.read(reinterpret_cast<char*>(&typeValue), sizeof(typeValue))
 			|| !stream.read(reinterpret_cast<char*>(&dataSize), sizeof(dataSize))
 			|| magic != PHYSICS_ASSET_MAGIC
-			|| version != PHYSICS_ASSET_VERSION
+			|| version != Serialization::CURRENT_PHYSICS_MESH_ASSET_VERSION
 			|| (typeValue != static_cast<std::uint8_t>(PhysicsMeshType::Triangle)
 				&& typeValue != static_cast<std::uint8_t>(PhysicsMeshType::Convex))
 			|| dataSize == 0 || dataSize > MAX_COOKED_DATA_SIZE)
@@ -250,7 +250,7 @@ namespace Engine
 
 		std::ofstream stream(path, std::ios::binary | std::ios::trunc);
 		const std::uint32_t magic = PHYSICS_ASSET_MAGIC;
-		const std::uint32_t version = PHYSICS_ASSET_VERSION;
+		const std::uint32_t version = Serialization::CURRENT_PHYSICS_MESH_ASSET_VERSION;
 		const std::uint8_t typeValue = static_cast<std::uint8_t>(m_type);
 		const std::uint64_t dataSize = m_cookedData.size();
 		if (!stream

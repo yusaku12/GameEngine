@@ -3,6 +3,7 @@
 #include <span>
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 
 namespace Engine
 {
@@ -41,7 +42,10 @@ namespace Engine
 		/** @brief Validates and replaces all atmosphere settings; invalid values are rejected. */
 		bool setSettings(const SkyAtmosphereSettings& settings) noexcept;
 		/** @brief Returns the persisted configuration version. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_SKY_ATMOSPHERE_COMPONENT_VERSION;
+		}
 		/** @brief Serializes atmosphere settings, excluding runtime state. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores a versioned atmosphere payload. */

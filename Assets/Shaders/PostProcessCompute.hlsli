@@ -7,8 +7,8 @@ cbuffer PostProcessDispatch : register(b3)
 {
     uint2 dispatchOrigin;
     uint2 dispatchEnd;
+    uint outputColorDescriptorIndex;
 };
-RWTexture2D<float4> outputColor : register(u0);
 
 bool postProcessPixel(uint2 thread, out uint2 pixel, out float2 position)
 {

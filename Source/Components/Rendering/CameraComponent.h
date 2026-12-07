@@ -280,7 +280,7 @@ namespace Engine
 		std::uint32_t getPayloadVersion() const noexcept override;
 		/** @brief Writes camera configuration and Main Camera preference, excluding frame history. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
-		/** @brief Validates and restores configuration; legacy empty payloads are accepted. */
+		/** @brief Validates and restores the current versioned camera configuration. */
 		bool deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload) override;
 
 	protected:

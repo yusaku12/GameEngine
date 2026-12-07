@@ -75,6 +75,11 @@ namespace Engine
 		GpuVolumetricCloud cloud;
 		GpuVolumetricFog fog;
 		GpuLightShafts lightShafts;
+		std::uint32_t iblSamplerDescriptorIndex = 0;
+		std::uint32_t materialSamplerDescriptorIndex = 0;
+		std::uint32_t shadowSamplerDescriptorIndex = 0;
+		std::uint32_t shadowTextureDescriptorIndex = 0;
+		std::array<std::uint32_t, 4> iblTextureDescriptorIndices{};
 	};
 	static_assert(sizeof(GpuLight) == sizeof(float) * 16);
 	static_assert(sizeof(GpuAtmosphereSun) == sizeof(float) * 8);
@@ -82,7 +87,8 @@ namespace Engine
 	static_assert(sizeof(GpuVolumetricCloud) == sizeof(float) * 12);
 	static_assert(sizeof(GpuVolumetricFog) == sizeof(float) * 20);
 	static_assert(sizeof(GpuLightShafts) == sizeof(float) * 12);
-	static_assert(sizeof(LightingConstants) == sizeof(float) * (16 * SHADOW_CASCADE_COUNT + 32 + 32 * 16 + 40 + 12 + 20 + 12));
+	static_assert(sizeof(LightingConstants) == sizeof(float) * (16 * SHADOW_CASCADE_COUNT + 32 + 32 * 16 + 40 + 12 + 20 + 12)
+		+ 8 * sizeof(std::uint32_t));
 	/**
 	 * @brief Builds lighting from active and persistent scenes independently of gameplay lifecycle.
 	 * @thread_safety Not thread-safe. Capture on GameUpdate, read only after joining that job.

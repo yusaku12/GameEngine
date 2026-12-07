@@ -1,6 +1,7 @@
 #include "Pch.h"
 #include "Components\Rendering\LightComponent.h"
 #include "Core\GameObject\ComponentRegistry.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Generated\FlatBuffers\LightComponent_generated.h"
 #include <imgui.h>
 #include "Core\Logging\Logger.h"
@@ -71,7 +72,7 @@ namespace Engine
 	bool LightComponent::deserializePayload(const std::uint32_t version, const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if ((version < 1 || version > 4) || payload.size() < 8
+		if (version != Serialization::CURRENT_LIGHT_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::VerifyLightComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[Light] Invalid light payload.");
@@ -83,7 +84,7 @@ namespace Engine
 			LOG_ERROR("[Light] Missing light color.");
 			return false;
 		}
-		if (version >= 4 && !source->light_shaft_bloom_tint())
+		if (!source->light_shaft_bloom_tint())
 		{
 			LOG_ERROR("[Light] Missing light shaft bloom tint.");
 			return false;
@@ -92,18 +93,16 @@ namespace Engine
 			Vector3(source->color()->x(), source->color()->y(), source->color()->z()), source->intensity(),
 			source->range(), source->inner_angle(), source->outer_angle(), source->casts_shadow(),
 			source->shadow_distance(), source->shadow_bias(), source->normal_bias(),
-			version >= 2 && source->atmosphere_sun_light(),
-			static_cast<std::uint8_t>(version >= 2 ? source->atmosphere_sun_index() : 0),
-			version >= 3 ? source->volumetric_scattering_intensity() : 1.0f,
-			version >= 4 && source->light_shaft_bloom_enabled(),
-			version >= 4 ? source->light_shaft_bloom_scale() : 1.0f,
-			version >= 4 ? source->light_shaft_bloom_threshold() : 1.0f,
-			version >= 4
-				? Vector3(source->light_shaft_bloom_tint()->x(), source->light_shaft_bloom_tint()->y(),
-					source->light_shaft_bloom_tint()->z())
-				: Vector3::One,
-			version >= 4 && source->light_shaft_occlusion_enabled(),
-			version >= 4 ? source->light_shaft_occlusion_mask_darkness() : 0.5f });
+			source->atmosphere_sun_light(),
+			static_cast<std::uint8_t>(source->atmosphere_sun_index()),
+			source->volumetric_scattering_intensity(),
+			source->light_shaft_bloom_enabled(),
+			source->light_shaft_bloom_scale(),
+			source->light_shaft_bloom_threshold(),
+			Vector3(source->light_shaft_bloom_tint()->x(), source->light_shaft_bloom_tint()->y(),
+				source->light_shaft_bloom_tint()->z()),
+			source->light_shaft_occlusion_enabled(),
+			source->light_shaft_occlusion_mask_darkness() });
 	}
 
 	void LightComponent::onImGui()

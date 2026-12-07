@@ -273,19 +273,8 @@ namespace Engine
 		const std::uint32_t version,
 		const std::span<const std::uint8_t> payload)
 	{
-		if (version == 0 && payload.empty())
-		{
-			if (dynamic_cast<MeshColliderComponent*>(this) != nullptr
-				|| dynamic_cast<ConvexColliderComponent*>(this) != nullptr)
-			{
-				LOG_ERROR("[ColliderComponent] Legacy serialized Mesh Collider data has no Physics Asset reference.");
-				return false;
-			}
-			return true;
-		}
 		const Serialization::ColliderComponentPayload* source = nullptr;
-		if (version < Serialization::MINIMUM_SUPPORTED_PHYSICS_COMPONENT_VERSION
-			|| version > Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
+		if (version != Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
 			|| !PhysicsSerialization::readPayload(payload, "CLCP", source)
 			|| source->center() == nullptr)
 			return false;

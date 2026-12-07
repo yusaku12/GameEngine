@@ -24,7 +24,7 @@ void initializeShaftRay(float2 pixel, out float2 sampleUv, out float2 stepVector
 float sampleShaftDepth(float2 sampleUv)
 {
     const float2 samplePixel = targetViewport.xy + sampleUv * targetViewport.zw;
-    return sampleViewport(secondaryColor, secondaryViewport, samplePixel, 0).r;
+    return sampleSecondaryViewport(secondaryViewport, samplePixel, 0).r;
 }
 
 bool needsShaftFallback(uint2 pixel)
@@ -41,10 +41,12 @@ bool needsShaftFallback(uint2 pixel)
 [numthreads(8, 8, 1)]
 void csLightShafts(uint3 id : SV_DispatchThreadID)
 {
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     uint2 destination;
     float2 pixel;
     if (!postProcessPixel(id.xy, destination, pixel))
         return;
+    Texture2D<float4> inputImage = ResourceDescriptorHeap[sourceDescriptorIndex];
     const bool occlusion = parameters[2].x > 0.5f;
     if (occlusion && needsShaftFallback(destination))
         return;
@@ -76,7 +78,7 @@ void csLightShafts(uint3 id : SV_DispatchThreadID)
         if (insideViewport)
         {
             const float2 samplePixel = targetViewport.xy + sampleUv * targetViewport.zw;
-            const float3 sampleColor = max(sampleViewport(inputColor, sourceViewport, samplePixel, 0).rgb, 0.0f);
+            const float3 sampleColor = max(sampleViewport(inputImage, sourceViewport, samplePixel, 0).rgb, 0.0f);
             const float3 brightColor = prefilterLightShafts(sampleColor, parameters[0].w);
             float visibility = 1.0f;
             if (occlusion)
@@ -94,7 +96,7 @@ void csLightShafts(uint3 id : SV_DispatchThreadID)
         illuminationDecay *= 0.98f;
     }
     const float3 shaftColor = accumulated * (parameters[0].z / SAMPLE_COUNT) * parameters[1].rgb;
-    outputColor[destination] = float4(min(max(loadInputColor(pixel).rgb + shaftColor, 0.0f), 65504.0f), 1.0f);
+    outputColor[destination] = float4(min(max(loadInputColorBindless(pixel).rgb + shaftColor, 0.0f), 65504.0f), 1.0f);
 }
 
 float4 psLightShaftsFallback(PostProcessVertex input) : SV_Target0
@@ -103,6 +105,7 @@ float4 psLightShaftsFallback(PostProcessVertex input) : SV_Target0
     if (!needsShaftFallback(uint2(pixel)))
         discard;
 
+    Texture2D<float4> inputImage = ResourceDescriptorHeap[sourceDescriptorIndex];
     const float2 uv = (pixel - targetViewport.xy) / targetViewport.zw;
     const float2 stepVector = (parameters[0].xy - uv) * (0.95f / SAMPLE_COUNT);
     float2 sampleUv = uv + stepVector * (grainNoise(uint2(pixel), 0u) * 0.5f);
@@ -115,9 +118,9 @@ float4 psLightShaftsFallback(PostProcessVertex input) : SV_Target0
         if (all(sampleUv >= 0.0f) && all(sampleUv <= 1.0f))
         {
             const float2 samplePixel = targetViewport.xy + sampleUv * targetViewport.zw;
-            const float3 sampleColor = max(sampleViewport(inputColor, sourceViewport, samplePixel, 0).rgb, 0.0f);
+            const float3 sampleColor = max(sampleViewport(inputImage, sourceViewport, samplePixel, 0).rgb, 0.0f);
             const float3 brightColor = prefilterLightShafts(sampleColor, parameters[0].w);
-            const float depth = sampleViewport(secondaryColor, secondaryViewport, samplePixel, 0).r;
+            const float depth = sampleSecondaryViewport(secondaryViewport, samplePixel, 0).r;
             const float depthEdgeWidth = max(fwidth(depth) * 2.0f, 0.000001f);
             const float skyVisibility = smoothstep(1.0f - depthEdgeWidth, 1.0f, depth);
             const float visibility = lerp(1.0f - saturate(parameters[1].w), 1.0f, skyVisibility);
@@ -126,5 +129,5 @@ float4 psLightShaftsFallback(PostProcessVertex input) : SV_Target0
         illuminationDecay *= 0.98f;
     }
     const float3 shaftColor = accumulated * (parameters[0].z / SAMPLE_COUNT) * parameters[1].rgb;
-    return float4(min(max(loadInputColor(pixel).rgb + shaftColor, 0.0f), 65504.0f), 1.0f);
+    return float4(min(max(loadInputColorBindless(pixel).rgb + shaftColor, 0.0f), 65504.0f), 1.0f);
 }

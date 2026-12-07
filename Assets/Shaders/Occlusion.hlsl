@@ -5,6 +5,7 @@ cbuffer CullConstants : register(b0)
     uint2 depthSize;
     uint mipCount;
     uint batchOffset;
+    uint hierarchyDescriptorIndex;
 };
 
 struct Candidate
@@ -24,7 +25,6 @@ struct Batch
     int baseVertex;
 };
 
-Texture2D<float> hierarchy : register(t0);
 StructuredBuffer<Candidate> candidates : register(t1);
 ByteAddressBuffer instances : register(t2);
 StructuredBuffer<Batch> batches : register(t3);
@@ -32,7 +32,7 @@ RWByteAddressBuffer visibleInstances : register(u0);
 RWByteAddressBuffer commands : register(u1);
 static const uint INSTANCE_STRIDE = 208;
 
-bool isVisible(Candidate candidate)
+bool isVisible(Candidate candidate, Texture2D<float> hierarchy)
 {
     if (candidate.canTest == 0 || !all(isfinite(candidate.center)) || !all(isfinite(candidate.extents))
         || any(candidate.extents < 0.0f) || all(candidate.extents == 0.0f))
@@ -85,6 +85,7 @@ groupshared uint prefix[64];
 [numthreads(64, 1, 1)]
 void csMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    Texture2D<float> hierarchy = ResourceDescriptorHeap[hierarchyDescriptorIndex];
     const uint batchIndex = batchOffset + group.x;
     const Batch batch = batches[batchIndex];
     if (lane == 0)
@@ -97,7 +98,7 @@ void csMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         const uint sourceIndex = batch.first + instance;
         bool visible = false;
         if (instance < batch.instanceCount)
-            visible = isVisible(candidates[sourceIndex]);
+            visible = isVisible(candidates[sourceIndex], hierarchy);
         prefix[lane] = visible ? 1 : 0;
         GroupMemoryBarrierWithGroupSync();
         // Stable inclusive scan, independent of wave size and lane scheduling.

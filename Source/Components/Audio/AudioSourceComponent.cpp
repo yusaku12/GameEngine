@@ -23,7 +23,8 @@ namespace Engine
 			const std::span<const std::uint8_t> payload)
 		{
 			flatbuffers::Verifier verifier(payload.data(), payload.size());
-			if (version != 1 || payload.size() < 8 || !Serialization::VerifyAudioComponentPayloadBuffer(verifier))
+			if (version != Serialization::CURRENT_AUDIO_COMPONENT_VERSION || payload.size() < 8
+				|| !Serialization::VerifyAudioComponentPayloadBuffer(verifier))
 			{
 				LOG_ERROR("[Audio] Invalid component payload.");
 				return nullptr;

@@ -505,7 +505,7 @@ namespace Engine
 		const bool playing = m_restorePending ? m_pendingPlaying : isPlaying();
 		const float normalizedTime = m_restorePending ? m_pendingNormalizedTime : getNormalizedTime();
 		const auto root = Serialization::CreateAnimatorComponentPayload(builder, &skeletonGuid, &clipGuid,
-			nullptr, getSpeed(), m_applyRootMotion, playing, normalizedTime,
+			getSpeed(), m_applyRootMotion, playing, normalizedTime,
 			builder.CreateString(skeletonPath.generic_string()),
 			builder.CreateString(clipPath.generic_string()), builder.CreateString(m_rootMotionJoint),
 			builder.CreateVector(clips), &initialGuid, m_autoPlay);
@@ -516,8 +516,7 @@ namespace Engine
 
 	bool AnimatorComponent::deserializePayload(const std::uint32_t version, const std::span<const std::uint8_t> payload)
 	{
-		if (version < Serialization::MINIMUM_SUPPORTED_ANIMATOR_COMPONENT_VERSION
-			|| version > Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION || payload.size() < 8
+		if (version != Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::AnimatorComponentPayloadBufferHasIdentifier(payload.data()))
 		{
 			LOG_ERROR("[Animator] Invalid or unsupported Component payload.");
@@ -541,9 +540,6 @@ namespace Engine
 
 		m_skeletonGuid = { source->skeleton_guid()->high(), source->skeleton_guid()->low() };
 		m_clipGuid = { source->clip_guid()->high(), source->clip_guid()->low() };
-		if (const auto* legacy = source->legacy_controller_guid();
-			legacy != nullptr && (legacy->high() != 0 || legacy->low() != 0))
-			LOG_WARNING("[Animator] Legacy Controller binding was removed; select a Clip for playback.");
 		m_skeletonPath = source->skeleton_path() != nullptr
 			? std::filesystem::path(source->skeleton_path()->str()) : std::filesystem::path{};
 		m_clipPath = source->clip_path() != nullptr
@@ -612,10 +608,6 @@ namespace Engine
 		m_availableClips.clear();
 		const std::shared_ptr<const SkeletonAsset> skeleton = assets.getSkeleton(m_skeleton);
 		const std::shared_ptr<const AnimationClipAsset> clip = assets.getClip(m_clip);
-		if (version < 3 && m_clipGuid.isValid() && findClipConfiguration(m_clipGuid) == nullptr)
-			m_clipConfigurations.push_back({ m_clipGuid, m_clipPath,
-				clip != nullptr ? clip->name : "",
-				source->speed(), source->apply_root_motion(), std::nullopt });
 		if (m_clipGuid.isValid() && findClipConfiguration(m_clipGuid) == nullptr)
 		{
 			LOG_ERROR("[Animator] Selected Clip has no serialized settings.");

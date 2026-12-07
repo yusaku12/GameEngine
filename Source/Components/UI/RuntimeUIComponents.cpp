@@ -51,7 +51,8 @@ namespace Engine
 		const Serialization::RuntimeUIPayload* read(const std::uint32_t version, std::span<const std::uint8_t> payload)
 		{
 			flatbuffers::Verifier verifier(payload.data(), payload.size());
-			if (version != 1 || payload.size() < 8 || !Serialization::VerifyRuntimeUIPayloadBuffer(verifier))
+			if (version != Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION || payload.size() < 8
+				|| !Serialization::VerifyRuntimeUIPayloadBuffer(verifier))
 			{
 				LOG_ERROR("[UI] Invalid component payload.");
 				return nullptr;

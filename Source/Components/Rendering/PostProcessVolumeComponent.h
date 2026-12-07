@@ -3,6 +3,7 @@
 #include <span>
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Assets\PostProcess\PostProcessProfile.h"
 #include <memory>
 
@@ -45,7 +46,10 @@ namespace Engine
 		/** @brief Gets the immutable Profile snapshot, diagnosing stale handles once. */
 		std::shared_ptr<const PostProcessProfile> profileSnapshot() const;
 		/** @brief Versioned Volume payload. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_POST_PROCESS_VOLUME_COMPONENT_VERSION;
+		}
 		/** @brief Saves geometry and a saved Profile reference, never shared asset edits. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Verifies and restores a payload atomically. */

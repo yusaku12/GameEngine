@@ -10,6 +10,7 @@ namespace Engine
 	class DX12Device;
 	class DX12CommandQueue;
 	class DX12Fence;
+	class DX12ShaderVisibleDescriptorHeaps;
 
 	/**
 	 * @brief テクスチャの一元管理クラス
@@ -17,7 +18,7 @@ namespace Engine
 	 * - テクスチャのロード・キャッシング
 	 * - テクスチャの生存期間管理
 	 * - デフォルトテクスチャの提供
-	 * - SRV ディスクリプタヒープの管理
+	 * - Renderer共有SRV Descriptor Heapからの割り当て
 	 * @thread_safety Not thread-safe. Access must be synchronized externally.
 	 */
 	class TextureManager
@@ -41,14 +42,14 @@ namespace Engine
 		 * @param device DirectX 12 デバイス
 		 * @param directQueue コマンドキュー
 		 * @param directFence Fence（Upload コマンド追跡用）
-		 * @param descriptorHeapCapacity SRV ディスクリプタヒープの容量（デフォルト: 1000）
+		 * @param descriptorHeaps Renderer共有Shader Visible Descriptor Heap
 		 * @return 初期化に成功した場合は true
 		 */
 		bool initialize(
 			DX12Device& device,
 			DX12CommandQueue& directQueue,
 			DX12Fence& directFence,
-			uint32_t descriptorHeapCapacity = 1000);
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps);
 
 		/**
 		 * @brief テクスチャマネージャーを終了する
@@ -186,13 +187,19 @@ namespace Engine
 		 * @brief SRV ディスクリプタヒープを取得する
 		 * @return Descriptor Heap への参照
 		 */
-		DX12DescriptorHeap& getDescriptorHeap() noexcept { return m_descriptorHeap; }
+		DX12DescriptorHeap& getDescriptorHeap() noexcept { return m_descriptorHeaps->resourceHeap(); }
 
 		/**
 		 * @brief SRV ディスクリプタヒープを取得する（const）
 		 * @return Descriptor Heap への参照
 		 */
-		const DX12DescriptorHeap& getDescriptorHeap() const noexcept { return m_descriptorHeap; }
+		const DX12DescriptorHeap& getDescriptorHeap() const noexcept { return m_descriptorHeaps->resourceHeap(); }
+
+		/** @brief Renderer共有のResource/Sampler Heap管理を取得する。 */
+		DX12ShaderVisibleDescriptorHeaps& getShaderVisibleDescriptorHeaps() noexcept
+		{
+			return *m_descriptorHeaps;
+		}
 
 	private:
 
@@ -217,7 +224,7 @@ namespace Engine
 		DX12Device* m_device = nullptr;            //!< DirectX 12 デバイス（非所有）
 		DX12CommandQueue* m_directQueue = nullptr; //!< コマンドキュー（非所有）
 		DX12Fence* m_directFence = nullptr;        //!< Fence（非所有）
-		DX12DescriptorHeap m_descriptorHeap;       //!< SRV ディスクリプタヒープ
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr; //!< Renderer共有Descriptor Heap管理（非所有）
 
 		/*
 		* @brief Texture スロット情報

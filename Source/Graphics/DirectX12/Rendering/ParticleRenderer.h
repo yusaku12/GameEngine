@@ -21,12 +21,12 @@ namespace Engine
 	class DX12GpuProfiler;
 	struct ModelResource;
 
-	/** @brief Depth resource and read-only views required by soft particles. */
+	/** @brief Depth resource, read-only DSV and bindless SRV index required by soft particles. */
 	struct ParticleSceneDepth
 	{
 		DX12Resource* resource = nullptr;
 		D3D12_CPU_DESCRIPTOR_HANDLE readOnlyDsv{};
-		D3D12_GPU_DESCRIPTOR_HANDLE srv{};
+		std::uint32_t srvIndex = 0;
 		Matrix inverseViewProjection = Matrix::Identity;
 	};
 
@@ -41,8 +41,9 @@ namespace Engine
 		~ParticleRenderer() = default;
 		GE_DISABLE_COPY_AND_MOVE(ParticleRenderer);
 
-		/** @brief Connects frame buffers and command lists to the renderer device and fence. */
-		bool initialize(DX12Device& device, const DX12Fence& fence);
+		/** @brief Connects frame buffers and command lists to the renderer device, fence and shared descriptor heaps. */
+		bool initialize(DX12Device& device, const DX12Fence& fence,
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps);
 		/** @brief Waits for any particle draw to finish before releasing its resources. */
 		bool finalize();
 		/** @brief Rebuilds the forward and deferred transparent pipelines transactionally. */
@@ -127,11 +128,11 @@ namespace Engine
 		struct DrawBatch
 		{
 			std::uint32_t vertexCount = 0;
-			D3D12_GPU_DESCRIPTOR_HANDLE texture{};
+			std::uint32_t texture = 0;
 			ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
 			std::uint32_t appearance = 0;
 			float softDistance = 0.0f;
-			std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 3> auxiliaryTextures{};
+			std::array<std::uint32_t, 3> auxiliaryTextures{};
 			std::uint32_t textureFlags = 0;
 			float uvDistortion = 0.0f;
 			float refractionPixels = 0.0f;
@@ -175,12 +176,12 @@ namespace Engine
 		struct ResolvedVisual
 		{
 			const ParticleRenderVisual* visual = nullptr;
-			D3D12_GPU_DESCRIPTOR_HANDLE texture{};
+			std::uint32_t texture = 0;
 			std::uint32_t width = 1;
 			std::uint32_t height = 1;
 			bool textured = false;
 			bool valid = false;
-			std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 3> auxiliaryTextures{};
+			std::array<std::uint32_t, 3> auxiliaryTextures{};
 			std::uint32_t textureFlags = 0;
 			const MeshData* mesh = nullptr;
 		};
@@ -197,7 +198,7 @@ namespace Engine
 		bool prepareGpuCurves(std::uint32_t frameIndex);
 		bool updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter);
 		bool resolveTexture(const std::filesystem::path& path, TextureColorSpace colorSpace,
-			D3D12_GPU_DESCRIPTOR_HANDLE& texture, std::uint32_t* width = nullptr, std::uint32_t* height = nullptr);
+			std::uint32_t& texture, std::uint32_t* width = nullptr, std::uint32_t* height = nullptr);
 		const MeshData* resolveMesh(const std::filesystem::path& path);
 
 		struct SortedFrame
@@ -245,7 +246,7 @@ namespace Engine
 		};
 		bool recordSorted(std::uint32_t frameIndex, DXGI_FORMAT format, const Matrix& viewProjection,
 			std::span<const std::byte> depthConstants, const std::array<Vector4, 4>& camera,
-			D3D12_GPU_DESCRIPTOR_HANDLE white, D3D12_GPU_DESCRIPTOR_HANDLE depth, D3D12_GPU_DESCRIPTOR_HANDLE scene);
+			std::uint32_t white, std::uint32_t depth, std::uint32_t scene);
 		DX12ComputePipeline m_sortPipeline;
 		std::array<DX12GraphicsPipeline, 2> m_sortedPipelines;
 		std::array<Microsoft::WRL::ComPtr<ID3D12CommandSignature>, 2> m_sortedSignatures;
@@ -255,6 +256,9 @@ namespace Engine
 
 		DX12Device* m_device = nullptr;
 		const DX12Fence* m_fence = nullptr;
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;
+		std::optional<DX12DescriptorAllocation> m_particleSampler;
+		std::uint32_t m_particleSamplerIndex = 0;
 		static constexpr std::size_t BLEND_MODE_COUNT = 5;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardPipelines;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredPipelines;

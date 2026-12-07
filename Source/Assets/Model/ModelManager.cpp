@@ -54,12 +54,12 @@ namespace Engine
 			TextureManager& textureManager = TextureManager::instance();
 			for (std::size_t index = 0; index < model.materialSlots.size(); ++index)
 			{
-				const MaterialResource legacyFallback;
-				const MaterialResource& legacyMaterial = index < model.materials.size()
-					? model.materials[index] : legacyFallback;
+				const MaterialResource defaultMaterial;
+				const MaterialResource& sourceMaterial = index < model.materials.size()
+					? model.materials[index] : defaultMaterial;
 				ModelMaterialSlot& slot = model.materialSlots[index];
 				if (slot.name.empty())
-					slot.name = legacyMaterial.name;
+					slot.name = sourceMaterial.name;
 				if (!slot.defaultMaterialPath.empty())
 				{
 					std::filesystem::path materialPath = slot.defaultMaterialPath;
@@ -130,13 +130,13 @@ namespace Engine
 
 				MaterialAsset material;
 				material.guid = slot.defaultMaterialGuid;
-				material.name = legacyMaterial.name;
-				material.baseColor = legacyMaterial.baseColor;
-				material.baseColor.w *= legacyMaterial.opacity;
-				material.metallic = legacyMaterial.metallic;
-				material.roughness = legacyMaterial.roughness;
-				material.emissiveColor = legacyMaterial.emissive;
-				if (legacyMaterial.opacity < 1.0f)
+				material.name = sourceMaterial.name;
+				material.baseColor = sourceMaterial.baseColor;
+				material.baseColor.w *= sourceMaterial.opacity;
+				material.metallic = sourceMaterial.metallic;
+				material.roughness = sourceMaterial.roughness;
+				material.emissiveColor = sourceMaterial.emissive;
+				if (sourceMaterial.opacity < 1.0f)
 					material.renderState.surfaceType = MaterialSurfaceType::Transparent;
 				const auto registerTexture = [&model, &textureManager](const std::string& sourcePath,
 					std::filesystem::path& storedPath)
@@ -149,11 +149,11 @@ namespace Engine
 						storedPath = texturePath.lexically_normal();
 						return textureManager.registerAssetPath(texturePath);
 					};
-				material.textures.baseColor = registerTexture(legacyMaterial.textures.baseColor, material.textures.baseColorPath);
-				material.textures.normal = registerTexture(legacyMaterial.textures.normal, material.textures.normalPath);
-				material.textures.metallicRoughness = registerTexture(legacyMaterial.textures.metallicRoughness, material.textures.metallicRoughnessPath);
-				material.textures.ambientOcclusion = registerTexture(legacyMaterial.textures.ambientOcclusion, material.textures.ambientOcclusionPath);
-				material.textures.emissive = registerTexture(legacyMaterial.textures.emissive, material.textures.emissivePath);
+				material.textures.baseColor = registerTexture(sourceMaterial.textures.baseColor, material.textures.baseColorPath);
+				material.textures.normal = registerTexture(sourceMaterial.textures.normal, material.textures.normalPath);
+				material.textures.metallicRoughness = registerTexture(sourceMaterial.textures.metallicRoughness, material.textures.metallicRoughnessPath);
+				material.textures.ambientOcclusion = registerTexture(sourceMaterial.textures.ambientOcclusion, material.textures.ambientOcclusionPath);
+				material.textures.emissive = registerTexture(sourceMaterial.textures.emissive, material.textures.emissivePath);
 				const MaterialHandle handle = materialManager.create(std::move(material));
 				const std::shared_ptr<const MaterialAsset> created = materialManager.get(handle);
 				if (created != nullptr)

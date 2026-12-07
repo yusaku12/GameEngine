@@ -161,7 +161,8 @@ namespace Engine
 	bool PostProcessVolumeComponent::deserializePayload(const std::uint32_t version, const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if (version != 1 || payload.size() < 8 || !Serialization::VerifyPostProcessVolumeComponentPayloadBuffer(verifier))
+		if (version != Serialization::CURRENT_POST_PROCESS_VOLUME_COMPONENT_VERSION || payload.size() < 8
+			|| !Serialization::VerifyPostProcessVolumeComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[PostProcessVolume] Invalid Volume payload/version.");
 			return false;

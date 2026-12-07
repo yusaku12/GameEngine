@@ -5,6 +5,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Serialization\FlatBufferReader.h"
 #include "Core\Serialization\FlatBufferWriter.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Generated\FlatBuffers\ParticleEffectAsset_generated.h"
 #include "Generated\FlatBuffers\ParticleEffectComponent_generated.h"
 #include <flatbuffers/flatbuffers.h>
@@ -48,7 +49,8 @@ namespace Engine
 			flatbuffers::FlatBufferBuilder builder;
 			const Serialization::AssetGuid guid(asset.guid.high, asset.guid.low);
 			const auto settings = builder.CreateVector(payload);
-			const auto root = Serialization::CreateParticleEffectAssetFile(builder, 15, &guid, settings);
+			const auto root = Serialization::CreateParticleEffectAssetFile(builder,
+				Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION, &guid, settings);
 			Serialization::FinishParticleEffectAssetFileBuffer(builder, root);
 			return Serialization::FlatBufferWriter{}.saveAtomic(path,
 				std::span<const std::uint8_t>(builder.GetBufferPointer(), builder.GetSize()));
@@ -69,7 +71,7 @@ namespace Engine
 				return false;
 			}
 			const auto* const file = Serialization::GetParticleEffectAssetFile(reader.data());
-			if (file->version() < 1 || file->version() > 15
+			if (file->version() != Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION
 				|| file->guid() == nullptr || file->settings() == nullptr)
 			{
 				LOG_ERROR("[ParticleEffect] Asset version or required data is invalid.");
@@ -91,8 +93,8 @@ namespace Engine
 				return false;
 			}
 			ParticleEffectComponent component;
-			const std::uint32_t payloadVersion = file->version() == 1 ? 1 : file->version() + 1;
-			if (!component.deserializePayload(payloadVersion, std::span<const std::uint8_t>(bytes->data(), bytes->size())))
+			if (!component.deserializePayload(Serialization::CURRENT_PARTICLE_EFFECT_COMPONENT_VERSION,
+				std::span<const std::uint8_t>(bytes->data(), bytes->size())))
 				return false;
 			destination = { guid, component.settings() };
 			return true;

@@ -1,6 +1,8 @@
 // Depth bias is relative to each receiver volume before caster depth expansion.
 float sampleShadowCascade(float3 position, float3 normal, uint cascade)
 {
+    SamplerComparisonState shadowSampler = SamplerDescriptorHeap[shadowSamplerDescriptorIndex];
+    Texture2DArray<float> shadowTexture = ResourceDescriptorHeap[shadowTextureDescriptorIndex];
     float normalScale = 1.0f;
     const float firstTexel = shadowTexelWorld.x;
     const float cascadeTexel = shadowTexelWorld[cascade];

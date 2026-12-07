@@ -130,16 +130,22 @@ namespace Engine
 		constexpr double GPU_MAX_CYCLE_WRAPS = 131072.0;
 	}
 
-	bool ParticleRenderer::initialize(DX12Device& device, const DX12Fence& fence)
+	bool ParticleRenderer::initialize(DX12Device& device, const DX12Fence& fence,
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps)
 	{
-		if (m_device != nullptr)
+		if (m_device != nullptr || device.get() == nullptr
+			|| &TextureManager::instance().getShaderVisibleDescriptorHeaps() != &descriptorHeaps
+			|| !descriptorHeaps.samplerHeap().isShaderVisible()
+			|| descriptorHeaps.samplerHeap().get() == nullptr
+			|| descriptorHeaps.samplerHeap().get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
 		{
-			LOG_ERROR("[ParticleEffect] Particle renderer is already initialized.");
+			LOG_ERROR("[ParticleEffect] Invalid particle renderer initialization or shared descriptor heaps.");
 			return false;
 		}
 
 		m_device = &device;
 		m_fence = &fence;
+		m_descriptorHeaps = &descriptorHeaps;
 		D3D12_INDIRECT_ARGUMENT_DESC argument{};
 		argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
 		const D3D12_COMMAND_SIGNATURE_DESC signature{
@@ -166,6 +172,27 @@ namespace Engine
 				return false;
 			}
 		}
+		m_particleSampler = descriptorHeaps.samplerHeap().allocate();
+		if (!m_particleSampler || !m_particleSampler->gpu)
+		{
+			LOG_ERROR("[ParticleEffect] Failed to allocate the shared particle sampler.");
+			if (m_particleSampler && !descriptorHeaps.samplerHeap().release(m_particleSampler->cpu.index))
+				LOG_ERROR("[ParticleEffect] Failed to release an invalid sampler allocation.");
+			m_particleSampler.reset();
+			static_cast<void>(finalize());
+			return false;
+		}
+		m_particleSamplerIndex = m_particleSampler->gpu->index;
+		const D3D12_SAMPLER_DESC particleSampler{
+			.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.MaxLOD = 0.0f,
+		};
+		device.get()->CreateSampler(&particleSampler, m_particleSampler->cpu.native);
 		return true;
 	}
 
@@ -244,6 +271,17 @@ namespace Engine
 			pipeline.finalize();
 		for (auto& signature : m_sortedSignatures)
 			signature.Reset();
+		if (m_particleSampler)
+		{
+			if (m_descriptorHeaps == nullptr
+				|| !m_descriptorHeaps->samplerHeap().release(m_particleSampler->cpu.index))
+			{
+				LOG_ERROR("[ParticleEffect] Failed to release the shared particle sampler.");
+				return false;
+			}
+			m_particleSampler.reset();
+			m_particleSamplerIndex = 0;
+		}
 		m_sortedStaging = {};
 		m_gpuDrawSignature.Reset();
 		m_gpuEmitterStates.clear();
@@ -279,6 +317,7 @@ namespace Engine
 		m_frameNumber = 0;
 		m_device = nullptr;
 		m_fence = nullptr;
+		m_descriptorHeaps = nullptr;
 		ParticleRenderSubmissionQueue::instance().setGpuSortingSupported(false);
 		ParticleRenderSubmissionQueue::instance().clear();
 		return succeeded;
@@ -335,28 +374,10 @@ namespace Engine
 		viewProjectionConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		viewProjectionConstants.Constants = { 0, 0, 16 };
 		viewProjectionConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		D3D12_DESCRIPTOR_RANGE textureRange{};
-		textureRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		textureRange.NumDescriptors = 1;
-		textureRange.BaseShaderRegister = 0;
-		textureRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-		D3D12_ROOT_PARAMETER textureTable{};
-		textureTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		textureTable.DescriptorTable = { 1, &textureRange };
-		textureTable.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_PARAMETER appearanceConstants{};
 		appearanceConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		appearanceConstants.Constants = { 1, 0, 1 };
+		appearanceConstants.Constants = { 1, 0, 8 };
 		appearanceConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		D3D12_DESCRIPTOR_RANGE depthRange{};
-		depthRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		depthRange.NumDescriptors = 1;
-		depthRange.BaseShaderRegister = 1;
-		depthRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-		D3D12_ROOT_PARAMETER depthTable{};
-		depthTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		depthTable.DescriptorTable = { 1, &depthRange };
-		depthTable.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_PARAMETER depthConstants{};
 		depthConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		depthConstants.Constants = { 2, 0, 28 };
@@ -365,31 +386,10 @@ namespace Engine
 		softConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		softConstants.Constants = { 3, 0, 1 };
 		softConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		std::array<D3D12_DESCRIPTOR_RANGE, 3> auxiliaryRanges{};
-		std::array<D3D12_ROOT_PARAMETER, 3> auxiliaryTables{};
-		for (std::size_t index = 0; index < auxiliaryTables.size(); ++index)
-		{
-			auxiliaryRanges[index].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-			auxiliaryRanges[index].NumDescriptors = 1;
-			auxiliaryRanges[index].BaseShaderRegister = static_cast<UINT>(index + 2);
-			auxiliaryRanges[index].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-			auxiliaryTables[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			auxiliaryTables[index].DescriptorTable = { 1, &auxiliaryRanges[index] };
-			auxiliaryTables[index].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		}
 		D3D12_ROOT_PARAMETER distortionConstants{};
 		distortionConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		distortionConstants.Constants = { 4, 0, 1 };
 		distortionConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		D3D12_DESCRIPTOR_RANGE sceneRange{};
-		sceneRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		sceneRange.NumDescriptors = 1;
-		sceneRange.BaseShaderRegister = 5;
-		sceneRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-		D3D12_ROOT_PARAMETER sceneTable{};
-		sceneTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		sceneTable.DescriptorTable = { 1, &sceneRange };
-		sceneTable.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_PARAMETER refractionConstants{};
 		refractionConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		refractionConstants.Constants = { 5, 0, 1 };
@@ -398,36 +398,25 @@ namespace Engine
 		quadInstanceBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		quadInstanceBuffer.Descriptor.ShaderRegister = 7;
 		quadInstanceBuffer.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		const std::array rootParameters{ viewProjectionConstants, textureTable, appearanceConstants,
-			depthTable, depthConstants, softConstants, auxiliaryTables[0], auxiliaryTables[1],
-			auxiliaryTables[2], distortionConstants, sceneTable, refractionConstants, quadInstanceBuffer };
-		D3D12_STATIC_SAMPLER_DESC sampler{};
-		sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-		sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sampler.MaxAnisotropy = 1;
-		sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-		sampler.MaxLOD = 0.0f;
-		sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		const std::array samplers{ sampler };
+		const std::array rootParameters{ viewProjectionConstants, appearanceConstants, depthConstants,
+			softConstants, distortionConstants, refractionConstants, quadInstanceBuffer };
 		const DX12GraphicsPipelineConfig config{
 			.vertexShader = &vertexShader,
 			.pixelShader = &pixelShader,
 			.inputLayout = {},
 			.rootParameters = rootParameters,
-			.staticSamplers = samplers,
 			.depthStencilFormat = DXGI_FORMAT_D32_FLOAT,
 			.enableAlphaBlend = true,
 			.enableDepthWrite = false,
 			.cullMode = D3D12_CULL_MODE_NONE,
+			.enableDirectResourceHeapIndexing = true,
+			.enableDirectSamplerHeapIndexing = true,
 		};
 		DX12GraphicsPipelineConfig meshConfig = config;
 		meshConfig.vertexShader = &meshVertexShader;
 		meshConfig.inputLayout = meshInputLayout;
 		meshConfig.rootParameters = std::span(rootParameters).first(rootParameters.size() - 1);
 
-		D3D12_ROOT_PARAMETER gpuTextureTable = textureTable;
 		D3D12_ROOT_PARAMETER gpuParticleBuffer{};
 		gpuParticleBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		gpuParticleBuffer.Descriptor.ShaderRegister = 6;
@@ -443,7 +432,7 @@ namespace Engine
 		D3D12_ROOT_PARAMETER gpuDrawData = gpuParticleBuffer;
 		gpuDrawData.Descriptor.ShaderRegister = 8;
 		const std::array gpuRootParameters{
-			viewProjectionConstants, gpuTextureTable, appearanceConstants, gpuParticleBuffer,
+			viewProjectionConstants, appearanceConstants, gpuParticleBuffer,
 			gpuWorldConstants, gpuDrawConstants, gpuDrawData };
 		DX12GraphicsPipelineConfig gpuConfig = config;
 		gpuConfig.vertexShader = &gpuVertexShader;
@@ -531,15 +520,12 @@ namespace Engine
 			if (!sortPipeline.initialize(*m_device->get(), sortShader, sortRoots))
 				return false;
 
-			const D3D12_DESCRIPTOR_RANGE sortedTextureRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0 };
-			D3D12_ROOT_PARAMETER sortedTextureTable = textureTable;
-			sortedTextureTable.DescriptorTable.pDescriptorRanges = &sortedTextureRange;
-			const std::array sortedRoots{ viewProjectionConstants, depthTable, sceneTable,
+			const std::array sortedRoots{ viewProjectionConstants,
 				rootDescriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, D3D12_SHADER_VISIBILITY_PIXEL),
-				sortedTextureTable, constants(10, 16), rootDescriptor(srv, 9, D3D12_SHADER_VISIBILITY_VERTEX),
+				constants(10, 16), rootDescriptor(srv, 9, D3D12_SHADER_VISIBILITY_VERTEX),
 				constants(9, 4), rootDescriptor(srv, 10), rootDescriptor(srv, 11),
 				rootDescriptor(srv, 12), rootDescriptor(srv, 13), constants(12, 1),
-				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX) };
+				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX), constants(1, 8) };
 			DX12GraphicsPipelineConfig sortedConfig = config;
 			sortedConfig.vertexShader = &sortedVertexShader;
 			sortedConfig.pixelShader = &sortedPixelShader;
@@ -551,11 +537,11 @@ namespace Engine
 				D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL };
 			std::array<D3D12_INDIRECT_ARGUMENT_DESC, 4> arguments{};
 			arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
-			arguments[0].ShaderResourceView.RootParameterIndex = 6;
+			arguments[0].ShaderResourceView.RootParameterIndex = 3;
 			arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-			arguments[1].Constant = { 7, 0, 4 };
+			arguments[1].Constant = { 4, 0, 4 };
 			arguments[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
-			arguments[2].ShaderResourceView.RootParameterIndex = 13;
+			arguments[2].ShaderResourceView.RootParameterIndex = 10;
 			arguments[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
 			const D3D12_COMMAND_SIGNATURE_DESC signature{ sizeof(ParticleCommand),
 				static_cast<UINT>(arguments.size()), arguments.data(), 0 };
@@ -884,7 +870,8 @@ namespace Engine
 		auto& textureManager = TextureManager::instance();
 		const Texture* const white = textureManager.get(textureManager.getWhiteTexture());
 		const TextureResourceInfo* const whiteInfo = white ? white->getResourceInfo() : nullptr;
-		if (whiteInfo == nullptr)
+		if (whiteInfo == nullptr || whiteInfo->srvIndex
+			>= textureManager.getDescriptorHeap().getCapacity())
 		{
 			LOG_ERROR("[ParticleEffect] Default particle texture is unavailable.");
 			return false;
@@ -892,7 +879,7 @@ namespace Engine
 		m_batches.clear();
 		m_resolvedVisuals.clear();
 		m_meshInstances.clear();
-		const auto appendBand = [this, sorted, texture = whiteInfo->srv](const ParticleBlendMode blendMode, const float depth,
+		const auto appendBand = [this, sorted, texture = whiteInfo->srvIndex](const ParticleBlendMode blendMode, const float depth,
 			const QuadInstance& instance)
 			{
 				constexpr std::uint32_t bandAppearance = 2;
@@ -903,6 +890,7 @@ namespace Engine
 					m_batches.push_back({ .texture = texture, .blendMode = blendMode,
 						.appearance = bandAppearance, .firstInstance = static_cast<std::uint32_t>(m_quadInstances.size()),
 						.depth = depth });
+					m_batches.back().auxiliaryTextures.fill(texture);
 				}
 				m_quadInstances.push_back(instance);
 				++m_batches.back().instanceCount;
@@ -1002,8 +990,8 @@ namespace Engine
 					[visual](const ResolvedVisual& item) { return item.visual == visual; });
 				if (resolved == m_resolvedVisuals.end())
 				{
-					ResolvedVisual item{ visual, whiteInfo->srv, 1, 1, false, true };
-					item.auxiliaryTextures.fill(whiteInfo->srv);
+					ResolvedVisual item{ visual, whiteInfo->srvIndex, 1, 1, false, true };
+					item.auxiliaryTextures.fill(whiteInfo->srvIndex);
 					if (visual)
 					{
 						if (!visual->meshPath.empty())
@@ -1038,7 +1026,7 @@ namespace Engine
 				const float uvDistortion = visual ? visual->uvDistortion : 0.0f;
 				const float refractionPixels = visual ? visual->refractionPixels : 0.0f;
 				if (m_batches.empty() || (sorted && m_batches.back().depth != draw.depth)
-					|| m_batches.back().texture.ptr != resolved->texture.ptr
+					|| m_batches.back().texture != resolved->texture
 					|| m_batches.back().blendMode != blendMode || m_batches.back().appearance != appearance
 					|| m_batches.back().softDistance != softDistance
 					|| m_batches.back().textureFlags != resolved->textureFlags
@@ -1047,7 +1035,7 @@ namespace Engine
 					|| m_batches.back().mesh != resolved->mesh
 					|| !std::equal(m_batches.back().auxiliaryTextures.begin(),
 						m_batches.back().auxiliaryTextures.end(), resolved->auxiliaryTextures.begin(),
-						[](auto a, auto b) { return a.ptr == b.ptr; }))
+						[](auto a, auto b) { return a == b; }))
 				{
 					DrawBatch batch{ .texture = resolved->texture, .blendMode = blendMode,
 						.appearance = appearance, .softDistance = softDistance,
@@ -1226,7 +1214,8 @@ namespace Engine
 				[](const auto& emitter) { return emitter.settings.refractionPixels != 0.0f; }));
 		if (usesSoftParticles && (!sceneDepth || !sceneDepth->resource || !sceneDepth->resource->get()
 			|| sceneDepth->resource->getCurrentState() != D3D12_RESOURCE_STATE_DEPTH_WRITE
-			|| sceneDepth->readOnlyDsv.ptr == 0 || sceneDepth->srv.ptr == 0
+			|| sceneDepth->readOnlyDsv.ptr == 0
+			|| sceneDepth->srvIndex >= TextureManager::instance().getDescriptorHeap().getCapacity()
 			|| !isFinite(sceneDepth->inverseViewProjection)
 			|| !std::isfinite(viewport.TopLeftX) || !std::isfinite(viewport.TopLeftY)
 			|| !std::isfinite(viewport.Width) || !std::isfinite(viewport.Height)
@@ -1283,8 +1272,8 @@ namespace Engine
 			return false;
 
 		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
-		ID3D12DescriptorHeap* const heap = textureManager.getDescriptorHeap().get();
-		if (native == nullptr || heap == nullptr)
+		if (native == nullptr
+			|| !textureManager.getShaderVisibleDescriptorHeaps().bind(*native))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to bind particle pipeline.");
 			return false;
@@ -1325,7 +1314,6 @@ namespace Engine
 		native->RSSetViewports(1, &viewport);
 		native->RSSetScissorRects(1, &scissor);
 		native->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		native->SetDescriptorHeaps(1, &heap);
 		struct CurveRecordingGuard
 		{
 			std::span<const ParticleGpuEmitterSubmission> submissions;
@@ -1510,8 +1498,8 @@ namespace Engine
 			const std::array camera{ Vector4(right.x, right.y, right.z, 0), Vector4(up.x, up.y, up.z, 0),
 				depthConstants.forward, Vector4(cameraPosition.x, cameraPosition.y, cameraPosition.z, 0) };
 			if (!recordSorted(frameIndex, targetFormat, viewProjection, std::as_bytes(std::span(&depthConstants, 1)),
-				camera, whiteInfo->srv, usesSoftParticles ? sceneDepth->srv : whiteInfo->srv,
-				usesRefraction ? m_sceneCopyViews[frameIndex]->gpu->native : whiteInfo->srv))
+				camera, whiteInfo->srvIndex, usesSoftParticles ? sceneDepth->srvIndex : whiteInfo->srvIndex,
+				usesRefraction ? m_sceneCopyViews[frameIndex]->gpu->index : whiteInfo->srvIndex))
 				return false;
 		}
 		else
@@ -1531,22 +1519,20 @@ namespace Engine
 					if (!pipeline->bind(commandList))
 						return false;
 					native->SetGraphicsRoot32BitConstants(0, 16, &viewProjection._11, 0);
-					native->SetGraphicsRootDescriptorTable(3, usesSoftParticles ? sceneDepth->srv : whiteInfo->srv);
-					native->SetGraphicsRoot32BitConstants(4, 28, &depthConstants, 0);
-					native->SetGraphicsRootDescriptorTable(10, usesRefraction
-						? m_sceneCopyViews[frameIndex]->gpu->native : whiteInfo->srv);
+					native->SetGraphicsRoot32BitConstants(2, 28, &depthConstants, 0);
 					boundPipeline = pipeline;
 				}
-				native->SetGraphicsRootDescriptorTable(1, batch.texture);
 				const std::uint32_t appearance = batch.appearance | (static_cast<std::uint32_t>(batch.blendMode) << 8)
 					| (batch.textureFlags << 16);
-				native->SetGraphicsRoot32BitConstants(2, 1, &appearance, 0);
-				native->SetGraphicsRoot32BitConstants(5, 1, &batch.softDistance, 0);
-				for (std::size_t index = 0; index < batch.auxiliaryTextures.size(); ++index)
-					native->SetGraphicsRootDescriptorTable(static_cast<UINT>(6 + index),
-						batch.auxiliaryTextures[index].ptr ? batch.auxiliaryTextures[index] : whiteInfo->srv);
-				native->SetGraphicsRoot32BitConstants(9, 1, &batch.uvDistortion, 0);
-				native->SetGraphicsRoot32BitConstants(11, 1, &batch.refractionPixels, 0);
+				const std::array appearanceConstants{ appearance, m_particleSamplerIndex, batch.texture,
+					usesSoftParticles ? sceneDepth->srvIndex : whiteInfo->srvIndex,
+					batch.auxiliaryTextures[0], batch.auxiliaryTextures[1], batch.auxiliaryTextures[2],
+					usesRefraction ? m_sceneCopyViews[frameIndex]->gpu->index : whiteInfo->srvIndex };
+				native->SetGraphicsRoot32BitConstants(1, static_cast<UINT>(appearanceConstants.size()),
+					appearanceConstants.data(), 0);
+				native->SetGraphicsRoot32BitConstants(3, 1, &batch.softDistance, 0);
+				native->SetGraphicsRoot32BitConstants(4, 1, &batch.uvDistortion, 0);
+				native->SetGraphicsRoot32BitConstants(5, 1, &batch.refractionPixels, 0);
 				if (meshBatch)
 				{
 					if (!batch.mesh->vertexBuffer || batch.instanceCount == 0)
@@ -1568,7 +1554,7 @@ namespace Engine
 				{
 					const auto instanceAddress = quadInstanceBuffer.getGpuVirtualAddress()
 						+ static_cast<std::uint64_t>(batch.firstInstance) * sizeof(QuadInstance);
-					native->SetGraphicsRootShaderResourceView(12, instanceAddress);
+					native->SetGraphicsRootShaderResourceView(6, instanceAddress);
 					native->DrawInstanced(QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0);
 				}
 			}
@@ -1578,7 +1564,7 @@ namespace Engine
 				for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
 				{
 					const GpuEmitterBuffers& buffers = *m_gpuEmitterStates.at(emitter.id)->buffers;
-					D3D12_GPU_DESCRIPTOR_HANDLE texture = whiteInfo->srv;
+					std::uint32_t texture = whiteInfo->srvIndex;
 					if (!resolveTexture(emitter.settings.texturePath, TextureColorSpace::SRGB, texture))
 						continue;
 					const std::size_t blendIndex = static_cast<std::size_t>(emitter.settings.blendMode);
@@ -1609,12 +1595,15 @@ namespace Engine
 						Vector4(right.x, right.y, right.z, worldScale),
 						Vector4(up.x, up.y, up.z, 0.0f),
 					};
-					native->SetGraphicsRootDescriptorTable(1, texture);
-					native->SetGraphicsRoot32BitConstants(2, 1, &appearance, 0);
-					native->SetGraphicsRootShaderResourceView(3, buffers.particles.get()->GetGPUVirtualAddress());
-					native->SetGraphicsRoot32BitConstants(4, 16, &emitter.worldMatrix._11, 0);
-					native->SetGraphicsRoot32BitConstants(5, 12, &drawConstants, 0);
-					native->SetGraphicsRootShaderResourceView(6, buffers.drawData.get()->GetGPUVirtualAddress());
+					const std::array appearanceConstants{ appearance, m_particleSamplerIndex, texture,
+						whiteInfo->srvIndex, whiteInfo->srvIndex, whiteInfo->srvIndex,
+						whiteInfo->srvIndex, whiteInfo->srvIndex };
+					native->SetGraphicsRoot32BitConstants(1, static_cast<UINT>(appearanceConstants.size()),
+						appearanceConstants.data(), 0);
+					native->SetGraphicsRootShaderResourceView(2, buffers.particles.get()->GetGPUVirtualAddress());
+					native->SetGraphicsRoot32BitConstants(3, 16, &emitter.worldMatrix._11, 0);
+					native->SetGraphicsRoot32BitConstants(4, 12, &drawConstants, 0);
+					native->SetGraphicsRootShaderResourceView(5, buffers.drawData.get()->GetGPUVirtualAddress());
 					native->ExecuteIndirect(m_gpuDrawSignature.Get(), 1, buffers.drawData.get(), 0, nullptr, 0);
 					++m_gpuEmitterDrawCount;
 				}
@@ -1677,8 +1666,8 @@ namespace Engine
 
 	bool ParticleRenderer::recordSorted(const std::uint32_t frameIndex, const DXGI_FORMAT format,
 		const Matrix& viewProjection, const std::span<const std::byte> depthConstants,
-		const std::array<Vector4, 4>& camera, const D3D12_GPU_DESCRIPTOR_HANDLE white,
-		const D3D12_GPU_DESCRIPTOR_HANDLE depth, const D3D12_GPU_DESCRIPTOR_HANDLE scene)
+		const std::array<Vector4, 4>& camera, const std::uint32_t white,
+		const std::uint32_t depth, const std::uint32_t scene)
 	{
 		// The signature consumes the first 48 bytes. Compute uses the remaining bytes as the stable sort key.
 		static_assert(sizeof(ParticleCommand) == 56 && offsetof(ParticleCommand, draw) == 32
@@ -1691,17 +1680,10 @@ namespace Engine
 		auto& list = m_commandLists[frameIndex];
 		auto& native = *list.getForRecording();
 		auto& device = *m_device->get();
-		auto& heap = TextureManager::instance().getDescriptorHeap();
-		const auto heapStart = heap.get()->GetGPUDescriptorHandleForHeapStart();
-		const auto increment = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-		const auto descriptorIndex = [&](const D3D12_GPU_DESCRIPTOR_HANDLE handle)
-			{
-				return static_cast<std::uint32_t>(((handle.ptr ? handle.ptr : white.ptr) - heapStart.ptr) / increment);
-			};
 		const auto materialFor = [&](const DrawBatch& batch) -> ParticleMaterial
 			{
-				return { { descriptorIndex(batch.texture), descriptorIndex(batch.auxiliaryTextures[0]),
-					descriptorIndex(batch.auxiliaryTextures[1]), descriptorIndex(batch.auxiliaryTextures[2]) },
+				return { { batch.texture, batch.auxiliaryTextures[0],
+					batch.auxiliaryTextures[1], batch.auxiliaryTextures[2] },
 					batch.appearance | (static_cast<std::uint32_t>(batch.blendMode) << 8) | (batch.textureFlags << 16),
 					batch.softDistance, batch.uvDistortion, batch.refractionPixels };
 			};
@@ -1800,8 +1782,12 @@ namespace Engine
 				if (buffers->trails.get())
 				{
 					for (std::size_t mode = 0; mode < BLEND_MODE_COUNT; ++mode)
-						materials.push_back(materialFor({ .texture = white, .blendMode = static_cast<ParticleBlendMode>(mode),
-							.appearance = 2 }));
+					{
+						DrawBatch trailBatch{ .texture = white, .blendMode = static_cast<ParticleBlendMode>(mode),
+							.appearance = 2 };
+						trailBatch.auxiliaryTextures.fill(white);
+						materials.push_back(materialFor(trailBatch));
+					}
 					count += settings.maxParticles * GPU_TRAIL_POINTS;
 				}
 			}
@@ -1927,18 +1913,19 @@ namespace Engine
 		if (!m_sortedPipelines[pipeline].bind(list))
 			return false;
 		native.SetGraphicsRoot32BitConstants(0, 16, &viewProjection._11, 0);
-		native.SetGraphicsRootDescriptorTable(1, depth);
-		native.SetGraphicsRootDescriptorTable(2, scene);
-		native.SetGraphicsRootConstantBufferView(3, uploadAddress);
-		native.SetGraphicsRootDescriptorTable(4, heapStart);
-		native.SetGraphicsRoot32BitConstants(5, 16, camera.data(), 0);
+		native.SetGraphicsRootConstantBufferView(1, uploadAddress);
+		native.SetGraphicsRoot32BitConstants(2, 16, camera.data(), 0);
 		const auto meshAddress = m_meshInstances.empty() ? uploadAddress
 			: m_meshInstanceBuffers[frameIndex].getGpuVirtualAddress();
-		native.SetGraphicsRootShaderResourceView(8, meshAddress);
-		native.SetGraphicsRootShaderResourceView(9, uploadAddress + materialsOffset);
-		native.SetGraphicsRootShaderResourceView(10, emitterBytes.empty() ? uploadAddress : uploadAddress + emittersOffset);
-		native.SetGraphicsRootShaderResourceView(11, frameBytes.empty() ? uploadAddress : uploadAddress + framesOffset);
-		native.SetGraphicsRoot32BitConstant(12, pipeline == 0 ? 1u : 0u, 0);
+		native.SetGraphicsRootShaderResourceView(5, meshAddress);
+		native.SetGraphicsRootShaderResourceView(6, uploadAddress + materialsOffset);
+		native.SetGraphicsRootShaderResourceView(7, emitterBytes.empty() ? uploadAddress : uploadAddress + emittersOffset);
+		native.SetGraphicsRootShaderResourceView(8, frameBytes.empty() ? uploadAddress : uploadAddress + framesOffset);
+		native.SetGraphicsRoot32BitConstant(9, pipeline == 0 ? 1u : 0u, 0);
+		const std::array appearanceConstants{ 0u, m_particleSamplerIndex, white, depth,
+			white, white, white, scene };
+		native.SetGraphicsRoot32BitConstants(11, static_cast<UINT>(appearanceConstants.size()),
+			appearanceConstants.data(), 0);
 		native.ExecuteIndirect(m_sortedSignatures[pipeline].Get(), capacity, frame.commands.get(), 0, frame.count.get(), 0);
 		m_frameUsesSort[frameIndex] = true;
 		m_batches.clear();
@@ -2250,7 +2237,7 @@ namespace Engine
 	}
 
 	bool ParticleRenderer::resolveTexture(const std::filesystem::path& path, const TextureColorSpace colorSpace,
-		D3D12_GPU_DESCRIPTOR_HANDLE& texture, std::uint32_t* const width, std::uint32_t* const height)
+		std::uint32_t& texture, std::uint32_t* const width, std::uint32_t* const height)
 	{
 		if (path.empty())
 			return true;
@@ -2276,7 +2263,8 @@ namespace Engine
 		}
 		const Texture* const loaded = manager.get(handle);
 		const TextureResourceInfo* const info = loaded ? loaded->getResourceInfo() : nullptr;
-		if (info == nullptr || info->type != TextureType::Texture2D || info->width == 0 || info->height == 0)
+		if (info == nullptr || info->srvIndex >= manager.getDescriptorHeap().getCapacity()
+			|| info->type != TextureType::Texture2D || info->width == 0 || info->height == 0)
 		{
 			LOG_ERROR("[ParticleEffect] Particle texture could not be loaded as a 2D texture: {}",
 				String::fromWide(path.c_str()).c_str());
@@ -2284,7 +2272,7 @@ namespace Engine
 			ParticleRenderSubmissionQueue::instance().setResourceFailed(path, kind, true);
 			return false;
 		}
-		texture = info->srv;
+		texture = info->srvIndex;
 		if (width) *width = info->width;
 		if (height) *height = info->height;
 		cache[path] = handle;

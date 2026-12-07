@@ -6,23 +6,29 @@
 #include <OpenColorIO\OpenColorIO.h>
 #include <cctype>
 #include <limits>
+#include <span>
+#include <unordered_set>
 
 namespace Engine
 {
 	namespace
 	{
 		namespace OCIO = OCIO_NAMESPACE;
+		constexpr std::uint32_t MAX_BINDLESS_LUTS = 38;
 
 		constexpr std::string_view WRAPPER = R"(
-cbuffer PostFrame : register(b0) { float4 sourceViewport; float4 targetViewport; uint exposureMode; };
-Texture2D<float4> postInput : register(t0);
-SamplerState postSourceSampler : register(s0);
-SamplerState postPointSampler : register(s1);
+cbuffer PostFrame : register(b0) {
+    float4 sourceViewport; float4 targetViewport; uint exposureMode;
+    uint sourceDescriptorIndex; uint secondaryDescriptorIndex; uint tertiaryDescriptorIndex;
+    uint samplerDescriptorIndex; uint pointSamplerDescriptorIndex;
+};
+StructuredBuffer<uint> ocioDescriptorIndices : register(t0, space1);
 )";
 		constexpr std::string_view ENTRY = R"(
 float4 psMain(float4 position : SV_Position) : SV_Target0
 {
     float4 color;
+    Texture2D<float4> postInput = ResourceDescriptorHeap[sourceDescriptorIndex];
     if (all(sourceViewport == targetViewport))
         color = postInput.Load(int3(int2(position.xy), 0));
     else
@@ -34,7 +40,8 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
         float2 last = min(dimensions - 0.5f, max(first, floor(sourceViewport.xy + sourceViewport.zw) - 0.5f));
         float2 uv = (position.xy - targetViewport.xy) / targetViewport.zw;
         float2 mapped = clamp(sourceViewport.xy + uv * sourceViewport.zw, first, last);
-        color = postInput.SampleLevel(postSourceSampler, mapped / dimensions, 0);
+        SamplerState sourceSampler = SamplerDescriptorHeap[samplerDescriptorIndex];
+        color = postInput.SampleLevel(sourceSampler, mapped / dimensions, 0);
     }
     return postOcioTransform(color);
 }
@@ -59,37 +66,117 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
 			return true;
 		}
 
-		void replaceIdentifier(std::string& text, const std::string& name, const std::string_view replacement)
+		bool containsIdentifier(const std::string_view text, const std::string_view name)
 		{
 			const auto isIdentifierChar = [](const char value)
 				{
 					return std::isalnum(static_cast<unsigned char>(value)) || value == '_';
 				};
 			std::size_t position = 0;
-			while ((position = text.find(name, position)) != std::string::npos)
+			while ((position = text.find(name, position)) != std::string_view::npos)
 			{
 				const std::size_t end = position + name.size();
 				if ((position == 0 || !isIdentifierChar(text[position - 1]))
 					&& (end == text.size() || !isIdentifierChar(text[end])))
-				{
-					text.replace(position, name.size(), replacement);
-					position += replacement.size();
-				}
-				else
-					position = end;
+					return true;
+				position = end;
 			}
+			return false;
+		}
+
+		struct OcioBindlessBinding
+		{
+			std::string textureType;
+			std::string textureName;
+			std::uint32_t resourceSlot = 0;
+			std::string samplerName;
+			std::uint32_t samplerSlot = 0;
+		};
+
+		bool injectBindlessResources(std::string& shader, const std::span<const OcioBindlessBinding> bindings)
+		{
+			struct FunctionBody
+			{
+				std::size_t open = 0;
+				std::size_t close = 0;
+			};
+			std::vector<FunctionBody> functions;
+			std::vector<std::pair<std::size_t, bool>> scopes;
+			std::size_t depth = 0;
+			for (std::size_t index = 0; index < shader.size(); ++index)
+			{
+				if (shader[index] == '/' && index + 1 < shader.size() && shader[index + 1] == '/')
+				{
+					index = shader.find('\n', index + 2);
+					if (index == std::string::npos)
+						break;
+					continue;
+				}
+				if (shader[index] == '/' && index + 1 < shader.size() && shader[index + 1] == '*')
+				{
+					const auto end = shader.find("*/", index + 2);
+					if (end == std::string::npos)
+						return false;
+					index = end + 1;
+					continue;
+				}
+				if (shader[index] == '{')
+				{
+					std::size_t previous = index;
+					while (previous > 0 && std::isspace(static_cast<unsigned char>(shader[previous - 1])))
+						--previous;
+					const bool function = depth == 0 && previous > 0 && shader[previous - 1] == ')';
+					scopes.emplace_back(index, function);
+					++depth;
+				}
+				else if (shader[index] == '}' && depth > 0)
+				{
+					const auto [open, function] = scopes.back();
+					scopes.pop_back();
+					--depth;
+					if (function)
+						functions.push_back({ open, index });
+				}
+			}
+			if (depth != 0 || !scopes.empty())
+				return false;
+
+			std::vector<std::pair<std::size_t, std::string>> declarations;
+			for (const auto& function : functions)
+			{
+				const std::string_view body(shader.data() + function.open + 1,
+					function.close - function.open - 1);
+				std::string localDeclarations;
+				std::unordered_set<std::string> declared;
+				for (const auto& binding : bindings)
+				{
+					if (containsIdentifier(body, binding.textureName) && declared.insert(binding.textureName).second)
+						localDeclarations += "\n  " + binding.textureType + "<float4> " + binding.textureName
+							+ " = ResourceDescriptorHeap[ocioDescriptorIndices["
+							+ std::to_string(binding.resourceSlot) + "]];";
+					if (containsIdentifier(body, binding.samplerName) && declared.insert(binding.samplerName).second)
+						localDeclarations += "\n  SamplerState " + binding.samplerName
+							+ " = SamplerDescriptorHeap[ocioDescriptorIndices["
+							+ std::to_string(MAX_BINDLESS_LUTS + binding.samplerSlot) + "]];";
+				}
+				if (!localDeclarations.empty())
+					declarations.emplace_back(function.open + 1, std::move(localDeclarations));
+			}
+			for (auto iterator = declarations.rbegin(); iterator != declarations.rend(); ++iterator)
+				shader.insert(iterator->first, iterator->second);
+			return !declarations.empty() || bindings.empty();
 		}
 
 		bool appendTexture(std::string& shader, PostProcessOcioDescription& description,
 			const char* textureName, const char* samplerName, const float* values,
 			const PostProcessOcioTextureDimension dimension, const std::uint32_t width,
 			const std::uint32_t height, const std::uint32_t depth, const std::uint32_t channels,
-			const OCIO::Interpolation interpolation)
+			const OCIO::Interpolation interpolation, std::vector<OcioBindlessBinding>& bindings)
 		{
 			if (!textureName || !samplerName || !values || !identifier(textureName) || !identifier(samplerName)
 				|| width == 0 || height == 0 || depth == 0 || (channels != 1 && channels != 3)
 				|| (interpolation != OCIO::INTERP_LINEAR && interpolation != OCIO::INTERP_NEAREST)
-				|| description.textures.size() >= 38)
+				|| description.textures.size() >= MAX_BINDLESS_LUTS)
 				return false;
 			if ((dimension == PostProcessOcioTextureDimension::Texture1D
 				&& (height != 1 || depth != 1 || width > D3D12_REQ_TEXTURE1D_U_DIMENSION))
@@ -108,22 +195,22 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
 			const std::string sampler(samplerName);
 			const char* const type = dimension == PostProcessOcioTextureDimension::Texture1D ? "Texture1D"
 				: dimension == PostProcessOcioTextureDimension::Texture2D ? "Texture2D" : "Texture3D";
-			const std::uint32_t slot = static_cast<std::uint32_t>(description.textures.size() + 1);
+			const bool linear = interpolation == OCIO::INTERP_LINEAR;
+			const std::uint32_t resourceSlot = static_cast<std::uint32_t>(description.textures.size());
+			const std::uint32_t samplerSlot = linear ? 0u : 1u;
 			const std::string declaration = std::string(type) + " " + texture + ";";
-			if (!replaceDeclaration(shader, declaration,
-				std::string(type) + " " + texture + " : register(t" + std::to_string(slot) + ");")
+			if (!replaceDeclaration(shader, declaration, "")
 				|| !replaceDeclaration(shader, "SamplerState " + sampler + ";", ""))
 				return false;
-			const bool linear = interpolation == OCIO::INTERP_LINEAR;
-			replaceIdentifier(shader, sampler, linear ? "postSourceSampler" : "postPointSampler");
+			bindings.push_back({ type, texture, resourceSlot, sampler, samplerSlot });
 			auto& target = description.textures.emplace_back();
 			target.dimension = dimension;
 			target.width = width;
 			target.height = height;
 			target.depth = depth;
 			target.channels = channels;
-			target.textureRegister = slot;
-			target.samplerRegister = linear ? 0 : 1;
+			target.resourceIndexSlot = resourceSlot;
+			target.samplerIndexSlot = samplerSlot;
 			target.linearInterpolation = linear;
 			target.values.assign(values, values + static_cast<std::size_t>(count));
 			return true;
@@ -187,6 +274,8 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
 			candidate.assetPath.clear();
 			candidate.description = {};
 			candidate.description.stage = recipe.description.stage;
+			std::vector<OcioBindlessBinding> bindings;
+			bindings.reserve(shaderDescription->getNumTextures() + shaderDescription->getNum3DTextures());
 			for (unsigned index = 0; index < shaderDescription->getNumTextures(); ++index)
 			{
 				const char* textureName = nullptr;
@@ -207,7 +296,7 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
 						dimension == OCIO::GpuShaderCreator::TEXTURE_1D
 						? PostProcessOcioTextureDimension::Texture1D : PostProcessOcioTextureDimension::Texture2D,
 						width, height, 1, channels == OCIO::GpuShaderCreator::TEXTURE_RED_CHANNEL ? 1 : 3,
-						interpolation))
+						interpolation, bindings))
 				{
 					LOG_ERROR("[OCIO] Cannot bind a generated 1D/2D LUT.");
 					return false;
@@ -223,11 +312,16 @@ float4 psMain(float4 position : SV_Position) : SV_Target0
 				shaderDescription->get3DTexture(index, textureName, samplerName, size, interpolation);
 				shaderDescription->get3DTextureValues(index, values);
 				if (!appendTexture(shader, candidate.description, textureName, samplerName, values,
-					PostProcessOcioTextureDimension::Texture3D, size, size, size, 3, interpolation))
+					PostProcessOcioTextureDimension::Texture3D, size, size, size, 3, interpolation, bindings))
 				{
 					LOG_ERROR("[OCIO] Cannot bind a generated 3D LUT.");
 					return false;
 				}
+			}
+			if (!injectBindlessResources(shader, bindings))
+			{
+				LOG_ERROR("[OCIO] Cannot bind generated LUT variables to the descriptor-index buffer.");
+				return false;
 			}
 			const auto id = ObjectGUID::generate();
 			const auto directory = std::filesystem::current_path() / "Build\\OcioShaderStaging";

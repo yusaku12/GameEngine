@@ -8,7 +8,7 @@ float bloomLuminance(float3 color)
 
 float3 thresholdBloomSample(float2 pixel, float2 offset, float threshold)
 {
-    const float3 color = max(sampleInputOffset(pixel, offset), 0.0f);
+    const float3 color = max(sampleInputOffsetBindless(pixel, offset), 0.0f);
     return threshold < 0.0f || bloomLuminance(color) >= threshold ? color : 0.0f;
 }
 
@@ -21,18 +21,19 @@ float3 karisAverage(float3 a, float3 b, float3 c, float3 d)
     return (a * wa + b * wb + c * wc + d * wd) / max(wa + wb + wc + wd, 0.00001f);
 }
 
-float3 bloomTent(Texture2D<float4> image, float4 imageViewport, float2 pixel)
+float3 bloomTent(float4 imageViewport, float2 pixel)
 {
     return 0.25f * (
-        sampleViewport(image, imageViewport, pixel, float2(-0.5f, -0.5f)).rgb
-        + sampleViewport(image, imageViewport, pixel, float2(0.5f, -0.5f)).rgb
-        + sampleViewport(image, imageViewport, pixel, float2(-0.5f, 0.5f)).rgb
-        + sampleViewport(image, imageViewport, pixel, float2(0.5f, 0.5f)).rgb);
+        sampleSecondaryViewport(imageViewport, pixel, float2(-0.5f, -0.5f)).rgb
+        + sampleSecondaryViewport(imageViewport, pixel, float2(0.5f, -0.5f)).rgb
+        + sampleSecondaryViewport(imageViewport, pixel, float2(-0.5f, 0.5f)).rgb
+        + sampleSecondaryViewport(imageViewport, pixel, float2(0.5f, 0.5f)).rgb);
 }
 
 [numthreads(8, 8, 1)]
 void csBloomPrefilter(uint3 id : SV_DispatchThreadID)
 {
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     uint2 destination;
     float2 pixel;
     if (!postProcessPixel(id.xy, destination, pixel))
@@ -61,40 +62,43 @@ void csBloomPrefilter(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void csBloomDownsample(uint3 id : SV_DispatchThreadID)
 {
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     uint2 destination;
     float2 pixel;
     if (!postProcessPixel(id.xy, destination, pixel))
         return;
     const float2 direction = parameters[0].x < 0.5f ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
     const float radius = max(parameters[0].y, 0.0f);
-    float3 result = sampleInputOffset(pixel, 0.0f) * 0.2270270270f;
-    result += (sampleInputOffset(pixel, direction * (1.3846153846f * radius))
-        + sampleInputOffset(pixel, -direction * (1.3846153846f * radius))) * 0.3162162162f;
-    result += (sampleInputOffset(pixel, direction * (3.2307692308f * radius))
-        + sampleInputOffset(pixel, -direction * (3.2307692308f * radius))) * 0.0702702703f;
+    float3 result = sampleInputOffsetBindless(pixel, 0.0f) * 0.2270270270f;
+    result += (sampleInputOffsetBindless(pixel, direction * (1.3846153846f * radius))
+        + sampleInputOffsetBindless(pixel, -direction * (1.3846153846f * radius))) * 0.3162162162f;
+    result += (sampleInputOffsetBindless(pixel, direction * (3.2307692308f * radius))
+        + sampleInputOffsetBindless(pixel, -direction * (3.2307692308f * radius))) * 0.0702702703f;
     outputColor[destination] = float4(min(max(result, 0.0f), 65504.0f), 1.0f);
 }
 
 [numthreads(8, 8, 1)]
 void csBloomUpsample(uint3 id : SV_DispatchThreadID)
 {
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     uint2 destination;
     float2 pixel;
     if (!postProcessPixel(id.xy, destination, pixel))
         return;
-    const float3 high = loadInputColor(pixel).rgb;
-    const float3 low = bloomTent(secondaryColor, secondaryViewport, pixel);
+    const float3 high = loadInputColorBindless(pixel).rgb;
+    const float3 low = bloomTent(secondaryViewport, pixel);
     outputColor[destination] = float4(min(max(high + low * saturate(parameters[0].x), 0.0f), 65504.0f), 1.0f);
 }
 
 [numthreads(8, 8, 1)]
 void csBloomComposite(uint3 id : SV_DispatchThreadID)
 {
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     uint2 destination;
     float2 pixel;
     if (!postProcessPixel(id.xy, destination, pixel))
         return;
-    const float3 bloom = bloomTent(secondaryColor, secondaryViewport, pixel);
-    outputColor[destination] = float4(min(max(loadInputColor(pixel).rgb + bloom * parameters[0].x, 0.0f),
+    const float3 bloom = bloomTent(secondaryViewport, pixel);
+    outputColor[destination] = float4(min(max(loadInputColorBindless(pixel).rgb + bloom * parameters[0].x, 0.0f),
         65504.0f), 1.0f);
 }

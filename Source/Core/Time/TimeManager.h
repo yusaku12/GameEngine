@@ -41,12 +41,6 @@ namespace Engine
 		void resetSimulation() noexcept;
 
 		/**
-		 * @brief 時間を更新する（互換性維持）
-		 * 従来の update() は beginFrame() のエイリアス
-		 */
-		void update() { beginFrame(); }
-
-		/**
 		 * @brief 前フレームからの経過時間を取得する（タイムスケール適用後、float）
 		 * @return float 経過時間（秒）
 		 */
@@ -196,48 +190,6 @@ namespace Engine
 		void setMaxDeltaTime(float seconds) noexcept;
 		/** @brief Returns the configured frame-delta upper bound in seconds. */
 		float maxDeltaTime() const noexcept { return static_cast<float>(m_maxDeltaTime); }
-
-		/**
-		 * @brief getDeltaTime（従来互換）
-		 * @return float 経過時間（秒、タイムスケール適用後）
-		 * @deprecated deltaTime() を使用してください
-		 */
-		float getDeltaTime() const { return deltaTime(); }
-
-		/**
-		 * @brief getUnscaledDeltaTime（従来互換）
-		 * @return float 経過時間（秒、タイムスケール未適用）
-		 * @deprecated unscaledDeltaTime() を使用してください
-		 */
-		float getUnscaledDeltaTime() const { return unscaledDeltaTime(); }
-
-		/**
-		 * @brief getTotalTime（従来互換）
-		 * @return float 経過時間（秒）
-		 * @deprecated timeSinceStartup() を使用してください
-		 */
-		float getTotalTime() const { return timeSinceStartup(); }
-
-		/**
-		 * @brief getFrameRate（従来互換）
-		 * @return float 平均フレームレート
-		 * @deprecated averageFps() を使用してください
-		 */
-		float getFrameRate() const { return averageFps(); }
-
-		/**
-		 * @brief getFrameCount（従来互換）
-		 * @return uint64_t フレーム数
-		 * @deprecated frameCount() を使用してください
-		 */
-		uint64_t getFrameCount() const { return frameCount(); }
-
-		/**
-		 * @brief getTimeScale（従来互換）
-		 * @return float タイムスケール
-		 * @deprecated timeScale() を使用してください
-		 */
-		float getTimeScale() const { return timeScale(); }
 
 	private:
 

@@ -1,11 +1,23 @@
 ﻿#include "Pch.h"
 #include "Graphics\DirectX12\Resource\Descriptor.h"
+#include "Graphics\DirectX12\Command\Fence.h"
 #include "Core\Logging\Logger.h"
 
 namespace Engine
 {
-	bool DX12DescriptorHeap::initialize(ID3D12Device& device, const DX12DescriptorHeapConfig& config)
+	bool DX12DescriptorHeap::initialize(ID3D12Device& device, const DX12DescriptorHeapConfig& config,
+		const DX12Fence* const usageFence)
 	{
+		if (m_heap != nullptr && m_usageFence != nullptr)
+		{
+			const std::uint64_t fenceValue = m_usageFence->getLastSignaledValue();
+			if (fenceValue != 0 && !m_usageFence->isComplete(fenceValue)
+				&& !m_usageFence->waitOnCpu(fenceValue))
+			{
+				LOG_ERROR("[DX12] GPU完了を確認できないためDescriptor Heapを再初期化できません");
+				return false;
+			}
+		}
 		finalize();
 
 		if (config.capacity == 0)
@@ -33,11 +45,17 @@ namespace Engine
 			LOG_ERROR("[DX12] RTV/DSV Descriptor Heap を Shader Visible にすることはできません");
 			return false;
 		}
+		if (config.shaderVisible && usageFence == nullptr)
+		{
+			LOG_ERROR("[DX12] Shader Visible Descriptor HeapにはGPU使用Fenceが必要です");
+			return false;
+		}
 
 		try
 		{
 			m_allocated.assign(config.capacity, 0);
 			m_freeIndices.reserve(config.capacity);
+			m_retiredDescriptors.reserve(config.capacity);
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -81,6 +99,7 @@ namespace Engine
 		m_descriptorSize = descriptorSize;
 		m_capacity = config.capacity;
 		m_shaderVisible = config.shaderVisible;
+		m_usageFence = config.shaderVisible ? usageFence : nullptr;
 		return true;
 	}
 
@@ -90,16 +109,19 @@ namespace Engine
 		m_cpuStart = {};
 		m_gpuStart = {};
 		m_descriptorSize = 0;
+		m_usageFence = nullptr;
 		m_capacity = 0;
 		m_nextIndex = 0;
 		m_allocatedCount = 0;
 		m_freeIndices.clear();
+		m_retiredDescriptors.clear();
 		m_allocated.clear();
 		m_shaderVisible = false;
 	}
 
 	std::optional<DX12DescriptorAllocation> DX12DescriptorHeap::allocate()
 	{
+		collectRetiredDescriptors();
 		if (m_heap == nullptr)
 		{
 			LOG_ERROR("[DX12] 未初期化の Descriptor Heap から割り当てようとしました");
@@ -135,16 +157,101 @@ namespace Engine
 
 	bool DX12DescriptorHeap::release(const std::uint32_t index)
 	{
-		if (m_heap == nullptr || index >= m_nextIndex || m_allocated[index] == 0)
+		if (m_heap == nullptr || index >= m_nextIndex || m_allocated[index] != 1)
 		{
 			LOG_ERROR("[DX12] 未割り当てまたは解放済みの Descriptor slot を解放しようとしました (Index: {})",
 				index);
 			return false;
 		}
 
-		m_allocated[index] = 0;
-		m_freeIndices.push_back(index);
 		--m_allocatedCount;
+		const std::uint64_t fenceValue = m_usageFence != nullptr ? m_usageFence->getLastSignaledValue() : 0;
+		if (fenceValue != 0 && !m_usageFence->isComplete(fenceValue))
+		{
+			m_allocated[index] = 2;
+			m_retiredDescriptors.push_back({ index, fenceValue });
+		}
+		else
+		{
+			m_allocated[index] = 0;
+			m_freeIndices.push_back(index);
+		}
+		return true;
+	}
+
+	void DX12DescriptorHeap::collectRetiredDescriptors()
+	{
+		for (auto entry = m_retiredDescriptors.begin(); entry != m_retiredDescriptors.end();)
+		{
+			if (m_usageFence == nullptr || m_usageFence->isComplete(entry->fenceValue))
+			{
+				m_allocated[entry->index] = 0;
+				m_freeIndices.push_back(entry->index);
+				entry = m_retiredDescriptors.erase(entry);
+			}
+			else
+			{
+				++entry;
+			}
+		}
+	}
+
+	bool DX12ShaderVisibleDescriptorHeaps::initialize(ID3D12Device& device, const DX12Fence& usageFence)
+	{
+		if (!finalize())
+			return false;
+
+		m_usageFence = &usageFence;
+		if (!m_resourceHeap.initialize(device, {
+				.type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+				.capacity = RESOURCE_CAPACITY,
+				.shaderVisible = true,
+			}, &usageFence)
+			|| !m_samplerHeap.initialize(device, {
+				.type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+				.capacity = SAMPLER_CAPACITY,
+				.shaderVisible = true,
+			}, &usageFence))
+		{
+			LOG_ERROR("[DX12] Shared shader-visible descriptor heaps could not be initialized.");
+			m_resourceHeap.finalize();
+			m_samplerHeap.finalize();
+			m_usageFence = nullptr;
+			return false;
+		}
+		return true;
+	}
+
+	bool DX12ShaderVisibleDescriptorHeaps::finalize()
+	{
+		if (m_usageFence != nullptr)
+		{
+			const std::uint64_t fenceValue = m_usageFence->getLastSignaledValue();
+			if (fenceValue != 0 && !m_usageFence->isComplete(fenceValue)
+				&& !m_usageFence->waitOnCpu(fenceValue))
+			{
+				LOG_ERROR("[DX12] GPU完了を確認できないため共有Descriptor Heapを解放できません");
+				return false;
+			}
+		}
+		m_resourceHeap.finalize();
+		m_samplerHeap.finalize();
+		m_usageFence = nullptr;
+		return true;
+	}
+
+	bool DX12ShaderVisibleDescriptorHeaps::bind(ID3D12GraphicsCommandList& commandList) const
+	{
+		ID3D12DescriptorHeap* const heaps[]{
+			m_resourceHeap.get(),
+			m_samplerHeap.get(),
+		};
+		if (heaps[0] == nullptr || heaps[1] == nullptr)
+		{
+			LOG_ERROR("[DX12] Shared shader-visible descriptor heaps are not initialized.");
+			return false;
+		}
+		commandList.SetDescriptorHeaps(2, heaps);
 		return true;
 	}
 } // namespace Engine

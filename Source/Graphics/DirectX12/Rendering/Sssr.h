@@ -51,7 +51,8 @@ namespace Engine
 		GE_DISABLE_COPY_AND_MOVE(Sssr);
 
 		/** @brief Creates a non-reversed-depth context. The GPU must be idle. */
-		bool initialize(ID3D12Device& device, DX12DescriptorHeap& shaderHeap, DX12DescriptorHeap& rtvHeap,
+		bool initialize(ID3D12Device& device, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+						DX12DescriptorHeap& rtvHeap,
 						std::uint32_t width, std::uint32_t height, ID3D12Resource& environment);
 		/** @brief Releases resources after GPU completion. */
 		bool finalize();
@@ -60,9 +61,13 @@ namespace Engine
 		 * @details The descriptor heap and pipeline must be rebound after dispatch.
 		 */
 		bool dispatch(DX12CommandList& commandList, const SssrInputs& inputs);
-		/** @brief Prepares the cubemap with the same world-space rotation as the engine IBL. */
+		/**
+		 * @brief Prepares the cubemap with the same world-space rotation as the engine IBL.
+		 * @param sourceDescriptorIndex Source cubemap's shared resource-heap descriptor index.
+		 * @param rotation World-space rotation in radians.
+		 */
 		bool prepareEnvironment(DX12CommandList& commandList, const DX12ComputePipeline& pipeline,
-								D3D12_GPU_DESCRIPTOR_HANDLE source, float rotation);
+								std::uint32_t sourceDescriptorIndex, float rotation);
 		/** @brief Returns whether the context and output are ready. */
 		bool isInitialized() const noexcept;
 		/** @brief Returns the initialized render dimensions. */
@@ -79,6 +84,7 @@ namespace Engine
 	  private:
 		struct Implementation;
 		std::unique_ptr<Implementation> m_implementation;
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;
 		DX12DescriptorHeap* m_shaderHeap = nullptr;
 		DX12DescriptorHeap* m_rtvHeap = nullptr;
 		DX12Resource m_output;
@@ -87,6 +93,7 @@ namespace Engine
 		std::optional<DX12DescriptorAllocation> m_shaderView;
 		std::optional<DX12DescriptorAllocation> m_renderTargetView;
 		std::optional<DX12DescriptorAllocation> m_directLightingUav;
+		std::optional<DX12DescriptorAllocation> m_environmentSampler;
 		std::vector<DX12DescriptorAllocation> m_environmentUavs;
 		std::array<std::uint32_t, 2> m_size{};
 		float m_environmentRotation = 0.0f;

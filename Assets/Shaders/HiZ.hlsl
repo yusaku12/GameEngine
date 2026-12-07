@@ -3,10 +3,9 @@ cbuffer ReductionConstants : register(b0)
     uint2 destinationSize;
     uint2 sourceSize;
     uint copyDepth;
+    uint sourceDepthDescriptorIndex;
+    uint targetDepthDescriptorIndex;
 };
-
-Texture2D<float> sourceDepth : register(t0);
-RWTexture2D<float> destinationDepth : register(u0);
 
 [numthreads(8, 8, 1)]
 void csMain(uint3 thread : SV_DispatchThreadID)
@@ -14,6 +13,8 @@ void csMain(uint3 thread : SV_DispatchThreadID)
     if (any(thread.xy >= destinationSize))
         return;
 
+    Texture2D<float> sourceDepth = ResourceDescriptorHeap[sourceDepthDescriptorIndex];
+    RWTexture2D<float> destinationDepth = ResourceDescriptorHeap[targetDepthDescriptorIndex];
     float depth = 1.0f;
     if (copyDepth != 0)
     {

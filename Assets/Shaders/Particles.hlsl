@@ -6,6 +6,13 @@ cbuffer ParticleConstants : register(b0)
 cbuffer ParticleAppearance : register(b1)
 {
     uint appearance;
+    uint particleSamplerDescriptorIndex;
+    uint particleTextureDescriptorIndex;
+    uint sceneDepthDescriptorIndex;
+    uint secondaryTextureDescriptorIndex;
+    uint maskTextureDescriptorIndex;
+    uint distortionTextureDescriptorIndex;
+    uint sceneColorDescriptorIndex;
 };
 
 cbuffer ParticleDepthConstants : register(b2)
@@ -30,14 +37,6 @@ cbuffer ParticleRefractionConstants : register(b5)
 {
     float refractionPixels;
 };
-
-Texture2D particleTexture : register(t0);
-Texture2D<float> sceneDepth : register(t1);
-Texture2D secondaryTexture : register(t2);
-Texture2D maskTexture : register(t3);
-Texture2D distortionTexture : register(t4);
-Texture2D sceneColor : register(t5);
-SamplerState particleSampler : register(s0);
 
 struct GpuParticleState
 {
@@ -880,6 +879,8 @@ struct MeshVertexInput
 
 float4 psGpu(PixelInput input) : SV_TARGET
 {
+    SamplerState particleSampler = SamplerDescriptorHeap[particleSamplerDescriptorIndex];
+    Texture2D particleTexture = ResourceDescriptorHeap[NonUniformResourceIndex(particleTextureDescriptorIndex)];
     const uint kind = appearance & 255;
     const uint blendMode = (appearance >> 8) & 255;
     float4 color = input.color;
@@ -977,8 +978,16 @@ PixelInput vsMesh(MeshVertexInput input)
 }
 
 float4 shadeParticle(PixelInput input, uint packedAppearance, float softness, float distortionStrength,
-    float refractionStrength, Texture2D primary, Texture2D secondary, Texture2D mask, Texture2D distortionMap)
+    float refractionStrength, uint primaryDescriptorIndex, uint secondaryDescriptorIndex,
+    uint maskDescriptorIndex, uint distortionDescriptorIndex)
 {
+    SamplerState particleSampler = SamplerDescriptorHeap[particleSamplerDescriptorIndex];
+    Texture2D primary = ResourceDescriptorHeap[NonUniformResourceIndex(primaryDescriptorIndex)];
+    Texture2D secondary = ResourceDescriptorHeap[NonUniformResourceIndex(secondaryDescriptorIndex)];
+    Texture2D mask = ResourceDescriptorHeap[NonUniformResourceIndex(maskDescriptorIndex)];
+    Texture2D distortionMap = ResourceDescriptorHeap[NonUniformResourceIndex(distortionDescriptorIndex)];
+    Texture2D sceneColor = ResourceDescriptorHeap[NonUniformResourceIndex(sceneColorDescriptorIndex)];
+    Texture2D<float> sceneDepth = ResourceDescriptorHeap[NonUniformResourceIndex(sceneDepthDescriptorIndex)];
     const uint kind = packedAppearance & 255;
     const uint textureFlags = packedAppearance >> 16;
     const float2 extent = input.uvBounds.zw - input.uvBounds.xy;
@@ -1042,7 +1051,8 @@ float4 shadeParticle(PixelInput input, uint packedAppearance, float softness, fl
 float4 psMain(PixelInput input) : SV_TARGET
 {
     float4 color = shadeParticle(input, appearance, softDistance, uvDistortion, refractionPixels,
-        particleTexture, secondaryTexture, maskTexture, distortionTexture);
+        particleTextureDescriptorIndex, secondaryTextureDescriptorIndex, maskTextureDescriptorIndex,
+        distortionTextureDescriptorIndex);
     const uint blendMode = (appearance >> 8) & 255;
     if (blendMode == 2 || blendMode == 4)
         color.rgb *= color.a;
@@ -1116,8 +1126,6 @@ StructuredBuffer<ParticleEmitterDraw> particleEmitters : register(t12);
 StructuredBuffer<ParticleFrame> particleFrames : register(t13);
 ByteAddressBuffer sortTrails : register(t14);
 ByteAddressBuffer particleMeshGeometry : register(t16);
-Texture2D sortedTextures[] : register(t0, space1);
-
 cbuffer ParticleSortConstants : register(b11)
 {
     uint4 sortParameters; // mode, count, offset/stride, material/span
@@ -1459,12 +1467,8 @@ struct ParticleBlendOutput { float4 source : SV_Target0; float4 destinationFacto
 ParticleBlendOutput psSorted(PixelInput input)
 {
     const ParticleMaterial material = particleMaterials[particleSelection.z];
-    Texture2D primary = sortedTextures[NonUniformResourceIndex(material.textures.x)];
-    Texture2D secondary = sortedTextures[NonUniformResourceIndex(material.textures.y)];
-    Texture2D mask = sortedTextures[NonUniformResourceIndex(material.textures.z)];
-    Texture2D distortion = sortedTextures[NonUniformResourceIndex(material.textures.w)];
     const float4 color = shadeParticle(input, material.appearance, material.softness, material.distortion,
-        material.refraction, primary, secondary, mask, distortion);
+        material.refraction, material.textures.x, material.textures.y, material.textures.z, material.textures.w);
     const uint mode = (material.appearance >> 8) & 255;
     const bool normalizedTarget = particleTargetUnorm != 0;
     const float alpha = normalizedTarget ? saturate(color.a) : color.a;

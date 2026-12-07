@@ -6,14 +6,14 @@ table PostProcessOcioTextureData {
     height:uint;
     depth:uint;
     channels:uint;
-    texture_register:uint;
-    sampler_register:uint;
+    resource_index_slot:uint;
+    sampler_index_slot:uint;
     linear:bool;
     values:[float] (required);
 }
 
 table PostProcessOcioFile {
-    version:uint = 1;
+    version:uint = 2;
     config_path:string (required);
     source_space:string (required);
     destination_space:string (required);

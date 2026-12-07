@@ -4,6 +4,7 @@
 #include <span>
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Graphics\Effects\ParticleRenderSubmission.h"
 
 namespace Engine
@@ -77,7 +78,10 @@ namespace Engine
 		/** @brief Replays the preview from its seed to the specified time at the current transform. */
 		bool seekPreview(float seconds);
 		/** @brief Returns the persisted component payload version. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 16; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_PARTICLE_EFFECT_COMPONENT_VERSION;
+		}
 		/** @brief Serializes authoring settings, excluding runtime particles. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores a versioned particle configuration. */

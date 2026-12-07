@@ -399,8 +399,7 @@ namespace Engine
 	bool ModelRendererComponent::deserializePayload(const std::uint32_t version,
 		const std::span<const std::uint8_t> payload)
 	{
-		if (version < Serialization::MINIMUM_SUPPORTED_MODEL_RENDERER_COMPONENT_VERSION
-			|| version > Serialization::CURRENT_MODEL_RENDERER_COMPONENT_VERSION || payload.empty()
+		if (version != Serialization::CURRENT_MODEL_RENDERER_COMPONENT_VERSION || payload.empty()
 			|| !Serialization::ModelRendererComponentPayloadBufferHasIdentifier(payload.data()))
 			return false;
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
@@ -424,7 +423,7 @@ namespace Engine
 		}
 		setModel(model);
 		m_castShadows = source->cast_shadows();
-		m_receiveSssr = version >= 2 && source->receive_sssr();
+		m_receiveSssr = source->receive_sssr();
 		m_pendingMaterialOverrides.clear();
 
 		const std::shared_ptr<const ModelResource> modelResource = ModelManager::instance().get(m_model);

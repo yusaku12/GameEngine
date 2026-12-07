@@ -13,6 +13,7 @@ namespace Engine
 	class DX12Device;
 	class DX12Fence;
 	class DX12Shader;
+	class DX12ShaderVisibleDescriptorHeaps;
 	struct CameraFrustum;
 
 	/**
@@ -172,9 +173,11 @@ namespace Engine
 		 * @brief DirectX 12 デバイスと Fence を設定して初期化する
 		 * @param device 描画に使用する DirectX 12 デバイス
 		 * @param fence 描画完了を待機する Fence
+		 * @param descriptorHeaps Renderer共有Shader Visible Descriptor Heap
 		 * @return 初期化に成功した場合は true
 		 */
-		bool initialize(DX12Device& device, const DX12Fence& fence);
+		bool initialize(DX12Device& device, const DX12Fence& fence,
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps);
 
 		/**
 		 * @brief 保持している DirectX 12 オブジェクトを解放する
@@ -259,6 +262,7 @@ namespace Engine
 
 		DX12Device* m_device = nullptr;                            //!< 描画に使用する DirectX 12 デバイス
 		const DX12Fence* m_fence = nullptr;                        //!< 描画完了を待機する Fence
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr; //!< Renderer共有Shader Visible Heap（非所有）
 		DX12GraphicsPipeline m_pipeline;                           //!< DirectX 12 グラフィックスパイプライン
 		DX12GraphicsPipeline m_shapePipeline;                      //!< インスタンシング描画用パイプライン
 		DX12UploadBuffer m_shapeVertices;                          //!< 全フレームで共有する形状頂点

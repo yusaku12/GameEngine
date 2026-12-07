@@ -2,6 +2,7 @@
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
+#include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Core\Threading\JobSystem.h"
 #include "Core\Logging\Logger.h"
 
@@ -21,7 +22,7 @@ namespace Engine
 			[](const DX12PreparedModelDraw& draw) { return draw.item->pass; }, m_ranges);
 		if (m_ranges.empty())
 			return true;
-		if (state.textureHeap == nullptr)
+		if (state.shaderVisibleHeaps == nullptr)
 		{
 			LOG_ERROR("[Renderer] Missing texture heap for model command recording.");
 			return false;
@@ -103,7 +104,8 @@ namespace Engine
 		if (!commandList.begin(fence))
 			return false;
 		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
-		native.SetDescriptorHeaps(1, &state.textureHeap);
+		if (state.shaderVisibleHeaps == nullptr || !state.shaderVisibleHeaps->bind(native))
+			return false;
 		native.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		const RenderPassType pass = draws.front().item->pass;
 		if (isShadowPass(pass))
@@ -149,11 +151,7 @@ namespace Engine
 				if (!draw.pipeline->bind(commandList))
 					return false;
 				pipeline = draw.pipeline;
-				native.SetGraphicsRootConstantBufferView(9, state.lighting);
-				native.SetGraphicsRootDescriptorTable(10, state.shadowTexture);
-				for (std::uint32_t index = 0; index < state.imageBasedLightTextures.size(); ++index)
-					native.SetGraphicsRootDescriptorTable(12 + TERRAIN_LAYER_TEXTURE_COUNT + index,
-						state.imageBasedLightTextures[index]);
+				native.SetGraphicsRootConstantBufferView(5, state.lighting);
 				material = 0;
 				bones = 0;
 				++context.statistics.psoSwitchCount;
@@ -176,14 +174,17 @@ namespace Engine
 			if (material != draw.material)
 			{
 				native.SetGraphicsRootConstantBufferView(2, draw.material);
-				for (std::uint32_t texture = 0; texture < draw.textures.size(); ++texture)
-					native.SetGraphicsRootDescriptorTable(3 + texture, draw.textures[texture]);
-				for (std::uint32_t texture = 0; texture < draw.terrainTextures.size(); ++texture)
-					native.SetGraphicsRootDescriptorTable(11 + texture, draw.terrainTextures[texture]);
+				std::array<std::uint32_t, 8 + TERRAIN_LAYER_TEXTURE_COUNT> textureDescriptorIndices{};
+				std::copy_n(draw.textureDescriptorIndices.begin(), 4, textureDescriptorIndices.begin());
+				std::copy(draw.terrainTextureDescriptorIndices.begin(), draw.terrainTextureDescriptorIndices.end(),
+					textureDescriptorIndices.begin() + 4);
+				textureDescriptorIndices[4 + TERRAIN_LAYER_TEXTURE_COUNT] = draw.textureDescriptorIndices[4];
+				native.SetGraphicsRoot32BitConstants(3,
+					static_cast<UINT>(textureDescriptorIndices.size()), textureDescriptorIndices.data(), 0);
 				material = draw.material;
 				++context.statistics.materialSwitchCount;
 				context.statistics.textureSwitchCount += static_cast<std::uint32_t>(
-					draw.textures.size() + draw.terrainTextures.size());
+					draw.textureDescriptorIndices.size() + draw.terrainTextureDescriptorIndices.size());
 			}
 			if (bones != draw.bones)
 			{
@@ -191,12 +192,12 @@ namespace Engine
 				bones = draw.bones;
 			}
 			native.SetGraphicsRootShaderResourceView(0, draw.instances);
-			native.SetGraphicsRoot32BitConstant(11 + TERRAIN_LAYER_TEXTURE_COUNT,
+			native.SetGraphicsRoot32BitConstant(6,
 				draw.cachedSkinning != nullptr ? 1u : 0u, 0);
 			const MaterialParameterValues& properties = item.materialProperties.getValues();
-			native.SetGraphicsRoot32BitConstants(8, 16, &properties.baseColor.x, 0);
+			native.SetGraphicsRoot32BitConstants(4, 16, &properties.baseColor.x, 0);
 			const std::uint32_t mask = item.materialProperties.getOverrideMask();
-			native.SetGraphicsRoot32BitConstants(8, 1, &mask, 16);
+			native.SetGraphicsRoot32BitConstants(4, 1, &mask, 16);
 			if (state.culling != nullptr && state.culling->execute(native, draw.itemIndex))
 			{
 				++context.statistics.indirectCallCount;

@@ -3,7 +3,7 @@ include "AnimationClip.fbs";
 
 namespace Engine.Serialization;
 
-// Legacy Controller types/slots are reserved for reading v1/v2 payloads.
+// Deprecated fields remain in the current payload layout but are not read or written.
 enum AnimatorParameterValueType:ubyte { Float, Int, Bool, Trigger }
 
 table AnimatorParameterValueData {
@@ -35,7 +35,7 @@ table AnimatorClipConfiguration {
 table AnimatorComponentPayload {
     skeleton_guid:AssetGuid;
     clip_guid:AssetGuid;
-    legacy_controller_guid:AssetGuid;
+    legacy_controller_guid:AssetGuid (deprecated);
     speed:float = 1.0;
     apply_root_motion:bool;
     playing:bool = true;

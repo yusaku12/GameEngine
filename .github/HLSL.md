@@ -730,6 +730,8 @@ ShaderModel::SM_6_10
 現行の組み込みシェーダーは6.10を要求するため、
 初期化時にCheckFeatureSupportで対応可否を確認し、
 未対応環境では必要なShader Modelを明示して失敗させてください。
+Direct Heap IndexingにはShader Model 6.6以上、Resource Binding Tier 3、
+Root Signature 1.1以上も必要です。エンジン初期化時に各要件を照会してください。
 
 ============================================================
 # 21. Shader Build Manifest

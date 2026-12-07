@@ -143,15 +143,80 @@ namespace Engine
 
 		if (!m_directQueue.initialize(*m_device.get(), DX12CommandQueueType::DIRECT)
 			|| !m_directFence.initialize(*m_device.get())
-			|| !TextureManager::instance().initialize(m_device, m_directQueue, m_directFence)
+			|| !m_shaderVisibleDescriptorHeaps.initialize(*m_device.get(), m_directFence)
+			|| !TextureManager::instance().initialize(m_device, m_directQueue, m_directFence,
+				m_shaderVisibleDescriptorHeaps)
 			|| !m_modelGpuCache.initialize(m_device, m_directFence)
 			|| !m_materialGpuCache.initialize(m_device, m_directFence)
-			|| !DebugPrimitive::instance().initialize(m_device, m_directFence)
-			|| !m_particleRenderer.initialize(m_device, m_directFence))
+			|| !DebugPrimitive::instance().initialize(m_device, m_directFence,
+				m_shaderVisibleDescriptorHeaps)
+			|| !m_particleRenderer.initialize(m_device, m_directFence, m_shaderVisibleDescriptorHeaps))
 		{
 			rollbackInitialization();
 			return false;
 		}
+		auto& samplerHeap = m_shaderVisibleDescriptorHeaps.samplerHeap();
+		const auto iblSamplerAllocation = samplerHeap.allocate();
+		if (!iblSamplerAllocation || !iblSamplerAllocation->gpu)
+		{
+			LOG_ERROR("[Image Based Light] Cannot allocate the shared sampler descriptor.");
+			if (iblSamplerAllocation && !samplerHeap.release(iblSamplerAllocation->cpu.index))
+				LOG_ERROR("[Image Based Light] Cannot release the invalid sampler allocation.");
+			rollbackInitialization();
+			return false;
+		}
+		m_iblSampler = *iblSamplerAllocation;
+		const D3D12_SAMPLER_DESC iblSampler{
+			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.MaxLOD = D3D12_FLOAT32_MAX,
+		};
+		m_device.get()->CreateSampler(&iblSampler, m_iblSampler->cpu.native);
+		const auto materialSamplerAllocation = samplerHeap.allocate();
+		if (!materialSamplerAllocation || !materialSamplerAllocation->gpu)
+		{
+			LOG_ERROR("[Material] Cannot allocate the shared wrap sampler descriptor.");
+			if (materialSamplerAllocation && !samplerHeap.release(materialSamplerAllocation->cpu.index))
+				LOG_ERROR("[Material] Cannot release the invalid sampler allocation.");
+			rollbackInitialization();
+			return false;
+		}
+		m_materialSampler = *materialSamplerAllocation;
+		const D3D12_SAMPLER_DESC materialSampler{
+			.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.MaxLOD = D3D12_FLOAT32_MAX,
+		};
+		m_device.get()->CreateSampler(&materialSampler, m_materialSampler->cpu.native);
+		const auto shadowSamplerAllocation = samplerHeap.allocate();
+		if (!shadowSamplerAllocation || !shadowSamplerAllocation->gpu)
+		{
+			LOG_ERROR("[Shadow] Cannot allocate the shared comparison sampler descriptor.");
+			if (shadowSamplerAllocation && !samplerHeap.release(shadowSamplerAllocation->cpu.index))
+				LOG_ERROR("[Shadow] Cannot release the invalid sampler allocation.");
+			rollbackInitialization();
+			return false;
+		}
+		m_shadowSampler = *shadowSamplerAllocation;
+		const D3D12_SAMPLER_DESC shadowSampler{
+			.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+			.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+			.MaxAnisotropy = 1,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL,
+			.BorderColor = { 1.0f, 1.0f, 1.0f, 1.0f },
+			.MaxLOD = D3D12_FLOAT32_MAX,
+		};
+		m_device.get()->CreateSampler(&shadowSampler, m_shadowSampler->cpu.native);
 		constexpr std::array iblPaths{
 			"Assets/IBL/Kloppenheim06/irradiance.dds",
 			"Assets/IBL/Kloppenheim06/prefiltered.dds",
@@ -166,20 +231,20 @@ namespace Engine
 			const TextureResourceInfo* info = texture != nullptr ? texture->getResourceInfo() : nullptr;
 			const TextureType expectedType = index == 2 ? TextureType::Texture2D : TextureType::TextureCube;
 			if (info == nullptr || info->type != expectedType || info->format != DXGI_FORMAT_R16G16B16A16_FLOAT
-				|| info->srv.ptr == 0 || (index == 1 && info->mipLevels < 2))
+				|| info->srvIndex == TextureHandle::INVALID_INDEX
+				|| (index == 1 && info->mipLevels < 2))
 			{
 				LOG_ERROR("[Image Based Light] Invalid or missing baked resource: {}", iblPaths[index]);
 				rollbackInitialization();
 				return false;
 			}
-			m_imageBasedLightViews[index] = info->srv;
+			m_imageBasedLightDescriptorIndices[index] = info->srvIndex;
 			if (index == 1)
 				m_sssrEnvironmentTexture = handle;
 			else if (index == 2)
 				m_sssrBrdfTexture = handle;
 		}
-		if (!m_postProcess.initialize(*m_device.get(), m_directFence,
-			TextureManager::instance().getDescriptorHeap()))
+		if (!m_postProcess.initialize(*m_device.get(), m_directFence, m_shaderVisibleDescriptorHeaps))
 		{
 			rollbackInitialization();
 			return false;
@@ -263,7 +328,8 @@ namespace Engine
 		if (mode == ExecutionMode::Editor)
 		{
 			m_imguiSystem = std::make_unique<ImGuiSystem>();
-			if (!m_imguiSystem->initialize(*m_device.get(), *m_directQueue.get(), hwnd)
+			if (!m_imguiSystem->initialize(*m_device.get(), *m_directQueue.get(), hwnd,
+				m_shaderVisibleDescriptorHeaps)
 				|| !m_imguiSystem->updateGameTextureView(*m_device.get(), *m_gameRenderTarget.get()))
 			{
 				rollbackInitialization();
@@ -620,9 +686,39 @@ namespace Engine
 				return false;
 		if (!m_materialGpuCache.finalize())
 			return false;
+		if (m_iblSampler)
+		{
+			if (!m_shaderVisibleDescriptorHeaps.samplerHeap().release(m_iblSampler->cpu.index))
+			{
+				LOG_ERROR("[Image Based Light] Cannot release the shared sampler descriptor.");
+				return false;
+			}
+			m_iblSampler.reset();
+		}
+		if (m_materialSampler)
+		{
+			if (!m_shaderVisibleDescriptorHeaps.samplerHeap().release(m_materialSampler->cpu.index))
+			{
+				LOG_ERROR("[Material] Cannot release the shared wrap sampler descriptor.");
+				return false;
+			}
+			m_materialSampler.reset();
+		}
+		if (m_shadowSampler)
+		{
+			if (!m_shaderVisibleDescriptorHeaps.samplerHeap().release(m_shadowSampler->cpu.index))
+			{
+				LOG_ERROR("[Shadow] Cannot release the shared sampler descriptor.");
+				return false;
+			}
+			m_shadowSampler.reset();
+		}
 		if (!TextureManager::instance().finalize())
 			return false;
-		m_imageBasedLightViews = {};
+		if (!m_shaderVisibleDescriptorHeaps.finalize())
+			return false;
+		m_imageBasedLightDescriptorIndices = {};
+		m_imageBasedLightDescriptorIndices = {};
 
 		m_transparentModelPipeline.finalize();
 		m_deferredTransparentModelPipeline.finalize();
@@ -893,7 +989,7 @@ namespace Engine
 		if (m_cacaoFrameActive && !m_cacao.isInitialized())
 		{
 			if ((!waitedForGpu && !waitForLastFrame())
-				|| !m_cacao.initialize(*m_device.get(), TextureManager::instance().getDescriptorHeap(),
+				|| !m_cacao.initialize(*m_device.get(), m_shaderVisibleDescriptorHeaps,
 					m_renderWidth, m_renderHeight))
 				return false;
 		}
@@ -919,6 +1015,22 @@ namespace Engine
 
 		m_lighting = LightingFrame::instance().forCamera(m_cameraPosition, m_cameraForward, m_viewProjection,
 			m_inverseUnjitteredViewProjection, m_unjitteredProjection, m_cameraNearClip, m_cameraFarClip, hasCameraView);
+		if (!m_iblSampler || !m_iblSampler->gpu || !m_materialSampler || !m_materialSampler->gpu
+			|| !m_shadowSampler || !m_shadowSampler->gpu)
+		{
+			LOG_ERROR("[Renderer] A shared sampler descriptor is unavailable.");
+			return false;
+		}
+		m_lighting.iblSamplerDescriptorIndex = m_iblSampler->gpu->index;
+		m_lighting.materialSamplerDescriptorIndex = m_materialSampler->gpu->index;
+		m_lighting.shadowSamplerDescriptorIndex = m_shadowSampler->gpu->index;
+		m_lighting.iblTextureDescriptorIndices = m_imageBasedLightDescriptorIndices;
+		if (!m_shadowSrv || !m_shadowSrv->gpu)
+		{
+			LOG_ERROR("[Renderer] The shared shadow-map SRV descriptor is unavailable.");
+			return false;
+		}
+		m_lighting.shadowTextureDescriptorIndex = m_shadowSrv->gpu->index;
 		const auto& lightShafts = m_lighting.lightShafts;
 		m_cameraPostProcess.lightShafts = {
 			lightShafts.options.x > 0.5f,
@@ -980,7 +1092,7 @@ namespace Engine
 				return false;
 			}
 			if ((!waitedForGpu && !waitForLastFrame())
-				|| !m_sssr.initialize(*m_device.get(), TextureManager::instance().getDescriptorHeap(),
+				|| !m_sssr.initialize(*m_device.get(), m_shaderVisibleDescriptorHeaps,
 					m_gameRtvHeap, m_renderWidth, m_renderHeight, *info->resource))
 				return false;
 		}
@@ -1153,6 +1265,43 @@ namespace Engine
 				static_cast<float>(std::clamp(m_deferredDebugView, 0, static_cast<int>(DeferredDebugView::Cacao))),
 				static_cast<float>(std::clamp(m_shadowDebugCascade, 0, static_cast<int>(SHADOW_CASCADE_COUNT) - 1))),
 		};
+		if (m_deferredFrameActive)
+		{
+			for (const auto& view : m_gbufferShaderViews)
+			{
+				if (!view || !view->gpu)
+				{
+					LOG_ERROR("[Renderer] A G-Buffer SRV is not ready for descriptor indexing.");
+					return false;
+				}
+			}
+			if (!m_depthShaderView || !m_depthShaderView->gpu)
+			{
+				LOG_ERROR("[Renderer] The depth SRV is not ready for descriptor indexing.");
+				return false;
+			}
+			std::uint32_t cacaoDescriptorIndex = m_gbufferShaderViews[0]->gpu->index;
+			if (m_cacaoFrameActive)
+			{
+				const auto& cacaoView = m_cacao.shaderView();
+				if (!cacaoView || !cacaoView->gpu)
+				{
+					LOG_ERROR("[Renderer] The CACAO SRV is not ready for descriptor indexing.");
+					return false;
+				}
+				cacaoDescriptorIndex = cacaoView->gpu->index;
+			}
+			m_deferredConstants.textureDescriptorIndices = {
+				m_gbufferShaderViews[0]->gpu->index,
+				m_gbufferShaderViews[1]->gpu->index,
+				m_gbufferShaderViews[2]->gpu->index,
+				m_gbufferShaderViews[3]->gpu->index,
+				m_depthShaderView->gpu->index,
+				cacaoDescriptorIndex,
+				0,
+				0,
+			};
+		}
 		DX12CommandList& commandList = m_commandLists[frameIndex];
 		if (!m_lightingBuffers[frameIndex].write(std::as_bytes(std::span(&m_lighting, 1)))
 			|| (m_deferredFrameActive
@@ -1930,7 +2079,7 @@ namespace Engine
 			return false;
 		if (m_sssrFrameActive
 			&& !m_sssr.prepareEnvironment(commandList, m_sssrEnvironmentPipeline,
-				m_imageBasedLightViews[1], m_lighting.imageBasedLight.z))
+				m_imageBasedLightDescriptorIndices[1], m_lighting.imageBasedLight.z))
 			return false;
 
 		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
@@ -1940,27 +2089,17 @@ namespace Engine
 			LOG_ERROR("[Renderer] Deferred Lighting is missing a command list or shader-visible heap.");
 			return false;
 		}
-		const auto dispatchLighting = [&](const D3D12_GPU_DESCRIPTOR_HANDLE output,
-			const D3D12_GPU_DESCRIPTOR_HANDLE reflections, const std::uint32_t mode) -> bool
+		const auto dispatchLighting = [&](const std::uint32_t outputDescriptorIndex,
+			const std::uint32_t reflectionDescriptorIndex, const std::uint32_t mode) -> bool
 			{
-				native->SetDescriptorHeaps(1, &descriptorHeap);
-				if (!m_deferredLightingPipeline.bind(commandList))
+				if (!m_shaderVisibleDescriptorHeaps.bind(*native)
+					|| !m_deferredLightingPipeline.bind(commandList))
 					return false;
 				native->SetComputeRootConstantBufferView(0, m_lightingBuffers[frameIndex].getGpuVirtualAddress());
 				native->SetComputeRootConstantBufferView(1, m_deferredConstantsBuffers[frameIndex].getGpuVirtualAddress());
-				native->SetComputeRootDescriptorTable(2, m_gbufferShaderViews[0]->gpu->native);
-				native->SetComputeRootDescriptorTable(3, m_gbufferShaderViews[1]->gpu->native);
-				native->SetComputeRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
-				native->SetComputeRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
-				native->SetComputeRootDescriptorTable(6, m_depthShaderView->gpu->native);
-				native->SetComputeRootDescriptorTable(7, m_cacaoFrameActive
-					? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
-				native->SetComputeRootDescriptorTable(8, m_shadowSrv->gpu->native);
-				native->SetComputeRootDescriptorTable(9, output);
-				for (std::uint32_t index = 0; index < m_imageBasedLightViews.size(); ++index)
-					native->SetComputeRootDescriptorTable(10 + index, m_imageBasedLightViews[index]);
-				native->SetComputeRootDescriptorTable(14, reflections);
-				native->SetComputeRoot32BitConstant(15, mode, 0);
+				const std::array reflectionConstants{ mode, reflectionDescriptorIndex, outputDescriptorIndex };
+				native->SetComputeRoot32BitConstants(2, static_cast<UINT>(reflectionConstants.size()),
+					reflectionConstants.data(), 0);
 				native->Dispatch((m_renderWidth + 7) / 8, (m_renderHeight + 7) / 8, 1);
 				return true;
 			};
@@ -1974,7 +2113,8 @@ namespace Engine
 				return false;
 			}
 			if (!m_sssr.directLighting().transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
-				|| !dispatchLighting(m_sssr.directLightingUav()->gpu->native, m_gbufferShaderViews[0]->gpu->native, 1)
+				|| !dispatchLighting(m_sssr.directLightingUav()->gpu->index,
+					m_gbufferShaderViews[0]->gpu->index, 1)
 				|| !m_sssr.directLighting().transition(commandList, shaderRead))
 				return false;
 			const SssrInputs inputs{
@@ -1995,8 +2135,8 @@ namespace Engine
 			if (!m_sssr.dispatch(commandList, inputs))
 				return false;
 		}
-		if (!dispatchLighting(m_deferredLightingUnorderedView->gpu->native,
-			m_sssrFrameActive ? m_sssr.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native,
+		if (!dispatchLighting(m_deferredLightingUnorderedView->gpu->index,
+			m_sssrFrameActive ? m_sssr.shaderView()->gpu->index : m_gbufferShaderViews[0]->gpu->index,
 			m_sssrFrameActive ? 2 : 0))
 			return false;
 		if (!m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE)
@@ -2037,7 +2177,8 @@ namespace Engine
 			LOG_ERROR("[Renderer] Deferred debug is missing a command list or shader-visible heap.");
 			return false;
 		}
-		native->SetDescriptorHeaps(1, &descriptorHeap);
+		if (!m_shaderVisibleDescriptorHeaps.bind(*native))
+			return false;
 		native->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		native->OMSetRenderTargets(1, &m_gameRenderTargetView.native, FALSE, nullptr);
 		const Viewport pixelViewport = CameraUtils::toPixelViewport(m_cameraViewport,
@@ -2057,14 +2198,6 @@ namespace Engine
 
 		native->SetGraphicsRootConstantBufferView(0, m_lightingBuffers[frameIndex].getGpuVirtualAddress());
 		native->SetGraphicsRootConstantBufferView(1, m_deferredConstantsBuffers[frameIndex].getGpuVirtualAddress());
-		native->SetGraphicsRootDescriptorTable(2, m_gbufferShaderViews[0]->gpu->native);
-		native->SetGraphicsRootDescriptorTable(3, m_gbufferShaderViews[1]->gpu->native);
-		native->SetGraphicsRootDescriptorTable(4, m_gbufferShaderViews[2]->gpu->native);
-		native->SetGraphicsRootDescriptorTable(5, m_gbufferShaderViews[3]->gpu->native);
-		native->SetGraphicsRootDescriptorTable(6, m_depthShaderView->gpu->native);
-		native->SetGraphicsRootDescriptorTable(7, m_cacaoFrameActive
-			? m_cacao.shaderView()->gpu->native : m_gbufferShaderViews[0]->gpu->native);
-		native->SetGraphicsRootDescriptorTable(8, m_shadowSrv->gpu->native);
 		native->DrawInstanced(3, 1, 0, 0);
 		return m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	}
@@ -2169,20 +2302,6 @@ namespace Engine
 		objectConstants.Descriptor.ShaderRegister = 5;
 		objectConstants.Descriptor.RegisterSpace = 0;
 		objectConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		std::array<D3D12_DESCRIPTOR_RANGE, 5> textureRanges{};
-		std::array<D3D12_ROOT_PARAMETER, 5> textureTables{};
-		for (std::uint32_t textureIndex = 0; textureIndex < textureRanges.size(); ++textureIndex)
-		{
-			textureRanges[textureIndex].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-			textureRanges[textureIndex].NumDescriptors = 1;
-			textureRanges[textureIndex].BaseShaderRegister = textureIndex;
-			textureRanges[textureIndex].RegisterSpace = 0;
-			textureRanges[textureIndex].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-			textureTables[textureIndex].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			textureTables[textureIndex].DescriptorTable.NumDescriptorRanges = 1;
-			textureTables[textureIndex].DescriptorTable.pDescriptorRanges = &textureRanges[textureIndex];
-			textureTables[textureIndex].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		}
 		D3D12_ROOT_PARAMETER bonePalette{};
 		bonePalette.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		bonePalette.Descriptor.ShaderRegister = 1;
@@ -2193,6 +2312,10 @@ namespace Engine
 		materialConstants.Descriptor.ShaderRegister = 2;
 		materialConstants.Descriptor.RegisterSpace = 0;
 		materialConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		D3D12_ROOT_PARAMETER materialTextureIndices{};
+		materialTextureIndices.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		materialTextureIndices.Constants = { 7, 0, 8 + TERRAIN_LAYER_TEXTURE_COUNT };
+		materialTextureIndices.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 		D3D12_ROOT_PARAMETER materialProperties{};
 		materialProperties.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		materialProperties.Constants.ShaderRegister = 3;
@@ -2203,96 +2326,23 @@ namespace Engine
 		lighting.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		lighting.Descriptor.ShaderRegister = 4;
 		lighting.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		D3D12_DESCRIPTOR_RANGE shadowRange{};
-		shadowRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		shadowRange.NumDescriptors = 1;
-		shadowRange.BaseShaderRegister = 6;
-		shadowRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-		D3D12_ROOT_PARAMETER shadowTable{};
-		shadowTable.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		shadowTable.DescriptorTable = { 1, &shadowRange };
-		shadowTable.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		std::array<D3D12_DESCRIPTOR_RANGE, TERRAIN_LAYER_TEXTURE_COUNT> terrainRanges{};
-		std::array<D3D12_ROOT_PARAMETER, 15 + TERRAIN_LAYER_TEXTURE_COUNT> rootParameters = {
+		std::array<D3D12_ROOT_PARAMETER, 7> rootParameters = {
 			objectConstants, bonePalette, materialConstants,
-			textureTables[0], textureTables[1], textureTables[2], textureTables[3], textureTables[4],
-			materialProperties, lighting, shadowTable,
+			materialTextureIndices, materialProperties, lighting,
 		};
-		for (std::uint32_t index = 0; index < terrainRanges.size(); ++index)
-		{
-			auto& range = terrainRanges[index];
-			range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-			range.NumDescriptors = 1;
-			range.BaseShaderRegister = 7 + index;
-			range.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-			auto& parameter = rootParameters[11 + index];
-			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameter.DescriptorTable = { 1, &range };
-			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		}
-		auto& cachedSkinningFlag = rootParameters[11 + TERRAIN_LAYER_TEXTURE_COUNT];
+		auto& cachedSkinningFlag = rootParameters[6];
 		cachedSkinningFlag.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		cachedSkinningFlag.Constants = { 5, 0, 1 };
 		cachedSkinningFlag.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		std::array<D3D12_DESCRIPTOR_RANGE, 3> imageBasedLightRanges{};
-		for (std::uint32_t index = 0; index < imageBasedLightRanges.size(); ++index)
-		{
-			auto& range = imageBasedLightRanges[index];
-			range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21 + index, 0,
-				D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-			auto& parameter = rootParameters[12 + TERRAIN_LAYER_TEXTURE_COUNT + index];
-			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameter.DescriptorTable = { 1, &range };
-			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		}
-		const std::array staticSamplers = {
-			D3D12_STATIC_SAMPLER_DESC{
-				.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-				.MipLODBias = 0.0f,
-				.MaxAnisotropy = 1,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
-				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
-				.MinLOD = 0.0f,
-				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = 0,
-				.RegisterSpace = 0,
-				.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
-			},
-			D3D12_STATIC_SAMPLER_DESC{
-				.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
-				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-				.MaxAnisotropy = 1,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL,
-				.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
-				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = 1,
-				.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
-			},
-			D3D12_STATIC_SAMPLER_DESC{
-				.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-				.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-				.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-				.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-				.MaxAnisotropy = 1,
-				.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
-				.MaxLOD = D3D12_FLOAT32_MAX,
-				.ShaderRegister = 2,
-				.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
-			},
-		};
 		const DX12GraphicsPipelineConfig modelConfig{
 			.vertexShader = modelVertexShader.get(),
 			.pixelShader = modelPixelShader.get(),
 			.inputLayout = MODEL_INPUT_LAYOUT,
 			.rootParameters = rootParameters,
-			.staticSamplers = staticSamplers,
 			.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM,
 			.depthStencilFormat = DXGI_FORMAT_D32_FLOAT,
+			.enableDirectResourceHeapIndexing = true,
+			.enableDirectSamplerHeapIndexing = true,
 		};
 		DX12GraphicsPipelineConfig transparentModelConfig = modelConfig;
 		transparentModelConfig.enableAlphaBlend = true;
@@ -2357,72 +2407,25 @@ namespace Engine
 		deferredPassConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		deferredPassConstants.Descriptor.ShaderRegister = 5;
 		deferredPassConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		std::array<D3D12_DESCRIPTOR_RANGE, 7> deferredRanges{};
-		std::array<D3D12_ROOT_PARAMETER, 7> deferredTextureTables{};
-		for (std::uint32_t index = 0; index < deferredRanges.size(); ++index)
-		{
-			deferredRanges[index].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-			deferredRanges[index].NumDescriptors = 1;
-			deferredRanges[index].BaseShaderRegister = index;
-			deferredRanges[index].RegisterSpace = 0;
-			deferredRanges[index].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-			deferredTextureTables[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			deferredTextureTables[index].DescriptorTable = { 1, &deferredRanges[index] };
-			deferredTextureTables[index].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-		}
-		std::array<D3D12_ROOT_PARAMETER, 9> deferredRootParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 2> deferredRootParameters{};
 		deferredRootParameters[0] = deferredLightingConstants;
 		deferredRootParameters[1] = deferredPassConstants;
-		std::copy(deferredTextureTables.begin(), deferredTextureTables.end(),
-			deferredRootParameters.begin() + 2);
-		const std::array deferredStaticSamplers{ staticSamplers[1] };
 		const DX12GraphicsPipelineConfig deferredDebugConfig{
 			.vertexShader = deferredVertexShader.get(),
 			.pixelShader = deferredDebugPixelShader.get(),
 			.rootParameters = deferredRootParameters,
-			.staticSamplers = deferredStaticSamplers,
 			.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM,
+			.enableDirectResourceHeapIndexing = true,
 		};
-		std::array<D3D12_ROOT_PARAMETER, 16> deferredComputeParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 3> deferredComputeParameters{};
 		std::copy(deferredRootParameters.begin(), deferredRootParameters.end(), deferredComputeParameters.begin());
 		for (auto& parameter : deferredComputeParameters)
 			parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-		const D3D12_DESCRIPTOR_RANGE deferredOutputRange{
-			D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		deferredComputeParameters[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		deferredComputeParameters[9].DescriptorTable = { 1, &deferredOutputRange };
-		std::array<D3D12_DESCRIPTOR_RANGE, 4> deferredImageBasedLightRanges{};
-		for (std::uint32_t index = 0; index < deferredImageBasedLightRanges.size(); ++index)
-		{
-			auto& range = deferredImageBasedLightRanges[index];
-			range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 21 + index, 0,
-				D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-			auto& parameter = deferredComputeParameters[10 + index];
-			parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			parameter.DescriptorTable = { 1, &range };
-		}
-		const D3D12_DESCRIPTOR_RANGE reflectionRange{
-			D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND };
-		deferredComputeParameters[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		deferredComputeParameters[14].DescriptorTable = { 1, &reflectionRange };
-		deferredComputeParameters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		deferredComputeParameters[15].Constants = { 6, 0, 1 };
-		std::array deferredComputeSamplers{ staticSamplers[1], staticSamplers[2] };
-		for (auto& sampler : deferredComputeSamplers)
-			sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-		const D3D12_DESCRIPTOR_RANGE environmentSourceRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0 };
-		const D3D12_DESCRIPTOR_RANGE environmentOutputRange{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-		std::array<D3D12_ROOT_PARAMETER, 3> environmentParameters{};
+		deferredComputeParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		deferredComputeParameters[2].Constants = { 6, 0, 3 };
+		std::array<D3D12_ROOT_PARAMETER, 1> environmentParameters{};
 		environmentParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		environmentParameters[0].Constants = { 0, 0, 4 };
-		environmentParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		environmentParameters[1].DescriptorTable = { 1, &environmentSourceRange };
-		environmentParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		environmentParameters[2].DescriptorTable = { 1, &environmentOutputRange };
-		auto environmentSampler = staticSamplers[2];
-		environmentSampler.ShaderRegister = 0;
-		environmentSampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
+		environmentParameters[0].Constants = { 0, 0, 7 };
 		if (!nextModelPipeline.initialize(*m_device.get(), opaqueModelConfig)
 			|| !nextAlphaTestModelPipeline.initialize(*m_device.get(), alphaTestModelConfig)
 			|| !nextTransparentModelPipeline.initialize(*m_device.get(), transparentModelConfig)
@@ -2433,9 +2436,9 @@ namespace Engine
 			|| !nextDeferredTransparentModelPipeline.initialize(*m_device.get(), deferredTransparentModelConfig)
 			|| !nextSkinningPipeline.initialize(*m_device.get(), *skinningComputeShader, skinningParameters)
 			|| !nextDeferredLightingPipeline.initialize(*m_device.get(), *deferredLightingComputeShader,
-				deferredComputeParameters, deferredComputeSamplers)
+				deferredComputeParameters, {}, true, true)
 			|| !nextSssrEnvironmentPipeline.initialize(*m_device.get(), *sssrEnvironmentShader,
-				environmentParameters, std::span(&environmentSampler, 1))
+				environmentParameters, {}, true, true)
 			|| !nextDeferredDebugPipeline.initialize(*m_device.get(), deferredDebugConfig)
 			|| !DX12GpuOcclusionCulling::createPipelines(*m_device.get(), *hizShader, *occlusionShader,
 				nextHiZPipeline, nextOcclusionPipeline)
@@ -2813,11 +2816,8 @@ namespace Engine
 		const Viewport pixelViewport = CameraUtils::toPixelViewport(m_cameraViewport,
 			Vector2(static_cast<float>(m_renderWidth), static_cast<float>(m_renderHeight)));
 		DX12ModelRecordingState state{
-			.textureHeap = TextureManager::instance().getDescriptorHeap().get(),
+			.shaderVisibleHeaps = &m_shaderVisibleDescriptorHeaps,
 			.lighting = m_lightingBuffers[frameIndex].getGpuVirtualAddress(),
-			.shadowTexture = m_shadowSrv->gpu->native,
-			.imageBasedLightTextures = {
-				m_imageBasedLightViews[0], m_imageBasedLightViews[1], m_imageBasedLightViews[2] },
 			.colorTarget = m_gameRenderTargetView.native,
 			.geometryTargets = {
 				m_gbufferRenderTargetViews[0].native, m_gbufferRenderTargetViews[1].native,
@@ -2860,7 +2860,8 @@ namespace Engine
 			DX12GpuOcclusionCulling& culling = m_occlusionCulling[frameIndex];
 			const bool cullColor = m_enableOcclusionCulling && hasColor
 				&& m_cameraClearMode != CameraClearMode::Nothing;
-			if ((cullColor && !culling.record(queryList, *m_device.get(), m_directFence, m_depthBuffer,
+			if ((cullColor && !culling.record(queryList, *m_device.get(), m_directFence,
+				m_shaderVisibleDescriptorHeaps, m_depthBuffer,
 				m_hizPipeline, m_occlusionPipeline, m_modelRenderQueue, *m_modelInstanceBuffers[frameIndex].get(),
 				m_viewProjection, state.viewport, m_enableModelInstancing)) || !queryList.close())
 				return false;
@@ -2918,7 +2919,7 @@ namespace Engine
 			return false;
 		}
 		const ParticleSceneDepth particleDepth{ &m_depthBuffer, m_depthReadOnlyStencilView.native,
-			m_depthShaderView->gpu->native, m_inverseViewProjection };
+			m_depthShaderView->gpu->index, m_inverseViewProjection };
 		DX12Resource* const particleSceneColor = m_deferredFrameActive
 			? &m_deferredLightingTarget : &m_gameRenderTarget;
 		if (!m_particleRenderer.record(frameIndex, m_viewProjection, m_inverseView,
@@ -3027,8 +3028,8 @@ namespace Engine
 		MaterialHandle currentMaterial;
 		std::shared_ptr<const MaterialAsset> currentMaterialSnapshot;
 		D3D12_GPU_VIRTUAL_ADDRESS materialAddress = 0;
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, 5> textures{};
-		std::array<D3D12_GPU_DESCRIPTOR_HANDLE, TERRAIN_LAYER_TEXTURE_COUNT> terrainTextures{};
+		std::array<std::uint32_t, 5> textureDescriptorIndices{};
+		std::array<std::uint32_t, TERRAIN_LAYER_TEXTURE_COUNT> terrainTextureDescriptorIndices{};
 		m_preparedModelDraws.reserve(items.size());
 
 		for (std::size_t itemIndex = 0; itemIndex < items.size();)
@@ -3081,11 +3082,16 @@ namespace Engine
 						LOG_ERROR("[Renderer] Failed to resolve texture {} for draw {}.", textureIndex, itemIndex);
 						return false;
 					}
-					textures[textureIndex] = textureInfo->srv;
+					if (textureInfo->srvIndex == TextureHandle::INVALID_INDEX)
+					{
+						LOG_ERROR("[Renderer] Material texture {} has no shared SRV descriptor index.", textureIndex);
+						return false;
+					}
+					textureDescriptorIndices[textureIndex] = textureInfo->srvIndex;
 				}
 				currentMaterial = item.material;
 				currentMaterialSnapshot = item.materialSnapshot;
-				for (std::size_t index = 0; index < terrainTextures.size(); ++index)
+				for (std::size_t index = 0; index < terrainTextureDescriptorIndices.size(); ++index)
 				{
 					const Texture* texture = textureManager.get(currentMaterialResource->terrainTextures[index]);
 					const TextureResourceInfo* info = texture != nullptr ? texture->getResourceInfo() : nullptr;
@@ -3094,7 +3100,12 @@ namespace Engine
 						LOG_ERROR("[Renderer] Failed to resolve terrain texture {} for draw {}.", index, itemIndex);
 						return false;
 					}
-					terrainTextures[index] = info->srv;
+					if (info->srvIndex == TextureHandle::INVALID_INDEX)
+					{
+						LOG_ERROR("[Renderer] Terrain texture {} has no shared SRV descriptor index.", index);
+						return false;
+					}
+					terrainTextureDescriptorIndices[index] = info->srvIndex;
 				}
 			}
 			const DX12UploadBuffer* bonePalette = item.bonePaletteBuffer;
@@ -3202,8 +3213,8 @@ namespace Engine
 				.bones = bonePalette->getGpuVirtualAddress(),
 				.vertices = vertices,
 				.cachedSkinning = cachedSkinning,
-				.textures = textures,
-				.terrainTextures = terrainTextures,
+				.textureDescriptorIndices = textureDescriptorIndices,
+				.terrainTextureDescriptorIndices = terrainTextureDescriptorIndices,
 				});
 			itemIndex += batchSize;
 		}
@@ -3215,9 +3226,10 @@ namespace Engine
 		const std::size_t count = m_cachedSkinningBufferCursors[frameIndex];
 		if (count == 0)
 			return true;
-		if (!m_skinningPipeline.bind(commandList))
+		ID3D12GraphicsCommandList* const native = commandList.getForRecording();
+		if (native == nullptr || !m_shaderVisibleDescriptorHeaps.bind(*native)
+			|| !m_skinningPipeline.bind(commandList))
 			return false;
-		ID3D12GraphicsCommandList& native = *commandList.getForRecording();
 		for (std::size_t index = 0; index < count; ++index)
 		{
 			CachedSkinningBuffer& buffer = *m_cachedSkinningBuffers[frameIndex][index];
@@ -3226,11 +3238,11 @@ namespace Engine
 			const std::uint32_t groups = (buffer.vertexCount + 63) / 64;
 			const std::uint32_t groupsX = std::min(groups, 65535u);
 			const std::uint32_t constants[]{ buffer.vertexCount, groupsX };
-			native.SetComputeRootShaderResourceView(0, buffer.source);
-			native.SetComputeRootUnorderedAccessView(1, buffer.resource.get()->GetGPUVirtualAddress());
-			native.SetComputeRootConstantBufferView(2, buffer.palette);
-			native.SetComputeRoot32BitConstants(3, 2, constants, 0);
-			native.Dispatch(groupsX, (groups + groupsX - 1) / groupsX, 1);
+			native->SetComputeRootShaderResourceView(0, buffer.source);
+			native->SetComputeRootUnorderedAccessView(1, buffer.resource.get()->GetGPUVirtualAddress());
+			native->SetComputeRootConstantBufferView(2, buffer.palette);
+			native->SetComputeRoot32BitConstants(3, 2, constants, 0);
+			native->Dispatch(groupsX, (groups + groupsX - 1) / groupsX, 1);
 			if (!buffer.resource.transition(commandList, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER))
 				return false;
 		}

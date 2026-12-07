@@ -619,25 +619,13 @@ namespace Engine
 	bool CameraComponent::deserializePayload(const std::uint32_t version,
 		const std::span<const std::uint8_t> payload)
 	{
-		if (version == 0 && payload.empty())
+		if (version != Serialization::CURRENT_CAMERA_COMPONENT_VERSION || payload.size() < 8)
 		{
-			m_postProcessEnabled = false;
-			m_postProcessWeight = 1;
-			m_postProcessProfile = {};
-			m_postProcessOverrides = {};
-			m_postProcessVolumeMask = UINT32_MAX;
-			m_volumeScratch.clear();
-			m_missingProfileReported = false;
-			return true;
-		}
-		if (payload.size() < 8)
-		{
-			LOG_ERROR("[Camera] Camera payload is truncated.");
+			LOG_ERROR("[Camera] Invalid or unsupported camera payload.");
 			return false;
 		}
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if ((version < 1 || version > Serialization::CURRENT_CAMERA_COMPONENT_VERSION)
-			|| !Serialization::VerifyCameraComponentPayloadBuffer(verifier))
+		if (!Serialization::VerifyCameraComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[Camera] Invalid camera payload or version.");
 			return false;
@@ -664,23 +652,18 @@ namespace Engine
 		}
 		PostProcessSettings postOverrides;
 		PostProcessProfileHandle profileHandle;
-		bool postEnabled = false;
-		float postWeight = 1;
-		if (version >= 2)
+		const auto* const guid = source->post_process_profile_guid();
+		const auto* const path = source->post_process_profile_path();
+		const float postWeight = source->post_process_weight();
+		const bool postEnabled = source->post_process_enabled();
+		if (!std::isfinite(postWeight) || postWeight < 0 || postWeight > 1 || guid == nullptr || path == nullptr
+			|| !Serialization::readPostProcessSettings(source->post_process_overrides(), postOverrides))
 		{
-			const auto* const guid = source->post_process_profile_guid();
-			const auto* const path = source->post_process_profile_path();
-			postWeight = source->post_process_weight();
-			postEnabled = source->post_process_enabled();
-			if (!std::isfinite(postWeight) || postWeight < 0 || postWeight > 1 || guid == nullptr || path == nullptr
-				|| !Serialization::readPostProcessSettings(source->post_process_overrides(), postOverrides))
-			{
-				LOG_ERROR("[Camera] Invalid serialized PostEffect configuration.");
-				return false;
-			}
-			if (!Serialization::readPostProcessProfileReference({ { guid->high(), guid->low() }, path->str() }, profileHandle))
-				return false;
+			LOG_ERROR("[Camera] Invalid serialized PostEffect configuration.");
+			return false;
 		}
+		if (!Serialization::readPostProcessProfileReference({ { guid->high(), guid->low() }, path->str() }, profileHandle))
+			return false;
 		m_projectionMode = static_cast<CameraProjectionMode>(source->projection_mode());
 		m_fieldOfViewDegrees = source->field_of_view();
 		m_nearClip = source->near_clip();
@@ -694,7 +677,7 @@ namespace Engine
 		m_postProcessWeight = postWeight;
 		m_postProcessProfile = profileHandle;
 		m_postProcessOverrides = postOverrides;
-		m_postProcessVolumeMask = version >= 3 ? source->post_process_volume_mask() : UINT32_MAX;
+		m_postProcessVolumeMask = source->post_process_volume_mask();
 		m_volumeScratch.clear();
 		m_missingProfileReported = false;
 		setViewport({ viewport->x(), viewport->y(), viewport->z(), viewport->w() });

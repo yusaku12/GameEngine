@@ -99,6 +99,14 @@ int main(int argc, char** argv)
 			throw std::runtime_error("Unexpected ACES 2 shader resources.");
 
 		constexpr std::array names{ "ocio_reach_m_table_0", "ocio_gamut_cusp_table_0" };
+		constexpr std::array sampleFunctions{
+			"float ocio_reach_m_table_0_sample(float h)\n{",
+			"float3 ocio_gamut_cusp_table_0_sample(float h)\n{",
+		};
+		constexpr std::array localNames{ "reachTable", "cuspTable" };
+		constexpr std::array descriptorIndices{
+			"secondaryDescriptorIndex", "tertiaryDescriptorIndex",
+		};
 		constexpr std::array channels{ OCIO::GpuShaderCreator::TEXTURE_RED_CHANNEL,
 			OCIO::GpuShaderCreator::TEXTURE_RGB_CHANNEL };
 		std::string shader = description->getShaderText();
@@ -134,15 +142,19 @@ int main(int argc, char** argv)
 				header << ((value + 1) % 6 == 0 ? "\n        " : " ");
 			}
 			header << "\n    };\n";
-			replaceOnce(shader, std::string("Texture1D ") + name + ";",
-				std::string("Texture1D ") + name + " : register(t" + std::to_string(index + 3) + ");");
+			replaceOnce(shader, std::string("Texture1D ") + name + ";", "");
+			const std::string functionHeader(sampleFunctions[index]);
+			replaceOnce(shader, functionHeader, functionHeader + "\n  Texture1D<float4> "
+				+ localNames[index] + " = ResourceDescriptorHeap[" + descriptorIndices[index]
+				+ "];\n  SamplerState acesPointSampler = SamplerDescriptorHeap[pointSamplerDescriptorIndex];");
+			replaceAll(shader, std::string(name) + ".Sample", std::string(localNames[index]) + ".Sample");
 			replaceOnce(shader, std::string("SamplerState ") + sampler + ";", "");
 			replaceAll(shader, sampler, "acesPointSampler");
 		}
 		header << "}\n";
 		const std::filesystem::path root(argv[1]);
 		writeFile(root / "Assets" / "Shaders" / "Aces2Output.hlsli",
-			std::string(license) + "\nSamplerState acesPointSampler : register(s1);\n" + shader);
+			std::string(license) + "\n" + shader);
 		writeFile(root / "Source" / "Graphics" / "PostProcess" / "Aces2Luts.h", header.str());
 		return 0;
 	}

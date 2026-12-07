@@ -324,7 +324,6 @@ namespace Engine
 			description.Texture2D.MostDetailedMip = 0;
 		}
 		device.CreateShaderResourceView(m_gpuResource.Get(), &description, allocation->cpu.native);
-		m_info.srv = allocation->gpu->native;
 		m_info.srvIndex = allocation->gpu->index;
 		return true;
 	}

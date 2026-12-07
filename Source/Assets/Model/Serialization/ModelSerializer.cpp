@@ -28,13 +28,6 @@ namespace Engine::Serialization
 		bool isFinite(const Vector3& value) noexcept;
 		bool isFinite(const Vector4& value) noexcept;
 
-		constexpr std::array LEGACY_TEXTURE_PATH_MEMBERS = {
-			&Engine::MaterialTexturePaths::baseColor, &Engine::MaterialTexturePaths::normal,
-			&Engine::MaterialTexturePaths::metallic, &Engine::MaterialTexturePaths::roughness,
-			&Engine::MaterialTexturePaths::metallicRoughness, &Engine::MaterialTexturePaths::ambientOcclusion,
-			&Engine::MaterialTexturePaths::emissive, &Engine::MaterialTexturePaths::opacity,
-		};
-
 		flatbuffers::Offset<MaterialAssetData> createEmbeddedMaterial(flatbuffers::FlatBufferBuilder& builder,
 			const Engine::MaterialAsset& material, const std::filesystem::path& sourcePath,
 			const std::filesystem::path& destinationPath)
@@ -76,7 +69,7 @@ namespace Engine::Serialization
 			return CreateMaterialAssetData(builder, &guid, builder.CreateString(material.name), &shaderGuid,
 				renderState, &baseColor, material.metallic, material.roughness, &emissiveColor,
 				material.emissiveIntensity, material.normalScale, material.occlusionStrength,
-				material.alphaCutoff, textures, 0, material.shaderKeywords & VALID_MATERIAL_KEYWORDS, terrain,
+				material.alphaCutoff, textures, material.shaderKeywords & VALID_MATERIAL_KEYWORDS, terrain,
 				material.specular);
 		}
 
@@ -214,24 +207,6 @@ namespace Engine::Serialization
 				values->Get(8), values->Get(9), values->Get(10), values->Get(11),
 				values->Get(12), values->Get(13), values->Get(14), values->Get(15));
 			return true;
-		}
-
-		flatbuffers::Offset<MaterialTexturePaths> createTexturePaths(flatbuffers::FlatBufferBuilder& builder, const Engine::MaterialTexturePaths& paths)
-		{
-			return CreateMaterialTexturePaths(builder,
-				builder.CreateString(paths.baseColor), builder.CreateString(paths.normal),
-				builder.CreateString(paths.metallic), builder.CreateString(paths.roughness),
-				builder.CreateString(paths.metallicRoughness), builder.CreateString(paths.ambientOcclusion),
-				builder.CreateString(paths.emissive), builder.CreateString(paths.opacity));
-		}
-
-		flatbuffers::Offset<Material> createMaterial(flatbuffers::FlatBufferBuilder& builder, const MaterialResource& material)
-		{
-			const Vec4 baseColor = toFlat(material.baseColor);
-			const Vec3 emissive = toFlat(material.emissive);
-			return CreateMaterial(builder, builder.CreateString(material.name), &baseColor,
-				material.metallic, material.roughness, &emissive, material.opacity,
-				createTexturePaths(builder, material.textures));
 		}
 
 		flatbuffers::Offset<ModelMaterialSlot> createMaterialSlot(flatbuffers::FlatBufferBuilder& builder,
@@ -542,22 +517,10 @@ namespace Engine::Serialization
 		for (std::size_t index = 0; hasCompleteMaterialBundle && index < model.materialSlots.size(); ++index)
 			hasCompleteMaterialBundle = model.embeddedMaterials[index].guid.isValid()
 			|| !model.materialSlots[index].defaultMaterialPath.empty();
-		std::vector<flatbuffers::Offset<Material>> materials;
 		if (!hasCompleteMaterialBundle)
 		{
-			materials.reserve(model.materials.size());
-			for (const MaterialResource& material : model.materials)
-			{
-				MaterialResource relativeMaterial = material;
-				for (const auto member : LEGACY_TEXTURE_PATH_MEMBERS)
-				{
-					std::filesystem::path relative;
-					if (!relativizeAssetReference(material.textures.*member, model.sourcePath, path, relative))
-						return false;
-					relativeMaterial.textures.*member = relative.generic_string();
-				}
-				materials.push_back(createMaterial(builder, relativeMaterial));
-			}
+			LOG_ERROR("[ModelSerializer] Model material slots must be resolved before saving.");
+			return false;
 		}
 		std::vector<flatbuffers::Offset<ModelMaterialSlot>> materialSlots;
 		materialSlots.reserve(model.materialSlots.size());
@@ -605,7 +568,7 @@ namespace Engine::Serialization
 			embeddedMaterials.push_back(embedded);
 		}
 
-		const auto root = CreateModelFile(builder, header, builder.CreateVector(meshes), builder.CreateVector(materials),
+		const auto root = CreateModelFile(builder, header, builder.CreateVector(meshes),
 			model.skeleton ? createSkeleton(builder, *model.skeleton) : 0, builder.CreateVector(animations),
 			builder.CreateVector(nodes), createBounds(builder, model.boundingBox, model.boundingSphere),
 			builder.CreateString(path.filename().generic_string()), builder.CreateVector(materialSlots),
@@ -631,7 +594,7 @@ namespace Engine::Serialization
 		}
 		const ModelFile* source = GetModelFile(reader.data());
 		if (source == nullptr || source->header() == nullptr || source->header()->schema_version() != CURRENT_SCHEMA_VERSION ||
-			source->header()->asset_version() < MINIMUM_SUPPORTED_MODEL_VERSION || source->header()->asset_version() > CURRENT_MODEL_VERSION ||
+			source->header()->asset_version() != CURRENT_MODEL_VERSION ||
 			source->bounds() == nullptr) {
 			LOG_ERROR("Unsupported or invalid model version: {}", path.string());
 			return false;
@@ -661,35 +624,6 @@ namespace Engine::Serialization
 				model.meshes.emplace_back();
 				if (!readMesh(mesh, model.meshes.back()))
 					return false;
-			}
-		}
-		if (const auto* materials = source->materials()) {
-			for (const Material* sourceMaterial : *materials) {
-				if (sourceMaterial == nullptr || sourceMaterial->name() == nullptr)
-					return false;
-				MaterialResource material;
-				material.name = sourceMaterial->name()->str();
-				material.baseColor = toEngine(sourceMaterial->base_color());
-				material.emissive = toEngine(sourceMaterial->emissive());
-				material.metallic = sourceMaterial->metallic();
-				material.roughness = sourceMaterial->roughness();
-				material.opacity = sourceMaterial->opacity();
-				if (!isFinite(material.baseColor) || !isFinite(material.emissive)
-					|| !std::isfinite(material.metallic) || !std::isfinite(material.roughness)
-					|| !std::isfinite(material.opacity))
-					return false;
-				const MaterialTexturePaths* textures = sourceMaterial->textures();
-				if (textures != nullptr) {
-					material.textures.baseColor = textures->base_color() ? textures->base_color()->str() : "";
-					material.textures.normal = textures->normal() ? textures->normal()->str() : "";
-					material.textures.metallic = textures->metallic() ? textures->metallic()->str() : "";
-					material.textures.roughness = textures->roughness() ? textures->roughness()->str() : "";
-					material.textures.metallicRoughness = textures->metallic_roughness() ? textures->metallic_roughness()->str() : "";
-					material.textures.ambientOcclusion = textures->ambient_occlusion() ? textures->ambient_occlusion()->str() : "";
-					material.textures.emissive = textures->emissive() ? textures->emissive()->str() : "";
-					material.textures.opacity = textures->opacity() ? textures->opacity()->str() : "";
-				}
-				model.materials.push_back(std::move(material));
 			}
 		}
 		if (const auto* materialSlots = source->material_slots()) {
@@ -735,7 +669,7 @@ namespace Engine::Serialization
 		}
 		for (const MeshResource& mesh : model.meshes) {
 			for (const SubMeshResource& subMesh : mesh.subMeshes) {
-				const std::size_t materialCount = std::max(model.materials.size(), model.materialSlots.size());
+				const std::size_t materialCount = model.materialSlots.size();
 				const std::size_t indexStart = subMesh.indexStart;
 				if (subMesh.materialIndex >= materialCount || indexStart > mesh.indices.size()
 					|| subMesh.indexCount > mesh.indices.size() - indexStart
@@ -743,7 +677,7 @@ namespace Engine::Serialization
 					return false;
 			}
 		}
-		if ((!model.embeddedMaterials.empty() && model.embeddedMaterials.size() != model.materialSlots.size())
+		if (model.embeddedMaterials.size() != model.materialSlots.size()
 			|| (!model.animationClipPaths.empty() && model.animationClipPaths.size() != model.animationClipGuids.size()))
 			return false;
 		if (!validateNodeHierarchy(model.nodes, model.meshes.size()))
@@ -756,16 +690,6 @@ namespace Engine::Serialization
 					for (const std::uint16_t boneIndex : vertex.boneIndices)
 						if (boneIndex >= model.skeleton->bones.size())
 							return false;
-			}
-		}
-		for (MaterialResource& material : model.materials)
-		{
-			for (const auto member : LEGACY_TEXTURE_PATH_MEMBERS)
-			{
-				std::filesystem::path resolved;
-				if (!resolveAssetReference(material.textures.*member, path, resolved))
-					return false;
-				material.textures.*member = resolved.string();
 			}
 		}
 		for (Engine::MaterialAsset& material : model.embeddedMaterials)

@@ -48,10 +48,13 @@ namespace Engine
 		finalize();
 	}
 
-	bool Cacao::initialize(ID3D12Device& device, DX12DescriptorHeap& heap, const std::uint32_t width,
+	bool Cacao::initialize(ID3D12Device& device, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+						   const std::uint32_t width,
 						   const std::uint32_t height)
 	{
-		if (m_implementation || width < MIN_DIMENSION || height < MIN_DIMENSION || !heap.isShaderVisible())
+		DX12DescriptorHeap& heap = descriptorHeaps.resourceHeap();
+		if (m_implementation || width < MIN_DIMENSION || height < MIN_DIMENSION || !heap.isShaderVisible()
+			|| descriptorHeaps.samplerHeap().get() == nullptr)
 		{
 			LOG_ERROR("[CACAO] Invalid initialization state, dimensions or descriptor heap.");
 			return false;

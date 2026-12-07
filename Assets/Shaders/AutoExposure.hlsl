@@ -11,6 +11,8 @@ float logLuminance(float3 color)
 [numthreads(8, 8, 1)]
 void csAutoExposure(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
+    Texture2D<float4> inputImage = ResourceDescriptorHeap[sourceDescriptorIndex];
+    RWTexture2D<float4> outputColor = ResourceDescriptorHeap[outputColorDescriptorIndex];
     const uint2 destination = dispatchOrigin + group.xy;
     if (any(destination >= dispatchEnd))
         return;
@@ -29,7 +31,7 @@ void csAutoExposure(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             const int2 position = base + int2(x, y);
             if (all(position < end))
             {
-                const float4 value = inputColor.Load(int3(position, 0));
+                const float4 value = inputImage.Load(int3(position, 0));
                 const float weight = parameters[0].x > 0.5f ? 1.0f : value.g;
                 weightedSum += (parameters[0].x > 0.5f ? logLuminance(value.rgb) : value.r) * weight;
                 totalWeight += weight;

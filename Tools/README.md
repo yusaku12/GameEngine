@@ -438,8 +438,8 @@ Light** を有効にして、それぞれ異なるインデックス 0 と 1 を
 空と不透明な Deferred ジオメトリに作用しますが、Forward レンダラーや透明マテリアルには
 作用しません。有効な Sky Atmosphere コンポーネントのうち最初のものだけを使用し、
 各太陽インデックスには一致する有効なライトのうち最初のものを使用します。
-両コンポーネントは Scene と Prefab に保存されます。Atmosphere sun-light フィールド追加後も、
-version 1 の Light payload を読み込めます。レンダラーは Unreal の事前計算ルックアップ
+両コンポーネントは Scene と Prefab に保存されます。Light payload version 4 のみを読み込みます。
+レンダラーは Unreal の事前計算ルックアップ
 テクスチャではなく、固定ステップの単一散乱を使用するため、結果やコストは同一ではありません。
 
 ## Volumetric Cloud
@@ -520,6 +520,7 @@ GPU は更新後に生存スロットを一覧化します。Direct3D 12 のリ�
 生存粒子と CPU 粒子（Mesh を含む）、Trail／Ribbon／Beam／Lightning を同じ奥行き順に GPU で並べ、
 間接描画で奥から合成します。生存数と描画順の CPU 読み戻しはありません。GPU エミッターの提出がないフレームは、
 従来どおり CPU が描画順を決めます。Inspector の描画提出数には空の間接描画も含まれ、粒子インスタンス数は CPU 分のみです。
+通常／GPU／ソート粒子の描画リソースは共有Resource Heapのindexから参照し、ソート済みマテリアル配列もDescriptor Tableを使いません。
 更新時間がゼロで初期化・Clear・距離のリセットなどが不要な場合は、GPU の発生・粒子更新・Trail 更新を省きます。
 生存一覧も前回の結果を再利用し、非表示中に状態が更新された場合は再表示時に作り直します。
 描画準備、寿命カーブなどの入力の CPU 側準備・転送、透明ソートは引き続き行います。
@@ -571,10 +572,8 @@ FPS指定、カスタムフレーム時間から選びます。FPS／カスタ�
 画像は格子数で
 割り切れるサイズを推奨します。隣接セルの混色を抑えるためミップは使わず、セル内側をサンプリングします。
 テクスチャのパスは設定に保存されます。読み込み失敗時はログに出力して該当粒子を描画せず、再試行します。
-既存の Scene／Prefab とエフェクトアセットは、テクスチャなし・Alpha・1×1 として読み込まれます。
-新しい描画設定と Simulation Backend は Scene／Prefab のパーティクル payload v16 と
-エフェクトアセット v15 に保存されます。
-旧バージョンのデータも読み込めますが、旧バージョンのエンジンでは新しい保存データを読み込めません。
+描画設定と Simulation Backend は Scene／Prefab のパーティクル payload v16 と
+エフェクトアセット v15 に保存されます。これより古いバージョンの payload／アセットは読み込めません。
 
 **Orientation** はカメラ向き、速度方向、ワールド軸固定、水平面、指定したワールド方向への面、
 速度方向に伸ばす **Stretched** を選べます。速度方向はカメラ面へ投影し、静止時や視線と平行な場合は
@@ -646,7 +645,6 @@ Local Space では現在の Transform の逆行列で速度と発生位置を変
 そのフレームの移動連動発生を行わずログにエラーを出力します。シークと Prewarm は固定 Transform を使い、
 過去の移動軌跡を再現しません。
 キー設定は粒子の発生時に確定し、編集中の変更はそれ以降に発生する粒子に反映されます。
-旧データは Sphere、追加 Burst なし、キーなしとして読み込まれます。
 
 **Trail** を有効にすると、その後に発生する粒子の移動軌跡をカメラ向きの帯として描画します。
 **Trail Lifetime** は軌跡の各点が消えるまでの秒数、**Trail Width** と **Trail Min Distance** は
@@ -659,7 +657,6 @@ Stop Emission は残った粒子と軌跡を消さず、Clear／Play の再開�
 コンポーネントの Max Particles までです。フェード中の軌跡もこの枠を使い、空きがない場合は
 新しい粒子の Trail を生成せず警告します。シーン全体の描画上限は65,536区間です。
 粒子と Trail はそれぞれの中心の奥行きで並べますが、透明モデルとの相互ソートは行いません。
-旧データでは Trail は無効です。
 
 **Particle Ribbon** は粒子に依存しない独立したカメラ向きの帯です。Inspector の **Ribbon** は編集点列、
 **Beam** は先頭と末尾を結ぶ2点の帯、**Lightning** はSeedに基づく点列を更新間隔ごとに生成します。
@@ -678,11 +675,11 @@ Loop境界を跨ぐ発生率も積分します。キーが空の場合は従来�
 **Reload Asset** は未保存の編集を破棄します。**Make Unique** は現在の設定から新しい GUID の
 未保存アセットを作成します。保存済みアセットを別のファイルにする場合は、参照先の整合性を保つため
 **Make Unique** で新規アセットを作ってから **Save Asset As...** で保存します。
-**Inline** を選択すると現在の設定を保持して参照を解除します。
+**Inline** を選択すると現在の設定を payload に保持してアセット参照を解除します。現行 payload v16 では
+Inline 設定もサポートされますが、これより古い payload version は読み込めません。
 
 Scene／Prefab はアセットの GUID と正規化した絶対パスを保存するため、参照先アセットを先に保存してください。
-移動・削除、GUID 不一致、不正データは読み込みエラーになります。古い埋め込み設定の Scene／Prefab は
-そのまま読み込めます。Play 開始時には未保存アセットも複製先から参照でき、Play 中の Inspector 編集は
+移動・削除、GUID 不一致、不正データは読み込みエラーになります。Play 開始時には未保存アセットも複製先から参照でき、Play 中の Inspector 編集は
 そのランタイムコンポーネントだけの一時設定になり、Stop 時に破棄されます。
 
 プロジェクトのルートから起動します。
@@ -742,12 +739,14 @@ UI 描画後に最終表示をキャプチャします。Forward のキャプチ
 
 ピクセルシェーダーは `Assets/Shaders/PostProcess.hlsli` をインクルードし、
 `PostProcessVertex` を使って `loadInputColor(input.position.xy)` を呼び出します。
-ルートバインディングは `t0` (入力色)、`s0` (linear clamp)、`b0` (ソース／ターゲット viewport、
-露出、変換フラグ)、`b1` (4つの `float4` パラメーターベクトル) です。組み込みシェーダーは
-さらに `t1` (副入力色) と `b2` (その viewport) を使います。従来の単一入力シェーダーの
-バインディングは変更されていません。フル解像度で viewport が同じ場合は、正確なコピーを
-維持するため整数テクスチャ読み込みを使います。`ColorOutput.hlsli` は sRGB 変換を共有します。
-必須出力パスはさらに `t3`／`t4` に ACES 2 の内部 LUT、`s1` に point clamp を使います。
+標準の b0 には viewport、露出／変換フラグ、入力・副入力・第3入力と sampler の共有Heap index があり、
+b1 は最大11個の `float4`、b2 は副入力 viewport です。グラフィックス Root Signature に
+t0/t1/t2 の Descriptor Table はありません。標準helperは `loadInputColor`、`sampleInputOffset`、
+`sampleSecondaryViewport` などから共有Resource Heapを直接参照します。
+従来の t0/t1/t2 リソース宣言を直接使うカスタムシェーダーは、標準helperまたは直接index参照へ更新してください。
+フル解像度で viewport が同じ場合は、正確なコピーを維持するため整数テクスチャ読み込みを使います。
+`ColorOutput.hlsli` は sRGB 変換を共有します。必須出力パスはb0のdescriptor indexからACES 2の内部LUTを共有Resource Heapより直接参照し、
+`s1` のpoint clampを共有Sampler Heapから参照します。
 G-Buffer の Emission デバッグ表示は出力変換を通さず、線形値を 0–1 に制限して表示します。
 
 ### OCIO GPU パスの低レベル登録
@@ -756,14 +755,13 @@ G-Buffer の Emission デバッグ表示は出力変換を通さず、線形値�
 シェーダーと、OCIO が生成した 1D／2D／3D LUT の値を登録します。`nullptr` で解除できます。
 設定はフレーム間にレンダースレッドから行ってください。失敗時は既存設定を保持します。
 
-シェーダーのラッパーは入力画像に `t0`、入力用 linear clamp sampler に `s0`、通常の
-PostEffect フレーム定数に `b0`、16 float のパラメーターに `b1` を使用します。LUT の
-テクスチャ／sampler レジスターはコンパイル済みシェーダーの実際の割り当てと一致させて
-ください。`t0` は LUT に使用できません。`s0` を共有する LUT は linear sampler に限ります。
-複数 LUT が同じ sampler を共有する場合、補間方法は一致している必要があります。
-LUT は最大38枚、値は有限の R または RGB float 配列で、X が最も速く変化する順序です。
-レジスターはすべて space 0 を使用します。OCIO ラッパーの `b1` は `float4` 4個であり、
-`float4` 12個の `b1` を宣言する標準 `PostProcess.hlsli` とそのまま共用できません。
+シェーダーのラッパーは入力画像、OCIO LUT、samplerを共有Heapのdescriptor indexから参照し、
+通常のPostEffectフレーム定数に `b0`、16 floatのパラメーターに `b1` を使用します。
+OCIO LUTは最大38枚、値は有限のRまたはRGB float配列で、Xが最も速く変化する順序です。
+各LUTの `resourceIndexSlot` は0..37で重複不可、`samplerIndexSlot` は0..37です。
+同じsampler slotを共有するLUTは補間方法を一致させてください。ルートSRV
+`t0, space1` が38個のResource Heap indexと38個のSampler Heap indexを保持します。
+生成済みOCIOアセットはformat v2です。v1のアセットは再コンパイルしてください。
 シェーダーは `b0` のソース／ターゲット viewport が異なる場合も正しくサンプリングする必要があります。
 
 有効な Camera PostEffect の weight と登録時の contribution で変換結果をブレンドします。
@@ -848,8 +846,8 @@ render view が変化することはありません。固定露出は EV 段、c
 色は **linear RGB** で表します。スカラー／色の範囲は Inspector と設定検証で共通です。
 
 Scene/Prefab の Camera payload v7 は、enable、weight、ローカル値／フラグ、Volume layer mask、
-Profile GUID と UTF-8 でエンコードした正規化済み絶対パスを保存します。既存の v1 Camera と
-従来の空 payload は、中立の PostEffect 既定値で引き続き互換性があります。プロジェクトの起動に
+Profile GUID と UTF-8 でエンコードした正規化済み絶対パスを保存します。v7 以外の payload は
+読み込めません。プロジェクトの起動に
 新しい Profile アセットは不要です。GUID 不一致、古い参照、未対応バージョン、非有限／範囲外の値、
 ファイルの切り詰めは黙認せず、診断情報を出します。同じ GUID の別パス登録はマネージャーが
 拒否します。独立した ID を作るにはファイルをコピーせず **Make Unique** を使ってください。
@@ -983,7 +981,7 @@ Enabled が寄与率 1 で継承されている場合は、数値だけが補間
 ### 永続化と検証
 
 Volume payload v1 は形状情報、priority、weight、保存済み Profile GUID／UTF-8 パスを保存します。
-Camera v3 では Volume mask が追加され、v0/v1/v2 は全レイヤー対象のマスクに復元されます。
+Camera payload v7 は Volume mask を含む現行設定を保存し、v7 以外は読み込みません。
 Scene/Prefab の保存前に参照先 Profile を保存してください。共有 Profile の編集内容が暗黙に
 保存されることはありません。無効な payload、GUID／パス不一致、保存失敗の場合は以前の
 設定／出力を維持します。メモリ内の Play 複製では未保存 Profile を使え、不変アセットを共有しつつ
@@ -1002,17 +1000,16 @@ HLSL ソースファイルを選び、エントリーポイントと linear colo
 **Apply & Compile** を実行します。保存した `.posteffect` にはアセット GUID、ソースパス、
 エントリーポイント、stage、resolution divisor、パラメーターメタデータが格納されます。
 Profile はこれらのアセットへの順序付き参照と、有効状態、パラメーター値を保存します。
-参照する Profile を保存する前に Effect アセットを保存してください。Profile format v2 で
-カスタム Effect が追加されました。version 1 の Profile は空の Effect リストで引き続き読み込めます。
+参照する Profile を保存する前に Effect アセットを保存してください。現行 Profile version 6 のみを読み込みます。
 
 Custom Effect は既存のフルスクリーン Root Signature と
-`Assets/Shaders/PostProcess.hlsli` の契約を使います。独自の root signature、リソース、
-サンプラーは宣言しません。Pixel Shader は `PostProcessVertex` を受け取り、
+`Assets/Shaders/PostProcess.hlsli` のdirect-indexing契約を使います。独自の root signature、
+register-bound resource、samplerは宣言しません。Pixel Shader は `PostProcessVertex` を受け取り、
 `float4 : SV_Target0` を返し、`loadInputColor` で入力をサンプリングします。
 また `parameters[0..3]` から最大16個のスカラー定数を読み取ります。Inspector には、
 アセットで宣言されたパラメーターのみが設定範囲とともに表示されます。ソースでは
-`PostProcess.hlsli` をインクルードするか、次の例のように b0/b1/t0/t1/b2/s0 の
-バインディングに正確に合わせます。
+`PostProcess.hlsli` をインクルードし、旧t0/t1/t2/s0 resource declarationsを直接参照する
+シェーダーは移行してください。b0/b1/b2の定数レイアウトは既存helperに合わせます。
 
 ```hlsl
 #include "PostProcess.hlsli"
@@ -1143,7 +1140,7 @@ Play はグローバルアセットの編集、ゲームプレイが書き込ん
 undo トランザクションではありません。
 
 Camera 設定と Main Camera の優先設定は、バージョン付き FlatBuffers payload に保存されます。
-従来の空 Camera payload は既定設定を維持します。
+現行 Camera payload version 7 のみを読み込みます。
 
 ## FBX アニメーションのインポート
 
@@ -1216,7 +1213,7 @@ Ping Pong の方向を無視し、折り返さず両端で停止します。ま�
 抽出とポーズからの除去を計算する前に軌跡をフィルターします。フラグを変更しても GameObject は
 移動せず、新しい抽出設定でポーズを再評価します。**Apply Root Motion** は抽出全体の
 有効／無効を切り替えます。各フラグはクリップごとの設定で、Scene/Prefab payload v5 に保存され、
-Play 用複製にもコピーされます。v1-v4 データでは既存動作を維持するため4つのフラグをすべて有効にします。
+Play 用複製にもコピーされます。payload v5 のみを読み込み、v1-v4 は拒否します。
 
 **Initial Animation** はゲームの Play 開始時に使うクリップを選びます。**Selected Animation** は
 保存済み／エディター上の選択を使い、新しく設定した Animator では Model の先頭クリップを使います。
@@ -1224,16 +1221,14 @@ Play 用複製にもコピーされます。v1-v4 データでは既存動作を
 起動時は、エディターのスクラブやプレビューの Pause/Play にかかわらず、常に正規化時刻0から始まります。
 これらの設定を変えても現在のエディタープレビューには影響しません。明示的に指定した初期クリップを
 削除すると **Selected Animation** に戻ります。Scene/Prefab payload v5 と Play 用複製はこれらの設定を
-保持します。初期クリップがない、または互換性がない場合はログに記録し、別のクリップへ黙って置き換えません。
+保持します。初期クリップがない、または参照先が不正な場合はログに記録し、別のクリップへ黙って置き換えません。
 
 AnimatorComponent が扱うのはクリップ再生のみです。Controller の割り当て、状態再生、
 クロスフェード、パラメーター／トリガー、およびそれらの Inspector／シリアライズ処理は
 このコンポーネントから削除されています。State/event の Runtime とアセット基盤は別の
 コンポーネント向けに残っていますが、AnimatorComponent はイベントを dispatch しません。
-Payload v5 は v1/v2 の速度／Root Motion フラグを選択クリップへ移行して読み込みます。
-旧 Controller の割り当ては復元せず警告を出します。移行するにはクリップを選択し、
-Scene/Prefab を保存してください。廃止された FlatBuffers slot はバイナリ互換性のために予約されており、
-Controller 機能としては使用されません。
+Payload v5 のみを読み込み、v1-v4 の payload は拒否します。廃止された Controller 関連の
+FlatBuffers slot は現行 layout の位置を保つため deprecated として残りますが、読み書きには使用しません。
 
 ## 汎用 State Machine
 
@@ -1399,8 +1394,8 @@ Root Motion 差分を確定し、Snapshot の最終公開だけを IK 後へ遅�
 照会対象は PhysX ワールドに登録済みの Collider のみです。編集時のプレビューのために
 ゲームプレイの物理 Lifecycle を起動することはありません。Play Pause は表示を凍結します。
 ワールド変換は正の均等スケールで shear がないことが必要です。非対応の変換はログ付きで拒否します。
-Scene/Prefab と Play 複製は専用 payload v1 で設定だけを保持し、接地状態は保存しません。
-自動接地設定は後方互換の追加フィールドで、旧 payload も既定の自動判定が有効になります。
+Scene/Prefab と Play 複製は専用 payload v2 で設定だけを保持し、接地状態は保存しません。
+payload version 2 のみを読み込み、version 1 は拒否します。
 
 ## Look At（ozz-animation）
 
@@ -1608,8 +1603,40 @@ predicate 付き Draw や instance 数0の Draw を行うのではなく、カ�
 これは CPU 側で Scene をフィルターする方式でも、複数マテリアルをまとめた単一の indirect submission
 でもありません。CPU object 準備、depth、shadow のコストは残ります。
 
+Shader Visible Descriptor Heap は Renderer が CBV/SRV/UAV 用16,384 slot、Sampler 用2,048 slotを
+共有管理します。TextureManager、PostProcess、GPU Occlusion、ImGui は同じ Resource Heap を使います。
+解放された shader-visible slot は Direct Queue Fence の完了後まで再利用せず、割当時に完了済み slot を回収します。
+PostProcess は線形Clamp/Point Clamp Samplerを共有 Sampler Heapへ登録し、
+samplerDescriptorIndex/pointSamplerDescriptorIndexで直接参照します。PostProcess のRoot Signatureは
+static samplerを使いません。RTV/DSV Heapはshader-visibleではないため別管理です。
+SSSR環境Cubemapの回転Computeパスは、入力Cubemapとmip出力UAVを共有Resource Heapのdescriptor index、
+Clamp Samplerを共有Sampler Heapから直接参照します。Descriptor Tableは使いません。
+Particleの通常・GPU・ソート描画も共有Sampler HeapのparticleSamplerDescriptorIndexを使い、
+Particle用Root Signatureはstatic samplerを使いません。
+Model/DeferredのIBLテクスチャはLightingConstantsのiblTextureDescriptorIndicesで共有Resource Heapを直接参照し、
+サンプラーはiblSamplerDescriptorIndexで共有Sampler Heapを参照します。
+ModelのBaseColor/Normal/MetalRough/AO/EmissiveおよびTerrain layer SRVはroot constantsで渡す
+descriptor indexから共有Resource Heapを直接参照します。
+Model material texture samplingはmaterialSamplerDescriptorIndexのlinear-wrap samplerを使います。
+Model/Deferredのshadow comparisonもshadowSamplerDescriptorIndexで共有Sampler Heapを参照し、
+shadow map SRVはshadowTextureDescriptorIndexで共有Resource Heapを直接参照します。
+DeferredのG-Buffer/depth/CACAO SRVとcompute出力UAVはroot constantsで渡すdescriptor indexから
+共有Resource Heapを直接参照し、反射SRVもdispatchごとのroot constantsから直接参照します。
+Deferred computeにDescriptor Tableはありません。
+Model/DeferredのRoot Signatureにstatic samplerはありません。
+PostProcess の Tone Mapping、組み込みエフェクト、Bloom/Auto Exposure/Light Shafts compute、Light Shafts fallback、
+最終出力、ユーザー定義パス、OCIO パスは Root Signature 1.1 の直接 Indexing を有効にし、
+入力・副入力・第3入力とACES 2 LUTを共有 Resource HeapのDescriptor Indexから直接参照します。
+PostProcessグラフィックスRoot SignatureにDescriptor Tableはありません。旧t0/t1/t2宣言を使うカスタムShaderは
+`PostProcess.hlsli` の直接Indexing helperへ移行してください。OCIO LUTのdescriptor indexは38個のResource indexと
+38個のSampler indexを持つroot SRVから読みます。Bloom/Auto Exposure/Light Shafts computeの出力UAVも
+b3でdescriptor indexを受け取り、共有Resource Heapから直接参照します。
+
 リソースと descriptor はフレーム単位で管理し、fence 完了後にのみ再利用します。
-Hi-Z mip の遷移では、書き込み先を更新する間もソース mip を読み取り可能な状態に保ちます。
+Hi-Z生成のdepth／前mip SRVと出力UAVはroot constantsで渡すdescriptor indexから共有Resource Heapを
+直接参照します。Hi-Z生成PipelineにはDescriptor Tableがありません。mip の遷移では書き込み先を
+更新する間もソース mip を読み取り可能な状態に保ちます。
+Occlusion判定もHi-Z SRVをroot constants経由で直接Indexingします。
 カラー command list の実行前に、生成した instance を shader-read 状態へ、packet を
 indirect-argument 状態へ遷移させます。CPU readback は非同期の統計取得だけに使い、
 現在フレームの可視判定には使いません。詰め直しは連続する64-instance tile をまたぐ
@@ -1734,7 +1761,8 @@ CPU API は `Source\Terrain\Data\Heightmap.h` と
 
 Streaming は対象外です。Phase 8 では明示的に実行する CPU hydraulic erosion、Phase 9 では GPU noise、
 Phase 10 では後述する静的植生配置を追加します。Phase 7 では Inspector の生成／インポート／Apply を
-非同期化します。既存の同期 C++ API と Scene/Prefab 読み込みは互換性のため同期のままです。
+非同期化します。同期 C++ API と Scene/Prefab 読み込みは同期で実行されます。非同期処理が必要な場合は
+`request*` API を使用してください。
 いずれの API でも毎フレーム再生成しないでください。
 
 ## プロシージャル生成 (Phase 2)
@@ -1785,13 +1813,12 @@ CPU 高さデータを生成します。`TerrainComponent::generateNoise` は高
 トランザクション方式で適用します。同じビルド内では、生成順や他のエンジン乱数処理にかかわらず、
 同じ recipe から同じサンプルが得られます。
 
-Terrain payload version 2 では、**最後に正常適用された noise recipe** を追加しました。
+現行 Terrain payload version 8 は、**最後に正常適用された noise recipe** を保存します。
 Scene/Prefab/Play の複製では実際の高さサンプルと recipe の両方を保持します。
 保存済みサンプルが正であり、読み込み時に暗黙の再生成は行いません。
 画像のインポート、平坦グリッドの作成、寸法の再構築後も、現在の高さと一致しない場合を含め、
 次回生成用に最後の noise recipe を保持します。Inspector で未適用の recipe 編集は保存されません。
-Version 1 の terrain payload も元のサンプルを変更せず読み込み、既定 recipe を設定します。
-次回保存時は version 4 になります。version 2 以降の recipe が無効／欠落している場合は、
+現行 terrain payload version 8 のみを読み込みます。旧 version は拒否し、recipe が無効／欠落している場合も
 既存 Terrain を置き換えずに拒否します。
 
 ## Terrain マテリアルレイヤー (Phase 3)
@@ -1849,15 +1876,11 @@ Scene/Prefab/Play の複製は独立した handle を持ちますが、テクス
 
 標準 Material は **Base Color**、**Metallic**、**Roughness**、**Specular** を持ち、いずれも
 `[0,1]` の値です。Specular の既定値 `0.5` は非金属の F0 `0.04` に対応し、
-Metallic が1の場合は Base Color が F0 になります。既存 Material の Specular は読み込み時に
-`0.5` として扱われ、Terrain レイヤーの PBR 設定は従来どおり Metallic／Roughness を使います。
+Metallic が1の場合は Base Color が F0 になります。Material の Specular は既定値 `0.5` で、Terrain レイヤーの PBR 設定は Metallic／Roughness を使います。
 
-Terrain payload version 3 で全レイヤー設定を追加しました。レイヤーデータのない version 1 と2は、
-従来の見た目を維持するためレイヤー無効で読み込みます。Version 3 のマテリアルデータが無効な場合、
-失敗時に既存 Terrain を保持します。Material asset version 4 は Specular を追加し、version 1～3 では既定値 `0.5` を使います。
-Model asset version 3 は任意の Terrain 拡張に対応し、version 1 と2も引き続き読み込めます。
-Terrain component の保存 version は後述の version 4 に更新されます。標準マテリアルの
-property layout は64 bytesを維持し、Specular の override を追加します。
+Terrain component version 8、Material asset version 4、Model asset version 3 のみを読み込みます。
+古い version の payload／asset は拒否します。標準マテリアルの property layout は64 bytesを維持し、
+Specular の override を追加します。
 
 ## サーフェスクエリと PhysX 衝突判定 (Phase 4)
 
@@ -1984,16 +2007,14 @@ if (terrain->setChunkSettings({ 32 }))
 同じ順序で不変の cook 済み asset を公開します。旧 `getPhysicsAsset()` が返すのは**最初のチャンクのみ**です。
 生成済み model handle を外部から unload しないでください。
 
-Terrain payload **version 4** は、埋め込み高さ、寸法、noise recipe、マテリアル設定とともに
-チャンク cell 数を保存します。Scene/Prefab/Play は同じ分割を独立したジオメトリで復元し、
-cook 済み衝突形状を再生成します。個別チャンクファイルや外部 physics ファイルは不要です。
-Version 1..3 は従来の分割と見た目を維持するため1チャンク (`各辺1024 cells`) として読み込み、
-次回保存時は現行 version 5 になります。Version 4 のチャンク設定が無効な場合は、
-既存 Terrain を置き換えず拒否します。
+Terrain payload version 8 は、埋め込み高さ、寸法、noise recipe、マテリアル設定、チャンク cell 数を
+保存します。Scene/Prefab/Play は同じ分割を独立したジオメトリで復元し、cook 済み衝突形状を再生成します。
+個別チャンクファイルや外部 physics ファイルは不要です。version 8 以外の payload と無効なチャンク設定は
+拒否し、既存 Terrain を置き換えません。
 
 ## 距離 LOD とチャンクカリング (Phase 6)
 
-LOD は Terrain payload version 1..4 の読み込み時を含め、**既定で無効**です。
+LOD は現行 Terrain payload version 8 でも **既定で無効**です。version 8 以外の payload は拒否します。
 **Enable Terrain LOD** をチェックし、下記の設定を編集してから **Apply LOD Settings** をクリックします。
 適用には既存の適用済み heightmap、寸法、マテリアル、チャンク構成を使い、関係のない Inspector 下書きは
 反映しません。再構築／インポート／noise／マテリアル／チャンク操作では、適用済み LOD 設定を維持します。
@@ -2050,9 +2071,9 @@ Inspector の Apply は同じ CPU 準備をバックグラウンドにキュー�
 カメラ更新を目的としていません。距離に応じた選択とカリングでは、毎フレーム cook／mesh 割り当てを
 行わず、component state も変更しません。
 
-Payload **version 5** は埋め込み sample、チャンク寸法、マテリアルとともに適用済み LOD 設定を保存します。
-Scene/Prefab/Play は独立した生成リソースを復元します。Version 5 の LOD 設定が欠落／無効な場合は
-トランザクション方式で拒否します。Version 1..4 は LOD 無効で読み込み、既存のチャンク移行を維持します。
+Payload **version 8** は埋め込み sample、チャンク寸法、マテリアルとともに適用済み LOD 設定を保存します。
+Scene/Prefab/Play は独立した生成リソースを復元します。Version 8 の LOD 設定が欠落／無効な場合は
+トランザクション方式で拒否します。version 8 以外の payload は拒否します。
 
 ## Terrain のバックグラウンド生成 (Phase 7)
 
@@ -2279,7 +2300,7 @@ backend の initialize/shutdown を同時に呼び出さないでください。
 
 通常の shader build は DXC 1.10.2611 と Shader Model 6.10 で全 shader をコンパイルします。
 Terrain noise、mesh、vegetation candidate Compute Shader を含むため、実行環境は
-Shader Model 6.10 に対応している必要があります。
+Shader Model 6.10、Resource Binding Tier 3、Root Signature 1.1 に対応している必要があります。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
 明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
 Terrain PSO は処理中不変であり、この段階では hot reload しません。

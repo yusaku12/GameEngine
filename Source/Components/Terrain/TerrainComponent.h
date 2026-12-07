@@ -6,6 +6,7 @@
 #include "Assets\Model\ModelTypes.h"
 #include "Core\CoreDefines.h"
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Terrain\Data\Heightmap.h"
 #include "Terrain\Geometry\TerrainMeshBuilder.h"
 #include "Terrain\Generation\TerrainNoise.h"
@@ -183,7 +184,10 @@ namespace Engine
 		bool getReceiveSssr() const noexcept { return m_receiveSssr; }
 
 		/** @brief Gets the version of the embedded terrain payload. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 8; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_TERRAIN_COMPONENT_VERSION;
+		}
 		/** @brief Saves samples/settings and vegetation model references; terrain source images are not required. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores and validates samples and settings before replacing the terrain. */

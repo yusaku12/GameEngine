@@ -39,7 +39,11 @@ namespace Engine
 
 	/**
 	 * @brief Color入力1枚・出力1枚のFullscreenパス定義。
-	 * @details ShaderはPostProcess.hlsliのRoot Signature契約に従う。出力はlinear RGBA16F。
+	 * @details ShaderはPostProcess.hlsliのdirect-indexing Root Signature契約に従い、
+	 * sourceDescriptorIndex・secondaryDescriptorIndex・tertiaryDescriptorIndexから共有Resource Heapを参照する。
+	 * 線形Clamp/Point Clamp SamplerはsamplerDescriptorIndex・pointSamplerDescriptorIndexから
+	 * 共有Sampler Heapを参照する。
+	 * 出力はlinear RGBA16F。
 	 * Shaderの共有Snapshotは所有し、GPU PSOはPipelineが単独所有する。
 	 */
 	struct PostProcessPassDescription
@@ -60,7 +64,7 @@ namespace Engine
 		Texture3D, //!< Three-dimensional LUT.
 	};
 
-	/** @brief One OCIO-generated LUT and its explicitly assigned HLSL bindings. */
+	/** @brief One OCIO LUT and its slots in the bindless descriptor-index buffer. */
 	struct PostProcessOcioTexture
 	{
 		PostProcessOcioTextureDimension dimension = PostProcessOcioTextureDimension::Texture2D; //!< Texture type.
@@ -68,17 +72,18 @@ namespace Engine
 		std::uint32_t height = 1; //!< Height in texels; one for 1D.
 		std::uint32_t depth = 1; //!< Depth in texels; one for 1D and 2D.
 		std::uint32_t channels = 3; //!< OCIO values are tightly packed R or RGB floats.
-		std::uint32_t textureRegister = 1; //!< t0 is reserved for the source image.
-		std::uint32_t samplerRegister = 1; //!< s0 is reserved for the source image.
+		std::uint32_t resourceIndexSlot = 0; //!< Slot in the resource descriptor-index buffer.
+		std::uint32_t samplerIndexSlot = 0; //!< Slot in the sampler descriptor-index buffer.
 		bool linearInterpolation = true; //!< Linear sampling; false selects point sampling.
 		std::vector<float> values; //!< Tightly packed texels, with X varying fastest.
 	};
 
 	/**
 	 * @brief A compiled OCIO fullscreen shader and the LUTs referenced by it.
-	 * @details The wrapper uses t0/s0 for the input image, b0 for the standard
-	 * PostProcess frame constants and b1 for the 16 supplied float constants.
-	 * LUT registers must agree with the compiled shader's bindings. The shader
+	 * @details Input and LUT resources use ResourceDescriptorHeap and SamplerDescriptorHeap indices.
+	 * A root SRV at t0, space1 exposes 38 resource indices followed by 38 sampler indices.
+	 * b0 contains the 14 standard PostProcess frame constants, and b1 contains the 16 supplied float constants.
+	 * LUT slots must agree with the compiled shader's index-buffer accesses. The shader
 	 * must handle source/target viewport differences using the b0 constants.
 	 */
 	struct PostProcessOcioDescription
@@ -114,7 +119,8 @@ namespace Engine
 		GE_DISABLE_COPY_AND_MOVE(PostProcessPipeline);
 
 		/** @brief Device/Fence/Heapへ接続する。Shader/PSOはrebuildで設定する。 */
-		bool initialize(ID3D12Device& device, const DX12Fence& fence, DX12DescriptorHeap& srvHeap);
+		bool initialize(ID3D12Device& device, const DX12Fence& fence,
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps);
 		/** @brief GPU完了後にすべてのリソースを解放する。 */
 		bool finalize();
 		/** @brief 共通VS・必須出力・組み込みShaderを置換する。失敗時は前回PSOを保持する。 */
@@ -184,8 +190,8 @@ namespace Engine
 			Microsoft::WRL::ComPtr<ID3D12Resource> upload;
 			std::optional<DX12DescriptorAllocation> srv;
 			std::vector<float> pixels;
-			std::uint32_t textureRegister = 0;
-			std::uint32_t samplerRegister = 0;
+			std::uint32_t resourceIndexSlot = 0;
+			std::uint32_t samplerIndexSlot = 0;
 			bool linearInterpolation = true;
 			std::uint64_t rowPitch = 0;
 			std::uint64_t slicePitch = 0;
@@ -196,6 +202,7 @@ namespace Engine
 			DX12DescriptorHeap* heap = nullptr;
 			std::shared_ptr<const DX12Shader> shader;
 			std::vector<std::unique_ptr<OcioTexture>> textures;
+			DX12UploadBuffer bindingIndices;
 			std::array<float, 16> parameters{};
 			PostProcessStage stage = PostProcessStage::BeforeToneMapping;
 			float contribution = 1;
@@ -211,8 +218,10 @@ namespace Engine
 		bool uploadOcioTextures(DX12CommandList& commandList, OcioPass& pass);
 		DX12GraphicsPipeline* getCustomPipeline(const std::shared_ptr<const DX12Shader>& shader);
 		bool createPipeline(DX12GraphicsPipeline& pipeline, const DX12Shader& vertex,
-			const DX12Shader& pixel, DXGI_FORMAT format, bool outputTransform = false);
-		bool createComputePipeline(DX12ComputePipeline& pipeline, const DX12Shader& shader);
+			const DX12Shader& pixel, DXGI_FORMAT format, bool outputTransform = false,
+			bool directResourceHeapIndexing = false);
+		bool createComputePipeline(DX12ComputePipeline& pipeline, const DX12Shader& shader,
+			bool directResourceHeapIndexing = false);
 		bool createPasses(std::span<const PostProcessPassDescription> descriptions,
 			const DX12Shader& vertex, std::vector<std::unique_ptr<Pass>>& destination);
 		bool draw(DX12CommandList& commandList, const DX12GraphicsPipeline& pipeline,
@@ -245,6 +254,11 @@ namespace Engine
 		ID3D12Device* m_device = nullptr;
 		const DX12Fence* m_fence = nullptr;
 		DX12DescriptorHeap* m_srvHeap = nullptr;
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;
+		std::optional<DX12DescriptorAllocation> m_linearClampSampler;
+		std::optional<DX12DescriptorAllocation> m_pointClampSampler;
+		std::uint32_t m_linearClampSamplerIndex = 0;
+		std::uint32_t m_pointClampSamplerIndex = 0;
 		PostProcessTargetPool m_targets;
 		DepthOfField m_depthOfField;
 		PostProcessImage* m_depthOfFieldOutput = nullptr;

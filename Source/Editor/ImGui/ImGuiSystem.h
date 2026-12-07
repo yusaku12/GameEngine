@@ -10,6 +10,7 @@ namespace Engine
 {
 	class EditorUi;
 	class ShaderManager;
+	class DX12ShaderVisibleDescriptorHeaps;
 
 	/**
 	 * @brief Dear ImGuiのContextと公式Backendのライフサイクルを管理するクラス
@@ -29,10 +30,12 @@ namespace Engine
 		 * @param device 既存のDirectX 12 Device
 		 * @param commandQueue 既存のDirect Command Queue
 		 * @param hwnd メインWindowのハンドル
+		 * @param descriptorHeaps Renderer共有Shader Visible Descriptor Heap
 		 * @param japaneseFontPath 日本語フォントのパス。空の場合はWindowsのMeiryoを探す
 		 * @return 初期化に成功した場合はtrue
 		 */
-		bool initialize(ID3D12Device& device, ID3D12CommandQueue& commandQueue, HWND hwnd, const std::wstring& japaneseFontPath = {});
+		bool initialize(ID3D12Device& device, ID3D12CommandQueue& commandQueue, HWND hwnd,
+			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps, const std::wstring& japaneseFontPath = {});
 
 		/**
 		 * @brief BackendとContextを逆順に終了する
@@ -114,7 +117,7 @@ namespace Engine
 		std::wstring findJapaneseFont(const std::wstring& requestedPath) const;
 
 		ImGuiContext* m_context = nullptr;                                  //!< ImGuiのContext
-		DX12DescriptorHeap m_srvHeap;                                       //!< ImGuiが使用するShader VisibleなSRV Descriptor Heap
+		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;     //!< Renderer共有Shader Visible Heap（非所有）
 		DX12CpuDescriptorHandle m_gameTextureCpuHandle{};                   //!< Game TextureのSRV CPU Handle
 		DX12GpuDescriptorHandle m_gameTextureGpuHandle{};                   //!< Game TextureのSRV GPU Handle
 		std::unordered_map<SIZE_T, std::uint32_t> m_imguiDescriptorIndices; //!< ImGuiが割り当てたDescriptor slot

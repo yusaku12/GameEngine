@@ -3,6 +3,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Serialization\FlatBufferReader.h"
 #include "Core\Serialization\FlatBufferWriter.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Generated\FlatBuffers\PostProcessOcio_generated.h"
 #include <cmath>
 
@@ -26,10 +27,9 @@ namespace Engine
 				|| !std::all_of(description.parameters.begin(), description.parameters.end(),
 					[](const float value) { return std::isfinite(value); }))
 				return false;
-			std::array<bool, D3D12_COMMONSHADER_INPUT_RESOURCE_REGISTER_COUNT> registers{};
-			std::array<int, D3D12_COMMONSHADER_SAMPLER_REGISTER_COUNT> samplers;
-			samplers.fill(-1);
-			samplers[0] = 1;
+			std::array<bool, 38> resourceSlots{};
+			std::array<int, 38> samplerSlots;
+			samplerSlots.fill(-1);
 			for (const auto& texture : description.textures)
 			{
 				const bool validDimensions = texture.width > 0 && texture.height > 0 && texture.depth > 0
@@ -45,19 +45,19 @@ namespace Engine
 							&& texture.height <= D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION
 							&& texture.depth <= D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION));
 				if (!validDimensions || (texture.channels != 1 && texture.channels != 3)
-					|| texture.textureRegister == 0 || texture.textureRegister >= registers.size()
-					|| texture.samplerRegister >= samplers.size())
+					|| texture.resourceIndexSlot >= resourceSlots.size()
+					|| texture.samplerIndexSlot >= samplerSlots.size())
 					return false;
 				const auto count = static_cast<std::uint64_t>(texture.width) * texture.height
 					* texture.depth * texture.channels;
 				const int linear = texture.linearInterpolation ? 1 : 0;
-				if (count != texture.values.size() || registers[texture.textureRegister]
-					|| (samplers[texture.samplerRegister] != -1 && samplers[texture.samplerRegister] != linear)
+				if (count != texture.values.size() || resourceSlots[texture.resourceIndexSlot]
+					|| (samplerSlots[texture.samplerIndexSlot] != -1 && samplerSlots[texture.samplerIndexSlot] != linear)
 					|| !std::all_of(texture.values.begin(), texture.values.end(),
 						[](const float value) { return std::isfinite(value); }))
 					return false;
-				registers[texture.textureRegister] = true;
-				samplers[texture.samplerRegister] = linear;
+				resourceSlots[texture.resourceIndexSlot] = true;
+				samplerSlots[texture.samplerIndexSlot] = linear;
 			}
 			return true;
 		}
@@ -78,12 +78,13 @@ namespace Engine
 			for (const auto& texture : asset.description.textures)
 				textures.push_back(Serialization::CreatePostProcessOcioTextureData(builder,
 					static_cast<std::uint8_t>(texture.dimension), texture.width, texture.height, texture.depth,
-					texture.channels, texture.textureRegister, texture.samplerRegister,
+					texture.channels, texture.resourceIndexSlot, texture.samplerIndexSlot,
 					texture.linearInterpolation, builder.CreateVector(texture.values)));
 			const auto bytecode = asset.description.pixelShader->getBytecode();
 			const auto shader = builder.CreateVector(static_cast<const std::uint8_t*>(bytecode.pShaderBytecode),
 				bytecode.BytecodeLength);
-			const auto root = Serialization::CreatePostProcessOcioFile(builder, 1,
+			const auto root = Serialization::CreatePostProcessOcioFile(builder,
+				Serialization::CURRENT_POST_PROCESS_OCIO_ASSET_VERSION,
 				builder.CreateString(asset.configPath), builder.CreateString(asset.sourceSpace),
 				builder.CreateString(asset.destinationSpace), builder.CreateString(asset.look),
 				static_cast<std::uint8_t>(asset.description.stage), shader, builder.CreateVector(textures),
@@ -115,7 +116,8 @@ namespace Engine
 			return false;
 		}
 		const auto* file = Serialization::GetPostProcessOcioFile(reader.data());
-		if (file->version() != 1 || file->textures()->size() > 38 || file->parameters()->size() != 16
+		if (file->version() != Serialization::CURRENT_POST_PROCESS_OCIO_ASSET_VERSION
+			|| file->textures()->size() > 38 || file->parameters()->size() != 16
 			|| file->stage() > static_cast<std::uint8_t>(PostProcessStage::AfterToneMapping))
 		{
 			LOG_ERROR("[OCIO] Unsupported compiled asset version or resource count.");
@@ -155,8 +157,8 @@ namespace Engine
 				output.height = texture->height();
 				output.depth = texture->depth();
 				output.channels = texture->channels();
-				output.textureRegister = texture->texture_register();
-				output.samplerRegister = texture->sampler_register();
+				output.resourceIndexSlot = texture->resource_index_slot();
+				output.samplerIndexSlot = texture->sampler_index_slot();
 				output.linearInterpolation = texture->linear();
 				output.values.assign(texture->values()->begin(), texture->values()->end());
 			}

@@ -5,6 +5,7 @@
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
 #include "Core\Scene\SceneManager.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Core\System\Dialog.h"
 #include "Core\Threading\MainThreadDispatcher.h"
 #include "Generated\FlatBuffers\TerrainComponent_generated.h"
@@ -616,7 +617,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if ((version < 1 || version > 8) || payload.size() < 8
+		if (version != Serialization::CURRENT_TERRAIN_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::VerifyTerrainComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[Terrain] Invalid terrain payload or version.");
@@ -631,7 +632,7 @@ namespace Engine
 				saved->frequency(), saved->offset_x(), saved->offset_z(), saved->octaves(),
 				saved->persistence(), saved->lacunarity() };
 		}
-		else if (version >= 2)
+		else
 		{
 			LOG_ERROR("[Terrain] Payload is missing noise authoring settings.");
 			return false;
@@ -639,87 +640,76 @@ namespace Engine
 		if (!validateTerrainNoiseSettings(noise))
 			return false;
 		TerrainMaterialSettings surface;
-		if (source->material_settings())
+		if (!source->material_settings()
+			|| !Serialization::readTerrainMaterial(source->material_settings(), surface))
 		{
-			if (!Serialization::readTerrainMaterial(source->material_settings(), surface))
-				return false;
-		}
-		else if (version >= 3)
-		{
-			LOG_ERROR("[Terrain] Version 3 payload is missing material settings.");
+			LOG_ERROR("[Terrain] Payload is missing material settings.");
 			return false;
 		}
 		TerrainLodSettings lod;
-		if (version >= 5)
+		const auto* savedLod = source->lod_settings();
+		if (!savedLod)
 		{
-			const auto* saved = source->lod_settings();
-			if (!saved)
-			{
-				LOG_ERROR("[Terrain] Version 5 payload is missing LOD settings.");
-				return false;
-			}
-			lod = { saved->enabled(), saved->max_level(), saved->distance() };
+			LOG_ERROR("[Terrain] Payload is missing LOD settings.");
+			return false;
 		}
+		lod = { savedLod->enabled(), savedLod->max_level(), savedLod->distance() };
 		TerrainErosionSettings erosion;
-		if (version >= 6)
+		const auto* savedErosion = source->erosion_settings();
+		if (!savedErosion)
 		{
-			const auto* saved = source->erosion_settings();
-			if (!saved)
-			{
-				LOG_ERROR("[Terrain] Version 6 payload is missing erosion settings.");
-				return false;
-			}
-			erosion = { saved->seed(), saved->droplets(), saved->max_lifetime(), saved->radius(),
-				saved->inertia(), saved->capacity(), saved->min_slope(), saved->deposit_rate(),
-				saved->erosion_rate(), saved->evaporation(), saved->gravity(), saved->initial_water(), saved->initial_speed() };
+			LOG_ERROR("[Terrain] Payload is missing erosion settings.");
+			return false;
 		}
+		erosion = { savedErosion->seed(), savedErosion->droplets(), savedErosion->max_lifetime(), savedErosion->radius(),
+			savedErosion->inertia(), savedErosion->capacity(), savedErosion->min_slope(), savedErosion->deposit_rate(),
+			savedErosion->erosion_rate(), savedErosion->evaporation(), savedErosion->gravity(), savedErosion->initial_water(),
+			savedErosion->initial_speed() };
 		if (!validateTerrainErosionSettings(erosion))
 			return false;
 		TerrainVegetationSettings vegetation;
-		if (version >= 7)
+		const auto* savedVegetation = source->vegetation_settings();
+		if (!savedVegetation || !savedVegetation->layers()
+			|| savedVegetation->layers()->size() != TERRAIN_VEGETATION_LAYERS)
 		{
-			const auto* saved = source->vegetation_settings();
-			if (!saved || !saved->layers() || saved->layers()->size() != TERRAIN_VEGETATION_LAYERS)
+			LOG_ERROR("[TerrainVegetation] Payload must contain exactly four vegetation layers.");
+			return false;
+		}
+		vegetation.enabled = savedVegetation->enabled();
+		for (std::size_t index = 0; index < vegetation.layers.size(); ++index)
+		{
+			const auto* item = savedVegetation->layers()->Get(static_cast<flatbuffers::uoffset_t>(index));
+			if (!item)
 			{
-				LOG_ERROR("[TerrainVegetation] Payload must contain exactly four vegetation layers.");
+				LOG_ERROR("[TerrainVegetation] Missing serialized vegetation layer.");
 				return false;
 			}
-			vegetation.enabled = saved->enabled();
-			for (std::size_t index = 0; index < vegetation.layers.size(); ++index)
-			{
-				const auto* item = saved->layers()->Get(static_cast<flatbuffers::uoffset_t>(index));
-				if (!item)
-				{
-					LOG_ERROR("[TerrainVegetation] Missing serialized vegetation layer.");
-					return false;
-				}
-				auto& layer = vegetation.layers[index];
-				layer.enabled = item->enabled();
-				if (item->model_path())
-					layer.modelPath = std::filesystem::path(item->model_path()->str());
-				layer.seed = item->seed();
-				layer.density = item->density();
-				layer.minimumSpacing = item->minimum_spacing();
-				layer.maxInstances = item->max_instances();
-				layer.minimumHeight = item->minimum_height();
-				layer.maximumHeight = item->maximum_height();
-				layer.minimumSlope = item->minimum_slope();
-				layer.maximumSlope = item->maximum_slope();
-				layer.minimumScale = item->minimum_scale();
-				layer.maximumScale = item->maximum_scale();
-				layer.heightOffset = item->height_offset();
-				layer.alignToNormal = item->align_to_normal();
-				layer.castShadows = item->cast_shadows();
-			}
+			auto& layer = vegetation.layers[index];
+			layer.enabled = item->enabled();
+			if (item->model_path())
+				layer.modelPath = std::filesystem::path(item->model_path()->str());
+			layer.seed = item->seed();
+			layer.density = item->density();
+			layer.minimumSpacing = item->minimum_spacing();
+			layer.maxInstances = item->max_instances();
+			layer.minimumHeight = item->minimum_height();
+			layer.maximumHeight = item->maximum_height();
+			layer.minimumSlope = item->minimum_slope();
+			layer.maximumSlope = item->maximum_slope();
+			layer.minimumScale = item->minimum_scale();
+			layer.maximumScale = item->maximum_scale();
+			layer.heightOffset = item->height_offset();
+			layer.alignToNormal = item->align_to_normal();
+			layer.castShadows = item->cast_shadows();
 		}
 		Heightmap heightmap;
 		if (!heightmap.assign(source->width(), source->height(), { samples->data(), samples->size() })
 			|| !rebuild(heightmap, { source->size_x(), source->size_z(), source->height_scale(),
 				source->height_offset(), source->uv_repeat_x(), source->uv_repeat_z() }, surface,
-				{ version >= 4 ? source->chunk_cells() : 1024u }, lod, vegetation))
+				{ source->chunk_cells() }, lod, vegetation))
 			return false;
 		m_castShadows = source->cast_shadows();
-		m_receiveSssr = version >= 8 && source->receive_sssr();
+		m_receiveSssr = source->receive_sssr();
 		m_noiseSettings = noise;
 		m_editNoiseSettings = noise;
 		m_erosionSettings = erosion;

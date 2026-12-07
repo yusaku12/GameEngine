@@ -30,6 +30,8 @@ namespace Engine
 		D3D12_RENDER_TARGET_BLEND_DESC blendOverride{};                                          //!< 明示的なBlend設定
 		bool enableDepthWrite = true;                                                             //!< Depth Bufferへの書き込みを有効にするか
 		D3D12_CULL_MODE cullMode = D3D12_CULL_MODE_BACK;                                          //!< Rasterizerの面Culling設定
+		bool enableDirectResourceHeapIndexing = false;                                           //!< ResourceDescriptorHeapの直接Indexingを許可するか
+		bool enableDirectSamplerHeapIndexing = false;                                            //!< SamplerDescriptorHeapの直接Indexingを許可するか
 	};
 
 	/**
@@ -103,11 +105,15 @@ namespace Engine
 		 * @param shader Compute Shader。
 		 * @param parameters Root SignatureのParameter。
 		 * @param staticSamplers Root SignatureのStatic Sampler。
+		 * @param enableDirectResourceHeapIndexing ResourceDescriptorHeapの直接Indexingを許可するか。
+		 * @param enableDirectSamplerHeapIndexing SamplerDescriptorHeapの直接Indexingを許可するか。
 		 * @return 作成成功時true。
 		 */
 		bool initialize(ID3D12Device& device, const DX12Shader& shader,
 			std::span<const D3D12_ROOT_PARAMETER> parameters,
-			std::span<const D3D12_STATIC_SAMPLER_DESC> staticSamplers = {});
+			std::span<const D3D12_STATIC_SAMPLER_DESC> staticSamplers = {},
+			bool enableDirectResourceHeapIndexing = false,
+			bool enableDirectSamplerHeapIndexing = false);
 
 		/** @brief GPU使用完了後にPipelineを解放する。 */
 		void finalize();

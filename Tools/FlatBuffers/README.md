@@ -51,14 +51,16 @@ if (!serializer.load("Data/Characters/player.mdl", loaded))
     return false;
 ```
 
-`ModelSerializer` converts between engine resource types and generated FlatBuffers types. It writes the `MODL` file identifier, schema version `1`, and model asset version `2`. Version 2 adds GUID-based material slots; version 1 files remain supported and receive slots when registered with `ModelManager`. Loading verifies the identifier, FlatBuffers buffer, supported versions, required bounds, matrix sizes, and resource indices before returning data.
+`ModelSerializer` converts between engine resource types and generated FlatBuffers types. It writes the `MODL` file identifier, schema version `1`, and model asset version `3`. Only version `3` is accepted. Current files use GUID-based material slots and embedded materials; the deprecated legacy `materials` field is not read or written. Loading verifies the identifier, FlatBuffers buffer, exact versions, required bounds, matrix sizes, and resource indices before returning data.
+
+`MaterialSerializer` accepts only asset version `4`. It stores shader keywords as a bit mask and resolves texture paths relative to the owning asset; the deprecated string-keyword field is not read or written.
 
 Asset paths should be project-relative or asset IDs, not absolute machine paths. `sourcePath` is stored as the model's generic path string and is not used to open files during deserialization.
 
-Scene and Prefab serializers write asset version `2`, including a registered Tag name alongside its runtime ID. Version `1` files remain readable and retain their numeric Tag IDs.
+Scene and Prefab serializers accept only the current asset version `1`, including the registered Tag name alongside its runtime ID.
 
-Physics components use `Schemas/FlatBuffers/PhysicsComponent.fbs` and the shared helpers in `Source/Physics/Internal/PhysicsPayload.h`. Rigidbody, Collider, Character Controller, and Joint settings are stored in component payloads for both Scene and Prefab serialization. Joint references are stored by GameObject GUID and resolved after objects are instantiated. Mesh and Convex Collider payloads store project-relative `.physics` asset paths; those assets must be saved before the owning Scene or Prefab can be serialized. Empty legacy Physics payloads remain readable with component defaults.
+Physics components use `Schemas/FlatBuffers/PhysicsComponent.fbs` and the shared helpers in `Source/Physics/Internal/PhysicsPayload.h`. Rigidbody, Collider, Character Controller, and Joint settings are stored in component payloads for both Scene and Prefab serialization. Joint references are stored by GameObject GUID and resolved after objects are instantiated. Mesh and Convex Collider payloads store project-relative `.physics` asset paths; those assets must be saved before the owning Scene or Prefab can be serialized. Only payload version `1` is accepted; empty version `0` Physics payloads are rejected.
 
 ## Schema evolution
 
-Only append fields or tables. Do not change the meaning or type of an existing field and do not reuse removed fields. Increment the relevant asset version when engine-side migration is needed; update `SerializationVersions.h` and add migration logic before accepting the new version.
+Only append fields or tables. Do not change the meaning or type of an existing field and do not reuse removed fields. Increment the relevant asset or component payload version when its serialized format changes, and update `SerializationVersions.h`. Readers accept only the exact current version; older versions are rejected without migration.

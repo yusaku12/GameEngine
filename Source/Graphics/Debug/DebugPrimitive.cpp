@@ -4,6 +4,7 @@
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Device\Device.h"
 #include "Graphics\DirectX12\Command\Fence.h"
+#include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Graphics\Shader\Shader.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
@@ -165,12 +166,15 @@ namespace Engine
 		m_pending.capsules.push_back({ world, radius, halfHeight, color });
 	}
 
-	bool DebugPrimitive::initialize(DX12Device& device, const DX12Fence& fence)
+	bool DebugPrimitive::initialize(DX12Device& device, const DX12Fence& fence,
+		DX12ShaderVisibleDescriptorHeaps& descriptorHeaps)
 	{
-		if (m_device != nullptr)
+		if (m_device != nullptr || descriptorHeaps.resourceHeap().get() == nullptr
+			|| descriptorHeaps.samplerHeap().get() == nullptr)
 			return false;
 		m_device = &device;
 		m_fence = &fence;
+		m_descriptorHeaps = &descriptorHeaps;
 		m_vertexCapacities.fill(0);
 		m_instanceCapacities.fill(0);
 		m_frameUsed.fill(false);
@@ -213,6 +217,7 @@ namespace Engine
 		m_shapeRanges = {};
 		m_device = nullptr;
 		m_fence = nullptr;
+		m_descriptorHeaps = nullptr;
 		return true;
 	}
 
@@ -300,7 +305,9 @@ namespace Engine
 			if (!ensureFrameCapacity(frameIndex, m_vertices.size()))
 				return false;
 			DX12UploadBuffer& buffer = m_vertexBuffers[frameIndex];
-			if (!buffer.write(std::as_bytes(std::span(m_vertices))) || !m_pipeline.bind(commandList))
+			if (!buffer.write(std::as_bytes(std::span(m_vertices)))
+				|| m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*nativeCommandList)
+				|| !m_pipeline.bind(commandList))
 				return false;
 			const D3D12_VERTEX_BUFFER_VIEW view{
 				.BufferLocation = buffer.getGpuVirtualAddress(),
@@ -317,7 +324,9 @@ namespace Engine
 			if (!ensureInstanceCapacity(frameIndex, m_instances.size()))
 				return false;
 			DX12UploadBuffer& buffer = m_instanceBuffers[frameIndex];
-			if (!buffer.write(std::as_bytes(std::span(m_instances))) || !m_shapePipeline.bind(commandList))
+			if (!buffer.write(std::as_bytes(std::span(m_instances)))
+				|| m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*nativeCommandList)
+				|| !m_shapePipeline.bind(commandList))
 				return false;
 			const std::array views = {
 				D3D12_VERTEX_BUFFER_VIEW{ m_shapeVertices.getGpuVirtualAddress(),

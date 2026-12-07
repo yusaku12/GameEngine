@@ -5,6 +5,7 @@
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
 #include "Core\Logging\Logger.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Core\Scene\Scene.h"
 #include "Core\Scene\SceneManager.h"
 #include "Core\System\Dialog.h"
@@ -1200,7 +1201,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if ((version < 1 || version > 16) || payload.size() < 8
+		if (version != Serialization::CURRENT_PARTICLE_EFFECT_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::VerifyParticleEffectComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[ParticleEffect] Invalid particle effect payload.");
@@ -1215,7 +1216,7 @@ namespace Engine
 			return false;
 		}
 		ParticleEffectAssetHandle handle;
-		if (version >= 2 && (source->asset_guid() != nullptr || source->asset_path() != nullptr))
+		if (source->asset_guid() != nullptr || source->asset_path() != nullptr)
 		{
 			if (source->asset_guid() == nullptr || source->asset_path() == nullptr)
 			{
@@ -1264,72 +1265,57 @@ namespace Engine
 				source->end_color()->z(), source->end_color()->w()),
 			source->seed(),
 		};
-		if (version >= 3)
+		settings.blendMode = static_cast<ParticleBlendMode>(source->blend_mode());
+		settings.flipbookColumns = source->flipbook_columns();
+		settings.flipbookRows = source->flipbook_rows();
+		if (const auto* texture = source->texture_path())
 		{
-			settings.blendMode = static_cast<ParticleBlendMode>(source->blend_mode());
-			if (version < 8 && settings.blendMode > ParticleBlendMode::Additive)
+			const auto path = texture->string_view();
+			if (path.empty() || path.find('\0') != std::string_view::npos)
 			{
-				LOG_ERROR("[ParticleEffect] Blend mode is unsupported by this payload version.");
+				LOG_ERROR("[ParticleEffect] Invalid texture path.");
 				return false;
 			}
-			settings.flipbookColumns = source->flipbook_columns();
-			settings.flipbookRows = source->flipbook_rows();
-			if (const auto* texture = source->texture_path())
+			const auto wide = String(path).toWide();
+			if (wide.empty())
 			{
-				const auto path = texture->string_view();
-				if (path.empty() || path.find('\0') != std::string_view::npos)
-				{
-					LOG_ERROR("[ParticleEffect] Invalid texture path.");
-					return false;
-				}
-				const auto wide = String(path).toWide();
-				if (wide.empty())
-				{
-					LOG_ERROR("[ParticleEffect] Texture path is not valid UTF-8.");
-					return false;
-				}
-				settings.texturePath = wide;
-			}
-		}
-		if (version >= 4)
-		{
-			const auto* extents = source->box_extents();
-			const auto* bursts = source->bursts();
-			const auto* colors = source->color_keys();
-			const auto* sizes = source->size_keys();
-			const auto* speeds = source->speed_keys();
-			if (extents == nullptr || (bursts && bursts->size() > MAX_BURSTS)
-				|| (colors && colors->size() > MAX_CURVE_KEYS)
-				|| (sizes && sizes->size() > MAX_CURVE_KEYS)
-				|| (speeds && speeds->size() > MAX_CURVE_KEYS))
-			{
-				LOG_ERROR("[ParticleEffect] Invalid emission and lifetime curve payload.");
+				LOG_ERROR("[ParticleEffect] Texture path is not valid UTF-8.");
 				return false;
 			}
-			settings.shape = static_cast<ParticleEmissionShape>(source->emission_shape());
-			settings.boxExtents = Vector3(extents->x(), extents->y(), extents->z());
-			if (bursts)
-				for (const auto* burst : *bursts)
-					settings.bursts.push_back({ burst->time(), burst->count() });
-			if (colors)
-				for (const auto* key : *colors)
-					settings.curves.color.push_back({ key->time(),
-						Vector4(key->value().x(), key->value().y(), key->value().z(), key->value().w()) });
-			if (sizes)
-				for (const auto* key : *sizes)
-					settings.curves.size.push_back({ key->time(), key->value() });
-			if (speeds)
-				for (const auto* key : *speeds)
-					settings.curves.speed.push_back({ key->time(), key->value() });
+			settings.texturePath = wide;
 		}
-		if (version >= 5)
+		const auto* extents = source->box_extents();
+		const auto* bursts = source->bursts();
+		const auto* colors = source->color_keys();
+		const auto* sizes = source->size_keys();
+		const auto* speeds = source->speed_keys();
+		if (extents == nullptr || (bursts && bursts->size() > MAX_BURSTS)
+			|| (colors && colors->size() > MAX_CURVE_KEYS)
+			|| (sizes && sizes->size() > MAX_CURVE_KEYS)
+			|| (speeds && speeds->size() > MAX_CURVE_KEYS))
 		{
-			settings.trailEnabled = source->trail_enabled();
-			settings.trailLifetime = source->trail_lifetime();
-			settings.trailWidth = source->trail_width();
-			settings.trailMinDistance = source->trail_min_distance();
+			LOG_ERROR("[ParticleEffect] Invalid emission and lifetime curve payload.");
+			return false;
 		}
-		if (version >= 6)
+		settings.shape = static_cast<ParticleEmissionShape>(source->emission_shape());
+		settings.boxExtents = Vector3(extents->x(), extents->y(), extents->z());
+		if (bursts)
+			for (const auto* burst : *bursts)
+				settings.bursts.push_back({ burst->time(), burst->count() });
+		if (colors)
+			for (const auto* key : *colors)
+				settings.curves.color.push_back({ key->time(),
+					Vector4(key->value().x(), key->value().y(), key->value().z(), key->value().w()) });
+		if (sizes)
+			for (const auto* key : *sizes)
+				settings.curves.size.push_back({ key->time(), key->value() });
+		if (speeds)
+			for (const auto* key : *speeds)
+				settings.curves.speed.push_back({ key->time(), key->value() });
+		settings.trailEnabled = source->trail_enabled();
+		settings.trailLifetime = source->trail_lifetime();
+		settings.trailWidth = source->trail_width();
+		settings.trailMinDistance = source->trail_min_distance();
 		{
 			const auto* low = source->initial_color_min();
 			const auto* high = source->initial_color_max();
@@ -1367,158 +1353,144 @@ namespace Engine
 				for (const auto* key : *heightKeys)
 					settings.curves.height.push_back({ key->time(), key->value() });
 		}
-		if (version >= 7)
+		const auto* acceleration = source->acceleration_keys();
+		const auto* velocity = source->velocity_keys();
+		const auto* gravity = source->gravity_keys();
+		const auto* drag = source->drag_keys();
+		const auto* burstOptions = source->burst_options();
+		settings.startDelay = source->start_delay();
+		settings.prewarm = source->prewarm();
+		settings.distancePerParticle = source->distance_per_particle();
+		settings.inheritVelocity = source->inherit_velocity();
+		if ((acceleration && acceleration->size() > MAX_CURVE_KEYS)
+			|| (velocity && velocity->size() > MAX_CURVE_KEYS)
+			|| (gravity && gravity->size() > MAX_CURVE_KEYS)
+			|| (drag && drag->size() > MAX_CURVE_KEYS)
+			|| (burstOptions && burstOptions->size() != settings.bursts.size()))
 		{
-			const auto* acceleration = source->acceleration_keys();
-			const auto* velocity = source->velocity_keys();
-			const auto* gravity = source->gravity_keys();
-			const auto* drag = source->drag_keys();
-			const auto* burstOptions = source->burst_options();
-			settings.startDelay = source->start_delay();
-			settings.prewarm = source->prewarm();
-			settings.distancePerParticle = source->distance_per_particle();
-			settings.inheritVelocity = source->inherit_velocity();
-			if ((acceleration && acceleration->size() > MAX_CURVE_KEYS)
-				|| (velocity && velocity->size() > MAX_CURVE_KEYS)
-				|| (gravity && gravity->size() > MAX_CURVE_KEYS)
-				|| (drag && drag->size() > MAX_CURVE_KEYS)
-				|| (burstOptions && burstOptions->size() != settings.bursts.size()))
+			LOG_ERROR("[ParticleEffect] Motion curves exceed the key limit.");
+			return false;
+		}
+		if (acceleration)
+			for (const auto* key : *acceleration)
+				settings.curves.acceleration.push_back({ key->time(),
+					Vector3(key->value().x(), key->value().y(), key->value().z()) });
+		if (velocity)
+			for (const auto* key : *velocity)
+				settings.curves.velocity.push_back({ key->time(),
+					Vector3(key->value().x(), key->value().y(), key->value().z()) });
+		if (gravity)
+			for (const auto* key : *gravity)
+				settings.curves.gravity.push_back({ key->time(), key->value() });
+		if (drag)
+			for (const auto* key : *drag)
+				settings.curves.drag.push_back({ key->time(), key->value() });
+		if (burstOptions)
+		{
+			for (std::size_t index = 0; index < settings.bursts.size(); ++index)
 			{
-				LOG_ERROR("[ParticleEffect] Motion curves exceed the key limit.");
+				const auto* options = burstOptions->Get(static_cast<flatbuffers::uoffset_t>(index));
+				auto& burst = settings.bursts[index];
+				burst.randomCount = options->random_count();
+				burst.countMin = options->count_min();
+				burst.countMax = options->count_max();
+				burst.probability = options->probability();
+				burst.repeatCount = options->repeat_count();
+				burst.repeatInterval = options->repeat_interval();
+			}
+		}
+		if (const auto* variants = source->curve_variants())
+		{
+			if (variants->size() > 3)
+			{
+				LOG_ERROR("[ParticleEffect] Too many lifetime curve variants.");
 				return false;
 			}
-			if (acceleration)
-				for (const auto* key : *acceleration)
-					settings.curves.acceleration.push_back({ key->time(),
-						Vector3(key->value().x(), key->value().y(), key->value().z()) });
-			if (velocity)
-				for (const auto* key : *velocity)
-					settings.curves.velocity.push_back({ key->time(),
-						Vector3(key->value().x(), key->value().y(), key->value().z()) });
-			if (gravity)
-				for (const auto* key : *gravity)
-					settings.curves.gravity.push_back({ key->time(), key->value() });
-			if (drag)
-				for (const auto* key : *drag)
-					settings.curves.drag.push_back({ key->time(), key->value() });
-			if (burstOptions)
+			for (const auto* sourceCurve : *variants)
 			{
-				for (std::size_t index = 0; index < settings.bursts.size(); ++index)
+				const auto tooMany = [](const auto* keys) { return keys && keys->size() > MAX_CURVE_KEYS; };
+				if (!sourceCurve || tooMany(sourceCurve->color()) || tooMany(sourceCurve->size())
+					|| tooMany(sourceCurve->speed()) || tooMany(sourceCurve->angular_speed())
+					|| tooMany(sourceCurve->width()) || tooMany(sourceCurve->height())
+					|| tooMany(sourceCurve->acceleration()) || tooMany(sourceCurve->velocity())
+					|| tooMany(sourceCurve->gravity()) || tooMany(sourceCurve->drag()))
 				{
-					const auto* options = burstOptions->Get(static_cast<flatbuffers::uoffset_t>(index));
-					auto& burst = settings.bursts[index];
-					burst.randomCount = options->random_count();
-					burst.countMin = options->count_min();
-					burst.countMax = options->count_max();
-					burst.probability = options->probability();
-					burst.repeatCount = options->repeat_count();
-					burst.repeatInterval = options->repeat_interval();
-				}
-			}
-			if (const auto* variants = source->curve_variants())
-			{
-				if (variants->size() > 3)
-				{
-					LOG_ERROR("[ParticleEffect] Too many lifetime curve variants.");
+					LOG_ERROR("[ParticleEffect] Invalid lifetime curve variant.");
 					return false;
 				}
-				for (const auto* sourceCurve : *variants)
-				{
-					const auto tooMany = [](const auto* keys) { return keys && keys->size() > MAX_CURVE_KEYS; };
-					if (!sourceCurve || tooMany(sourceCurve->color()) || tooMany(sourceCurve->size())
-						|| tooMany(sourceCurve->speed()) || tooMany(sourceCurve->angular_speed())
-						|| tooMany(sourceCurve->width()) || tooMany(sourceCurve->height())
-						|| tooMany(sourceCurve->acceleration()) || tooMany(sourceCurve->velocity())
-						|| tooMany(sourceCurve->gravity()) || tooMany(sourceCurve->drag()))
+				ParticleLifetimeCurves curve;
+				curve.smooth = sourceCurve->smooth();
+				if (const auto* variantColors = sourceCurve->color())
+					for (const auto* key : *variantColors)
+						curve.color.push_back({ key->time(),
+							Vector4(key->value().x(), key->value().y(), key->value().z(), key->value().w()) });
+				const auto readScalars = [](const auto* keys, std::vector<ParticleScalarKey>& target)
 					{
-						LOG_ERROR("[ParticleEffect] Invalid lifetime curve variant.");
-						return false;
-					}
-					ParticleLifetimeCurves curve;
-					curve.smooth = sourceCurve->smooth();
-					if (const auto* colors = sourceCurve->color())
-						for (const auto* key : *colors)
-							curve.color.push_back({ key->time(),
-								Vector4(key->value().x(), key->value().y(), key->value().z(), key->value().w()) });
-					const auto readScalars = [](const auto* keys, std::vector<ParticleScalarKey>& target)
-						{
-							if (keys)
-								for (const auto* key : *keys)
-									target.push_back({ key->time(), key->value() });
-						};
-					const auto readVectors = [](const auto* keys, std::vector<ParticleVectorKey>& target)
-						{
-							if (keys)
-								for (const auto* key : *keys)
-									target.push_back({ key->time(),
-										Vector3(key->value().x(), key->value().y(), key->value().z()) });
-						};
-					readScalars(sourceCurve->size(), curve.size);
-					readScalars(sourceCurve->speed(), curve.speed);
-					readScalars(sourceCurve->angular_speed(), curve.angularSpeed);
-					readScalars(sourceCurve->width(), curve.width);
-					readScalars(sourceCurve->height(), curve.height);
-					readVectors(sourceCurve->acceleration(), curve.acceleration);
-					readVectors(sourceCurve->velocity(), curve.velocity);
-					readScalars(sourceCurve->gravity(), curve.gravity);
-					readScalars(sourceCurve->drag(), curve.drag);
-					settings.curveVariants.push_back(std::move(curve));
-				}
+						if (keys)
+							for (const auto* key : *keys)
+								target.push_back({ key->time(), key->value() });
+					};
+				const auto readVectors = [](const auto* keys, std::vector<ParticleVectorKey>& target)
+					{
+						if (keys)
+							for (const auto* key : *keys)
+								target.push_back({ key->time(),
+									Vector3(key->value().x(), key->value().y(), key->value().z()) });
+					};
+				readScalars(sourceCurve->size(), curve.size);
+				readScalars(sourceCurve->speed(), curve.speed);
+				readScalars(sourceCurve->angular_speed(), curve.angularSpeed);
+				readScalars(sourceCurve->width(), curve.width);
+				readScalars(sourceCurve->height(), curve.height);
+				readVectors(sourceCurve->acceleration(), curve.acceleration);
+				readVectors(sourceCurve->velocity(), curve.velocity);
+				readScalars(sourceCurve->gravity(), curve.gravity);
+				readScalars(sourceCurve->drag(), curve.drag);
+				settings.curveVariants.push_back(std::move(curve));
 			}
 		}
-		if (version >= 9)
+		const auto* direction = source->orientation_direction();
+		if (!direction)
 		{
-			const auto* direction = source->orientation_direction();
-			if (!direction)
-			{
-				LOG_ERROR("[ParticleEffect] Particle orientation direction is missing.");
+			LOG_ERROR("[ParticleEffect] Particle orientation direction is missing.");
+			return false;
+		}
+		settings.orientation = static_cast<ParticleOrientation>(source->orientation());
+		settings.orientationDirection = Vector3(direction->x(), direction->y(), direction->z());
+		settings.stretchBySpeed = source->stretch_by_speed();
+		settings.softDistance = source->soft_distance();
+		const auto* scroll = source->uv_scroll();
+		if (!scroll)
+		{
+			LOG_ERROR("[ParticleEffect] Particle UV scroll is missing.");
+			return false;
+		}
+		settings.uvScroll = Vector2(scroll->x(), scroll->y());
+		const auto decodeTexture = [](const flatbuffers::String* text, std::filesystem::path& path)
+		{
+			if (!text)
+				return true;
+			const auto value = text->string_view();
+			if (value.empty() || value.find('\0') != std::string_view::npos)
 				return false;
-			}
-			settings.orientation = static_cast<ParticleOrientation>(source->orientation());
-			settings.orientationDirection = Vector3(direction->x(), direction->y(), direction->z());
-			settings.stretchBySpeed = source->stretch_by_speed();
-		}
-		if (version >= 10)
-			settings.softDistance = source->soft_distance();
-		if (version >= 11)
-		{
-			const auto* scroll = source->uv_scroll();
-			if (!scroll)
-			{
-				LOG_ERROR("[ParticleEffect] Particle UV scroll is missing.");
+			const auto wide = String(value).toWide();
+			if (wide.empty())
 				return false;
-			}
-			settings.uvScroll = Vector2(scroll->x(), scroll->y());
-		}
-		if (version >= 12)
+			path = wide;
+			return true;
+		};
+		if (!decodeTexture(source->secondary_texture_path(), settings.secondaryTexturePath)
+			|| !decodeTexture(source->mask_texture_path(), settings.maskTexturePath)
+			|| !decodeTexture(source->distortion_texture_path(), settings.distortionTexturePath))
 		{
-			const auto decodeTexture = [](const flatbuffers::String* text, std::filesystem::path& path)
-				{
-					if (!text)
-						return true;
-					const auto value = text->string_view();
-					if (value.empty() || value.find('\0') != std::string_view::npos)
-						return false;
-					const auto wide = String(value).toWide();
-					if (wide.empty())
-						return false;
-					path = wide;
-					return true;
-				};
-			if (!decodeTexture(source->secondary_texture_path(), settings.secondaryTexturePath)
-				|| !decodeTexture(source->mask_texture_path(), settings.maskTexturePath)
-				|| !decodeTexture(source->distortion_texture_path(), settings.distortionTexturePath))
-			{
-				LOG_ERROR("[ParticleEffect] Invalid auxiliary texture path.");
-				return false;
-			}
-			settings.uvDistortion = source->uv_distortion();
+			LOG_ERROR("[ParticleEffect] Invalid auxiliary texture path.");
+			return false;
 		}
-		if (version >= 13)
-			settings.refractionPixels = source->refraction_pixels();
-		if (version >= 14 && source->mesh_path())
+		settings.uvDistortion = source->uv_distortion();
+		settings.refractionPixels = source->refraction_pixels();
+		if (const auto* mesh = source->mesh_path())
 		{
-			const auto path = source->mesh_path()->string_view();
+			const auto path = mesh->string_view();
 			if (path.empty() || path.find('\0') != std::string_view::npos)
 			{
 				LOG_ERROR("[ParticleEffect] Invalid particle mesh path.");
@@ -1532,30 +1504,26 @@ namespace Engine
 			}
 			settings.meshPath = wide;
 		}
-		if (version >= 15)
+		const auto* const emissionRateKeys = source->emission_rate_keys();
+		const auto* const flipbookFrames = source->flipbook_frames();
+		if ((emissionRateKeys && emissionRateKeys->size() > MAX_CURVE_KEYS)
+			|| (flipbookFrames && flipbookFrames->size() > MAX_FLIPBOOK_FRAMES))
 		{
-			const auto* const emissionRateKeys = source->emission_rate_keys();
-			const auto* const flipbookFrames = source->flipbook_frames();
-			if ((emissionRateKeys && emissionRateKeys->size() > MAX_CURVE_KEYS)
-				|| (flipbookFrames && flipbookFrames->size() > MAX_FLIPBOOK_FRAMES))
-			{
-				LOG_ERROR("[ParticleEffect] Emission-rate curve or custom flipbook sequence exceeds its limit.");
-				return false;
-			}
-			settings.flipbookPlayback = static_cast<ParticleFlipbookPlayback>(source->flipbook_playback());
-			settings.flipbookFramesPerSecond = source->flipbook_frames_per_second();
-			settings.flipbookLoopCount = source->flipbook_loop_count();
-			settings.flipbookRandomStartFrame = source->flipbook_random_start_frame();
-			settings.flipbookFrameBlending = source->flipbook_frame_blending();
-			if (emissionRateKeys)
-				for (const auto* key : *emissionRateKeys)
-					settings.emissionRateKeys.push_back({ key->time(), key->value() });
-			if (flipbookFrames)
-				for (const auto* frame : *flipbookFrames)
-					settings.flipbookFrames.push_back({ frame->frame(), frame->duration() });
+			LOG_ERROR("[ParticleEffect] Emission-rate curve or custom flipbook sequence exceeds its limit.");
+			return false;
 		}
-		if (version >= 16)
-			settings.simulationBackend = static_cast<ParticleSimulationBackend>(source->simulation_backend());
+		settings.flipbookPlayback = static_cast<ParticleFlipbookPlayback>(source->flipbook_playback());
+		settings.flipbookFramesPerSecond = source->flipbook_frames_per_second();
+		settings.flipbookLoopCount = source->flipbook_loop_count();
+		settings.flipbookRandomStartFrame = source->flipbook_random_start_frame();
+		settings.flipbookFrameBlending = source->flipbook_frame_blending();
+		if (emissionRateKeys)
+			for (const auto* key : *emissionRateKeys)
+				settings.emissionRateKeys.push_back({ key->time(), key->value() });
+		if (flipbookFrames)
+			for (const auto* frame : *flipbookFrames)
+				settings.flipbookFrames.push_back({ frame->frame(), frame->duration() });
+		settings.simulationBackend = static_cast<ParticleSimulationBackend>(source->simulation_backend());
 		if (handle.isValid())
 			return setAsset(handle);
 		if (!setSettings(settings))

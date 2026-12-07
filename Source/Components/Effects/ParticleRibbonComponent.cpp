@@ -342,7 +342,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if (version != 1 || payload.size() < 8
+		if (version != Serialization::CURRENT_PARTICLE_RIBBON_COMPONENT_VERSION || payload.size() < 8
 			|| !Serialization::VerifyParticleRibbonComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[ParticleRibbon] Invalid ribbon component payload.");

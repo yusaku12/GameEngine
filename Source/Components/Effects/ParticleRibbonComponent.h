@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core\GameObject\Component.h"
+#include "Core\Serialization\SerializationVersions.h"
 #include "Graphics\Effects\ParticleRenderSubmission.h"
 
 namespace Engine
@@ -55,7 +56,10 @@ namespace Engine
 		/** @brief Submits the current independent geometry without advancing its animation. */
 		bool submitRenderData();
 		/** @brief Returns the versioned payload format. */
-		std::uint32_t getPayloadVersion() const noexcept override { return 1; }
+		std::uint32_t getPayloadVersion() const noexcept override
+		{
+			return Serialization::CURRENT_PARTICLE_RIBBON_COMPONENT_VERSION;
+		}
 		/** @brief Serializes authoring settings and excludes runtime points. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores and validates authoring settings from a versioned payload. */

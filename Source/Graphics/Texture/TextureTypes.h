@@ -96,7 +96,6 @@ namespace Engine
 	struct TextureResourceInfo
 	{
 		ID3D12Resource* resource = nullptr;                       //!< GPU リソース
-		D3D12_GPU_DESCRIPTOR_HANDLE srv{};                        //!< Shader Resource View
 		uint32_t srvIndex = UINT32_MAX;                           //!< SRV のディスクリプタインデックス（Bindless用）
 		uint32_t width = 0;                                       //!< テクスチャ幅
 		uint32_t height = 0;                                      //!< テクスチャ高さ

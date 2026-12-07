@@ -79,11 +79,8 @@ namespace Engine
 		const std::uint32_t version,
 		const std::span<const std::uint8_t> payload)
 	{
-		if (version == 0 && payload.empty())
-			return true;
 		const Serialization::RigidbodyComponentPayload* source = nullptr;
-		if (version < Serialization::MINIMUM_SUPPORTED_PHYSICS_COMPONENT_VERSION
-			|| version > Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
+		if (version != Serialization::CURRENT_PHYSICS_COMPONENT_VERSION
 			|| !PhysicsSerialization::readPayload(payload, "RBCP", source)
 			|| source->linear_velocity() == nullptr || source->angular_velocity() == nullptr)
 			return false;

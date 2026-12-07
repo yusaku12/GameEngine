@@ -51,7 +51,8 @@ namespace Engine
 		 * @brief Creates a perspective, non-reversed-depth CACAO context.
 		 * @warning The GPU must be idle before initialization or finalization.
 		 */
-		bool initialize(ID3D12Device& device, DX12DescriptorHeap& heap, std::uint32_t width, std::uint32_t height);
+		bool initialize(ID3D12Device& device, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
+			std::uint32_t width, std::uint32_t height);
 		/** @brief Releases the context and descriptors after the caller has waited for GPU completion. */
 		bool finalize();
 		/**
