@@ -692,24 +692,12 @@ ShaderDesc
     source = "Shaders/PBR/PBR.hlsl";
     entryPoint = "VSMain";
     stage = Vertex;
-    profile = "vs_6_9";
+    profile = "vs_6_10";
 }
 
-ただしShader Model 6.9が実行環境で利用可能とは限らないため、
 Runtime起動時にD3D12_FEATURE_SHADER_MODELを使用して
-GPUがサポートしているShader Modelを確認してください。
-
-必要に応じて、
-
-6.9
- ↓
-6.8
- ↓
-6.7
- ↓
-...
-
-のようなFallbackを設計できるようにしてください。
+GPUがShader Model 6.10をサポートしていることを確認してください。
+現行エンジンは6.10未対応環境で初期化を失敗させ、必要な機能要件を明示します。
 
 ============================================================
 # 20. 最新Shader Modelへの対応
@@ -729,19 +717,19 @@ ShaderModel::SM_6_0
 ShaderModel::SM_6_1
 ...
 ShaderModel::SM_6_9
+ShaderModel::SM_6_10
 
 などを扱えるようにしてください。
 
-将来SM 6.10などが登場しても変更箇所を最小化してください。
+将来のShader Model追加にも変更箇所を最小化してください。
 
-ただし、
+新しいShaderを追加するときは、プロジェクトで利用可能な最新のShader Modelを使用してください。
+現在はShader Model 6.10です。DXCを更新して最新モデルが変わった場合は、
+新規Shaderのターゲットと実行時の対応確認も合わせて更新してください。
 
-「最新だから必ず6.9を使う」
-
-という実装にはしないでください。
-
-実際にGPU / Driver / D3D12 Deviceが対応しているShader Modelを
-CheckFeatureSupportで確認してください。
+現行の組み込みシェーダーは6.10を要求するため、
+初期化時にCheckFeatureSupportで対応可否を確認し、
+未対応環境では必要なShader Modelを明示して失敗させてください。
 
 ============================================================
 # 21. Shader Build Manifest
@@ -1360,7 +1348,7 @@ DXCの起動時に、
 DXC
 Version: x.x.x.x
 HLSL: 2021
-Highest Requested Shader Model: 6.9
+Highest Requested Shader Model: 6.10
 
 ============================================================
 # 46. Runtime Shader Model Capability
@@ -1372,7 +1360,7 @@ D3D12_FEATURE_SHADER_MODEL
 
 を使用してGPUが対応しているShader Modelを取得してください。
 
-Shader Model 6.9などを要求しているShaderが
+Shader Model 6.10などを要求しているShaderが
 GPUで使用できない場合は、
 明確なエラーを出してください。
 

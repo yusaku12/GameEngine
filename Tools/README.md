@@ -2277,8 +2277,9 @@ Queue shutdown は renderer/device shutdown より前に worker を join し、�
 `DX12Renderer::finalize` がこの順序を保証します。独自／headless caller も同じ順序にし、
 backend の initialize/shutdown を同時に呼び出さないでください。
 
-通常の shader build は固定 DXC と Shader Model 6.0 で Terrain noise、mesh、vegetation candidate
-Compute Shader をコンパイルします。
+通常の shader build は DXC 1.10.2611 と Shader Model 6.10 で全 shader をコンパイルします。
+Terrain noise、mesh、vegetation candidate Compute Shader を含むため、実行環境は
+Shader Model 6.10 に対応している必要があります。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
 明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
 Terrain PSO は処理中不変であり、この段階では hot reload しません。

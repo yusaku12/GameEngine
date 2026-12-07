@@ -89,6 +89,7 @@ namespace Engine
 			case ShaderModel::SM_6_7:
 			case ShaderModel::SM_6_8:
 			case ShaderModel::SM_6_9:
+			case ShaderModel::SM_6_10:
 				return true;
 			}
 			return false;

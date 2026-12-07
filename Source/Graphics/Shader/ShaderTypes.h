@@ -49,7 +49,8 @@ namespace Engine
 		SM_6_6,     //!< Shader Model 6.6
 		SM_6_7,     //!< Shader Model 6.7
 		SM_6_8,     //!< Shader Model 6.8
-		SM_6_9      //!< Shader Model 6.9
+		SM_6_9,     //!< Shader Model 6.9
+		SM_6_10     //!< Shader Model 6.10
 	};
 
 	/**
@@ -76,7 +77,7 @@ namespace Engine
 		std::filesystem::path outputPath;                                    //!< コンパイル済み CSO ファイルの出力パス
 		std::string entryPoint = "main";                                     //!< Shader エントリーポイント名
 		ShaderStage stage = ShaderStage::Vertex;                             //!< Shader Stage
-		ShaderModel shaderModel = ShaderModel::SM_6_0;                       //!< 要求 Shader Model
+		ShaderModel shaderModel = ShaderModel::SM_6_10;                      //!< 要求 Shader Model
 		HlslLanguageVersion languageVersion = HlslLanguageVersion::Hlsl2021; //!< HLSL 言語バージョン
 		std::vector<std::filesystem::path> includeDirectories;               //!< インクルードディレクトリ一覧
 		std::vector<std::pair<std::string, std::string>> defines;            //!< プリプロセッサマクロ定義 (名前, 値)

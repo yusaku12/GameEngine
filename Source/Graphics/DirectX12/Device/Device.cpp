@@ -161,13 +161,19 @@ namespace Engine
 		struct ShaderModelFeature
 		{
 			UINT highestShaderModel;
-		} shaderModel{ 0x67 };
+		} shaderModel{ 0x6A };
 		if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel))))
 		{
-			shaderModel.highestShaderModel = 0x60;
-			LOG_WARNING("[DX12] Shader Model 6.7 query failed; using 6.0");
+			LOG_ERROR("[DX12] Shader Model 6.10 capability query failed");
+			return false;
 		}
 		m_capabilities.shaderModel = shaderModel.highestShaderModel;
+		if (m_capabilities.shaderModel < 0x6A)
+		{
+			LOG_ERROR("[DX12] Shader Model 6.10 is required; highest supported model is 0x{:X}",
+				m_capabilities.shaderModel);
+			return false;
+		}
 		LOG_INFO("[DX12] Highest supported Shader Model: 0x{:X}", m_capabilities.shaderModel);
 		return true;
 	}
