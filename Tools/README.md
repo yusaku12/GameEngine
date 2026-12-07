@@ -2305,6 +2305,8 @@ Editor のホットリロードとカスタム PostProcess のコンパイルも
 起動時の Shader Model 照会は、ランタイムが未知のバージョンを `E_INVALIDARG` で拒否した場合のみ
 低いバージョンで再試行します。6.6 未対応やその他の照会エラーはログに明示して初期化を停止します。
 以前の 6.10 の CSO は通常のビルドで再生成されます。配布する CSO も更新してください。
+Display 変換の定数は使用する 16 要素のみを渡し、Bindless の graphics root constants の上限を
+超えないようにします。定数／OCIO binding の不正はテクスチャ競合とは区別してログに記録します。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
 明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
 Terrain PSO は処理中不変であり、この段階では hot reload しません。

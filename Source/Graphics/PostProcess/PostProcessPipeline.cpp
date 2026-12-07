@@ -647,11 +647,16 @@ namespace Engine
 		const OcioPass* ocio, const bool outputTransform)
 	{
 		if (input.resource == output.resource || (secondary && secondary->resource == output.resource)
-			|| (tertiary && tertiary->resource == output.resource)
-			|| parameters.size() > (ocio ? 16u : 44u)
-			|| (ocio && (secondary || secondaryViewport || externalSecondary || tertiary || outputTransform)))
+			|| (tertiary && tertiary->resource == output.resource))
 		{
 			LOG_ERROR("[PostProcess] A texture cannot be read and rendered to in the same pass.");
+			return false;
+		}
+		if (parameters.size() > (ocio ? 16u : 44u)
+			|| (ocio && (secondary || secondaryViewport || externalSecondary || tertiary || outputTransform)))
+		{
+			LOG_ERROR("[PostProcess] Invalid graphics pass parameters or OCIO bindings (parameter count: {}).",
+				parameters.size());
 			return false;
 		}
 		if (outputTransform && (!m_acesLuts || !uploadOcioTextures(commandList, *m_acesLuts)))
@@ -999,7 +1004,7 @@ namespace Engine
 			LOG_ERROR("[PostProcess] Camera exposure overflowed.");
 			return false;
 		}
-		std::array<float, 48> displayParameters{};
+		std::array<float, 16> displayParameters{};
 		if (autoExposure)
 		{
 			displayParameters[12] = autoExposureWeight;
