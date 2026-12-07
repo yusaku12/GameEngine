@@ -200,7 +200,7 @@ namespace Engine
 			.outputPath = staging,
 			.entryPoint = asset.entryPoint,
 			.stage = ShaderStage::Pixel,
-			.shaderModel = ShaderModel::SM_6_10,
+			.shaderModel = ShaderModel::SM_6_6,
 			.languageVersion = HlslLanguageVersion::Hlsl2021,
 			.includeDirectories = { asset.sourcePath.parent_path(), shaderRoot },
 			.debug = false,

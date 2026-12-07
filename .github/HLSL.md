@@ -692,12 +692,13 @@ ShaderDesc
     source = "Shaders/PBR/PBR.hlsl";
     entryPoint = "VSMain";
     stage = Vertex;
-    profile = "vs_6_10";
+    profile = "vs_6_6";
 }
 
 Runtime起動時にD3D12_FEATURE_SHADER_MODELを使用して
-GPUがShader Model 6.10をサポートしていることを確認してください。
-現行エンジンは6.10未対応環境で初期化を失敗させ、必要な機能要件を明示します。
+GPUがShader Model 6.6をサポートしていることを確認してください。
+未知のバージョンの照会がE_INVALIDARGになる場合のみ、低いバージョンで再照会してください。
+現行エンジンは6.6未対応環境で初期化を失敗させ、必要な機能要件を明示します。
 
 ============================================================
 # 20. 最新Shader Modelへの対応
@@ -723,11 +724,11 @@ ShaderModel::SM_6_10
 
 将来のShader Model追加にも変更箇所を最小化してください。
 
-新しいShaderを追加するときは、プロジェクトで利用可能な最新のShader Modelを使用してください。
-現在はShader Model 6.10です。DXCを更新して最新モデルが変わった場合は、
-新規Shaderのターゲットと実行時の対応確認も合わせて更新してください。
+新しいShaderを追加するときは、実行環境との互換性のためShader Model 6.6を使用してください。
+DXCはShader Model 6.10にも対応していますが、コンパイラの対応とGPU／ランタイムの対応は別です。
+実行要件を変更する場合は、ビルド、ホットリロード、カスタムShader、実行時の対応確認も合わせて更新してください。
 
-現行の組み込みシェーダーは6.10を要求するため、
+現行の組み込みシェーダーは6.6を要求するため、
 初期化時にCheckFeatureSupportで対応可否を確認し、
 未対応環境では必要なShader Modelを明示して失敗させてください。
 Direct Heap IndexingにはShader Model 6.6以上、Resource Binding Tier 3、

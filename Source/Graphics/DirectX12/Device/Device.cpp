@@ -182,19 +182,27 @@ namespace Engine
 			return false;
 		}
 
-		struct ShaderModelFeature
+		D3D12_FEATURE_DATA_SHADER_MODEL shaderModel{};
+		HRESULT shaderModelResult = E_INVALIDARG;
+		for (UINT requestedModel = 0x6A; requestedModel >= 0x60; --requestedModel)
 		{
-			UINT highestShaderModel;
-		} shaderModel{ 0x6A };
-		if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel))))
+			shaderModel.HighestShaderModel = static_cast<D3D_SHADER_MODEL>(requestedModel);
+			shaderModelResult = m_device->CheckFeatureSupport(
+				D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel));
+			// Older runtimes reject shader model versions they do not recognize.
+			if (shaderModelResult != E_INVALIDARG)
+				break;
+		}
+		if (FAILED(shaderModelResult))
 		{
-			LOG_ERROR("[DX12] Shader Model 6.10 capability query failed");
+			LOG_ERROR("[DX12] Shader Model capability query failed (HRESULT: 0x{:08X}); Shader Model 6.6 is required",
+				static_cast<unsigned long>(shaderModelResult));
 			return false;
 		}
-		m_capabilities.shaderModel = shaderModel.highestShaderModel;
-		if (m_capabilities.shaderModel < 0x6A)
+		m_capabilities.shaderModel = static_cast<std::uint32_t>(shaderModel.HighestShaderModel);
+		if (m_capabilities.shaderModel < D3D_SHADER_MODEL_6_6)
 		{
-			LOG_ERROR("[DX12] Shader Model 6.10 is required; highest supported model is 0x{:X}",
+			LOG_ERROR("[DX12] Shader Model 6.6 is required for direct heap indexing; highest supported model is 0x{:X}",
 				m_capabilities.shaderModel);
 			return false;
 		}

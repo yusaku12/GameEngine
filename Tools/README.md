@@ -2298,9 +2298,13 @@ Queue shutdown は renderer/device shutdown より前に worker を join し、�
 `DX12Renderer::finalize` がこの順序を保証します。独自／headless caller も同じ順序にし、
 backend の initialize/shutdown を同時に呼び出さないでください。
 
-通常の shader build は DXC 1.10.2611 と Shader Model 6.10 で全 shader をコンパイルします。
+通常の shader build は DXC 1.10.2611 と Shader Model 6.6 で全 shader をコンパイルします。
 Terrain noise、mesh、vegetation candidate Compute Shader を含むため、実行環境は
-Shader Model 6.10、Resource Binding Tier 3、Root Signature 1.1 に対応している必要があります。
+Shader Model 6.6、Resource Binding Tier 3、Root Signature 1.1 に対応している必要があります。
+Editor のホットリロードとカスタム PostProcess のコンパイルも 6.6 を使用し、Bindless は維持します。
+起動時の Shader Model 照会は、ランタイムが未知のバージョンを `E_INVALIDARG` で拒否した場合のみ
+低いバージョンで再試行します。6.6 未対応やその他の照会エラーはログに明示して初期化を停止します。
+以前の 6.10 の CSO は通常のビルドで再生成されます。配布する CSO も更新してください。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
 明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
 Terrain PSO は処理中不変であり、この段階では hot reload しません。
