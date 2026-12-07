@@ -129,7 +129,7 @@ namespace Engine
 		DX12ResourceConfig config{};
 		config.heapType = D3D12_HEAP_TYPE_UPLOAD;
 		config.description = description;
-		config.initialState = D3D12_RESOURCE_STATE_GENERIC_READ;
+		config.initialState = D3D12_RESOURCE_STATE_COMMON;
 		if (!m_resource.initialize(device, config))
 			return false;
 

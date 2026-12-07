@@ -90,7 +90,7 @@ namespace Engine
 			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
 			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
 			.MaxAnisotropy = 1,
-			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
 			.MaxLOD = D3D12_FLOAT32_MAX,
 		};
 		device.CreateSampler(&linearClampSampler, m_linearClampSampler->cpu.native);
@@ -370,7 +370,7 @@ namespace Engine
 				const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
 				const auto buffer = CD3DX12_RESOURCE_DESC::Buffer(uploadSize);
 				if (uploadSize == 0 || FAILED(m_device->CreateCommittedResource(
-					&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
+					&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COMMON,
 					nullptr, IID_PPV_ARGS(&entry.upload))))
 				{
 					LOG_ERROR("[PostProcess] Cannot create an OCIO LUT upload buffer.");

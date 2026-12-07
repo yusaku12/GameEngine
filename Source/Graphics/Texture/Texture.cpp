@@ -248,7 +248,7 @@ namespace Engine
 		const auto uploadProperties = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
 		const auto uploadDescription = CD3DX12_RESOURCE_DESC::Buffer(uploadSize);
 		result = device.CreateCommittedResource(&uploadProperties, D3D12_HEAP_FLAG_NONE, &uploadDescription,
-			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(m_uploadBuffer.ReleaseAndGetAddressOf()));
+			D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(m_uploadBuffer.ReleaseAndGetAddressOf()));
 		if (FAILED(result))
 			return false;
 

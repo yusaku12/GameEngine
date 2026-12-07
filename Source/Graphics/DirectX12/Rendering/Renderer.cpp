@@ -172,7 +172,7 @@ namespace Engine
 			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
 			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
 			.MaxAnisotropy = 1,
-			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
 			.MaxLOD = D3D12_FLOAT32_MAX,
 		};
 		m_device.get()->CreateSampler(&iblSampler, m_iblSampler->cpu.native);
@@ -192,7 +192,7 @@ namespace Engine
 			.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
 			.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
 			.MaxAnisotropy = 1,
-			.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+			.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
 			.MaxLOD = D3D12_FLOAT32_MAX,
 		};
 		m_device.get()->CreateSampler(&materialSampler, m_materialSampler->cpu.native);
