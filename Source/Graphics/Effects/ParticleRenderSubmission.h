@@ -6,18 +6,22 @@
 #include "Core\Math\MathTypes.h"
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include <array>
+#include <memory>
 #include <span>
 #include <unordered_set>
 #include <vector>
 
 namespace Engine
 {
+	struct ModelResource;
+	struct SkinningPaletteSnapshot;
 	/** @brief Resource usage used to distinguish independently loaded particle assets. */
 	enum class ParticleResourceKind
 	{
 		ColorTexture,
 		LinearTexture,
 		Mesh,
+		EmissionMesh,
 		Count
 	};
 
@@ -70,6 +74,8 @@ namespace Engine
 	{
 		std::uint64_t id = 0;
 		ParticleEffectSettings settings;
+		std::shared_ptr<const ModelResource> emissionModel; //!< Immutable emission model snapshot.
+		std::shared_ptr<const SkinningPaletteSnapshot> emissionPose; //!< Pose sampled for this update.
 		Matrix worldMatrix = Matrix::Identity;
 		float deltaTime = 0.0f;
 		ParticleGpuEmissionWindow emission;

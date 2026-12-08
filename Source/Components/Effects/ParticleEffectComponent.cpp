@@ -1,6 +1,9 @@
 #include "Pch.h"
 #include "Components\Effects\ParticleEffectComponent.h"
 #include "Assets\Effects\ParticleEffectAssetManager.h"
+#include "Assets\Model\ModelManager.h"
+#include "Components\Animation\AnimatorComponent.h"
+#include "Components\Rendering\ModelRendererComponent.h"
 #include "Core\Containers\String.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
@@ -13,6 +16,7 @@
 #include "Core\Threading\MainThreadDispatcher.h"
 #include "Generated\FlatBuffers\ParticleEffectComponent_generated.h"
 #include <flatbuffers/flatbuffers.h>
+#include <cwctype>
 #include <imgui.h>
 
 namespace Engine
@@ -485,7 +489,10 @@ namespace Engine
 			return false;
 		}
 		if ((settings.shape != ParticleEmissionShape::Sphere && settings.shape != ParticleEmissionShape::Box
-			&& settings.shape != ParticleEmissionShape::Disk && settings.shape != ParticleEmissionShape::Cone)
+			&& settings.shape != ParticleEmissionShape::Disk && settings.shape != ParticleEmissionShape::Cone
+			&& settings.shape != ParticleEmissionShape::MeshSurface && settings.shape != ParticleEmissionShape::MeshVertex
+			&& settings.shape != ParticleEmissionShape::SkinnedSurface && settings.shape != ParticleEmissionShape::SkinnedVertex)
+			|| settings.emissionMeshPath.native().find(L'\0') != std::wstring::npos
 			|| !std::isfinite(settings.coneHeight) || settings.coneHeight < 0.0f || settings.coneHeight > 10000.0f
 			|| !isFinite(settings.boxExtents)
 			|| settings.boxExtents.x < 0.0f || settings.boxExtents.x > 10000.0f
@@ -608,7 +615,10 @@ namespace Engine
 
 		const bool motionChanged = settings.distancePerParticle != m_settings.distancePerParticle
 			|| settings.inheritVelocity != m_settings.inheritVelocity || settings.localSpace != m_settings.localSpace;
+		const bool emissionModelChanged = settings.emissionMeshPath != m_settings.emissionMeshPath;
 		m_settings = std::move(newSettings);
+		if (emissionModelChanged)
+			m_emissionModelHandle = {};
 		if (motionChanged)
 		{
 			resetEmitterMotion();
@@ -832,10 +842,12 @@ namespace Engine
 		const auto maskTexturePath = encodeTexture(m_settings.maskTexturePath);
 		const auto distortionTexturePath = encodeTexture(m_settings.distortionTexturePath);
 		const auto meshPath = encodeTexture(m_settings.meshPath);
+		const auto emissionMeshPath = encodeTexture(m_settings.emissionMeshPath);
 		if ((!m_settings.secondaryTexturePath.empty() && !secondaryTexturePath.o)
 			|| (!m_settings.maskTexturePath.empty() && !maskTexturePath.o)
 			|| (!m_settings.distortionTexturePath.empty() && !distortionTexturePath.o)
-			|| (!m_settings.meshPath.empty() && !meshPath.o))
+			|| (!m_settings.meshPath.empty() && !meshPath.o)
+			|| (!m_settings.emissionMeshPath.empty() && !emissionMeshPath.o))
 		{
 			LOG_ERROR("[ParticleEffect] Cannot encode an auxiliary texture path as UTF-8.");
 			return false;
@@ -970,7 +982,7 @@ namespace Engine
 			emissionRateVector, static_cast<std::uint8_t>(m_settings.flipbookPlayback),
 			m_settings.flipbookFramesPerSecond, m_settings.flipbookLoopCount,
 			m_settings.flipbookRandomStartFrame, m_settings.flipbookFrameBlending, flipbookFrameVector,
-			LEGACY_GPU_BACKEND, m_settings.coneHeight);
+			LEGACY_GPU_BACKEND, m_settings.coneHeight, emissionMeshPath);
 		Serialization::FinishParticleEffectComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -1273,6 +1285,11 @@ namespace Engine
 		}
 		settings.uvDistortion = source->uv_distortion();
 		settings.refractionPixels = source->refraction_pixels();
+		if (!decodeTexture(source->emission_mesh_path(), settings.emissionMeshPath))
+		{
+			LOG_ERROR("[ParticleEffect] Invalid emission model path.");
+			return false;
+		}
 		if (const auto* mesh = source->mesh_path())
 		{
 			const auto path = mesh->string_view();
@@ -1550,6 +1567,50 @@ namespace Engine
 		{
 			submission.emission = m_gpuPendingEmission;
 			submission.motion = m_gpuPendingMotion;
+		}
+		if ((m_settings.shape == ParticleEmissionShape::SkinnedSurface
+			|| m_settings.shape == ParticleEmissionShape::SkinnedVertex)
+			&& (submission.emission.maySpawn(m_settings) || submission.motion.distance > 0.0f))
+		{
+			const auto* const renderer = getGameObject()->getComponent<ModelRendererComponent>();
+			const auto* const animator = getGameObject()->getComponent<AnimatorComponent>();
+			if (renderer != nullptr && renderer->isEnabled() && animator != nullptr && animator->isEnabled())
+			{
+				submission.emissionModel = ModelManager::instance().get(renderer->getModel());
+				submission.emissionPose = animator->getSkinningSnapshot();
+			}
+			if (!submission.emissionModel || !submission.emissionPose
+				|| submission.emissionPose->skeletonGuid != submission.emissionModel->skeletonAssetGuid)
+			{
+				LOG_ERROR("[ParticleEffect] Skinned emission requires a matching model and active Animator on the same object.");
+				return false;
+			}
+		}
+		else if ((m_settings.shape == ParticleEmissionShape::MeshSurface
+			|| m_settings.shape == ParticleEmissionShape::MeshVertex)
+			&& (submission.emission.maySpawn(m_settings) || submission.motion.distance > 0.0f))
+		{
+			auto& manager = ModelManager::instance();
+			submission.emissionModel = manager.get(m_emissionModelHandle);
+			if (!submission.emissionModel && !m_settings.emissionMeshPath.empty())
+			{
+				auto extension = m_settings.emissionMeshPath.extension().wstring();
+				std::transform(extension.begin(), extension.end(), extension.begin(),
+					[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+				if (extension == L".model" || extension == L".mdl")
+				{
+					m_emissionModelHandle = manager.load(m_settings.emissionMeshPath);
+					submission.emissionModel = manager.get(m_emissionModelHandle);
+				}
+				if (!submission.emissionModel)
+					ParticleRenderSubmissionQueue::instance().setResourceFailed(
+						m_settings.emissionMeshPath, ParticleResourceKind::EmissionMesh, true);
+			}
+			if (!submission.emissionModel)
+			{
+				LOG_ERROR("[ParticleEffect] Static emission requires a valid .model or .mdl asset.");
+				return false;
+			}
 		}
 		submission.motion.resetDistance = m_gpuResetDistancePending;
 		submission.spawnSeed = m_gpuPendingSeed;
@@ -2241,17 +2302,21 @@ namespace Engine
 		changed |= ImGui::DragFloatRange2("Lifetime", &value.lifetimeMin, &value.lifetimeMax,
 			0.01f, 0.01f, 3600.0f, "%.2f");
 		int shape = static_cast<int>(value.shape);
-		if (ImGui::Combo("Emission Shape", &shape, "Sphere\0Box\0Disk\0Cone\0"))
+		if (ImGui::Combo("Emission Shape", &shape,
+			"Sphere\0Box\0Disk\0Cone\0Mesh Surface\0Mesh Vertex\0Skinned Surface\0Skinned Vertex\0"))
 		{
 			value.shape = static_cast<ParticleEmissionShape>(shape);
 			changed = true;
 		}
 		if (value.shape == ParticleEmissionShape::Box)
 			changed |= ImGui::DragFloat3("Box Half Extents", &value.boxExtents.x, 0.01f, 0.0f, 10000.0f);
-		else
+		else if (value.shape == ParticleEmissionShape::Sphere || value.shape == ParticleEmissionShape::Disk
+			|| value.shape == ParticleEmissionShape::Cone)
 			changed |= ImGui::DragFloat("Shape Radius", &value.shapeRadius, 0.01f, 0.0f, 10000.0f);
 		if (value.shape == ParticleEmissionShape::Cone)
 			changed |= ImGui::DragFloat("Cone Height", &value.coneHeight, 0.01f, 0.0f, 10000.0f);
+		if (value.shape == ParticleEmissionShape::MeshSurface || value.shape == ParticleEmissionShape::MeshVertex)
+			editAuxiliaryTexture("Emission Model", &ParticleEffectSettings::emissionMeshPath, true);
 		changed |= ImGui::DragFloat3("Direction", &value.direction.x, 0.01f, -1.0f, 1.0f);
 		changed |= ImGui::SliderFloat("Spread Angle", &value.spreadAngleDegrees, 0.0f, 180.0f);
 		changed |= ImGui::DragFloatRange2("Speed", &value.speedMin, &value.speedMax,
@@ -2525,6 +2590,9 @@ namespace Engine
 		reportResource("Mask texture", m_settings.maskTexturePath, ParticleResourceKind::LinearTexture);
 		reportResource("Distortion texture", m_settings.distortionTexturePath, ParticleResourceKind::LinearTexture);
 		reportResource("Mesh model", m_settings.meshPath, ParticleResourceKind::Mesh);
+		if (m_settings.shape == ParticleEmissionShape::MeshSurface
+			|| m_settings.shape == ParticleEmissionShape::MeshVertex)
+			reportResource("Emission model", m_settings.emissionMeshPath, ParticleResourceKind::EmissionMesh);
 		if (!playing)
 		{
 			if (ImGui::Button("Preview Play"))

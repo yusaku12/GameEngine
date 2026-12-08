@@ -134,6 +134,7 @@ table ParticleEffectComponentPayload {
     // Legacy values 0 (CPU) and 1 (GPU) both load as GPU; keep the original default.
     simulation_backend:ubyte = 0;
     cone_height:float = 1;
+    emission_mesh_path:string;
 }
 
 root_type ParticleEffectComponentPayload;

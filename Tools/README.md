@@ -609,6 +609,12 @@ Mesh 粒子は、粒子の生成・更新と描画用の姿勢計算を GPU で�
 円錐はローカル原点を頂点として +Y 方向に伸び、Shape Radius は底面の半径、Cone Height は高さです。
 Box の値は中心から各面までの距離、Sphere／Disk の値は半径です。発生方向は形状とは独立して
 **Direction／Spread Angle** で指定します。**Burst Count** は従来どおり再生開始時に一度発生します。
+**Mesh Surface／Mesh Vertex** は **Emission Model** に指定した `.model`／`.mdl` の表面／頂点から
+発生します。このモデルは粒子の描画形状に使う **Mesh Model** とは独立しています。
+**Skinned Surface／Skinned Vertex** は同じ GameObject の有効な Model Renderer と Animator を使用し、
+各更新で現在のスキニング姿勢を GPU に渡します。表面は姿勢およびワールド変換後の三角形面積に比例し、
+各三角形内でも均一に選択します。頂点はモデルの各メッシュ頂点から等確率で選択します。
+モデルや姿勢が無効な場合はエラーを出し、CPU へのフォールバックは行いません。
 **Scheduled Bursts** は最大32個を追加でき、各時刻は Duration 内の秒数です。Looping が有効で
 Duration が正の場合、指定した Burst は周期ごとに繰り返され、時刻0は再生開始時と各周期開始時に
 発生します。Duration が0の場合、ループは区切られず、時刻0の Burst は開始時のみ発生します。

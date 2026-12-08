@@ -75,6 +75,8 @@ cbuffer GpuSimulationSettings : register(b13)
     float distanceSpacing;
     float3 emitterVelocity;
     float velocityInheritance;
+    uint4 emissionMesh; // geometry SRV, area-tree UAV, vertex count, triangle count
+    uint4 emissionMeshLayout; // node matrix offset, pose offset, tree leaf count, skinned
 };
 
 static const uint trailPointCapacity = 16;
@@ -86,6 +88,8 @@ static const uint trailReset = 1u;
 static const uint trailAgePass = 2u;
 static const uint emissionSchedulePass = 4u;
 static const uint worldSimulation = 8u;
+static const uint emissionAreaLeavesPass = 16u;
+static const uint emissionAreaReducePass = 32u;
 
 struct GpuTrailPoint { float4 positionAge; float4 color; };
 struct GpuTrailHeader
@@ -550,10 +554,78 @@ void scheduleEmission()
     simulationScheduler.Store2(28, uint2(timeCount, asuint(firstDistance)));
 }
 
+float4x4 loadEmissionMatrix(ByteAddressBuffer source, uint address)
+{
+    return float4x4(asfloat(source.Load4(address)), asfloat(source.Load4(address + 16)),
+        asfloat(source.Load4(address + 32)), asfloat(source.Load4(address + 48)));
+}
+
+float3 emissionVertex(ByteAddressBuffer geometry, uint index)
+{
+    const uint address = index * 48;
+    float4 position = float4(asfloat(geometry.Load3(address)), 1.0f);
+    const uint matrixIndex = geometry.Load(address + 12);
+    if (emissionMeshLayout.w != 0)
+    {
+        const uint4 bones = min(geometry.Load4(address + 16), 255u);
+        const float4 weights = asfloat(geometry.Load4(address + 32));
+        const float totalWeight = dot(weights, 1.0f);
+        if (totalWeight > 0.00001f)
+        {
+            const float4 normalized = weights / totalWeight;
+            const row_major float4x4 skin = loadEmissionMatrix(lifetimeCurves, emissionMeshLayout.y + bones.x * 64) * normalized.x
+                + loadEmissionMatrix(lifetimeCurves, emissionMeshLayout.y + bones.y * 64) * normalized.y
+                + loadEmissionMatrix(lifetimeCurves, emissionMeshLayout.y + bones.z * 64) * normalized.z
+                + loadEmissionMatrix(lifetimeCurves, emissionMeshLayout.y + bones.w * 64) * normalized.w;
+            position = mul(position, skin);
+        }
+    }
+    const row_major float4x4 node = loadEmissionMatrix(geometry, emissionMeshLayout.x + matrixIndex * 64);
+    return mul(position, node).xyz;
+}
+
+uint3 emissionTriangle(ByteAddressBuffer geometry, uint triangleIndex)
+{
+    return geometry.Load3(emissionMesh.z * 48 + triangleIndex * 12);
+}
+
 [numthreads(64, 1, 1)]
 void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
     const uint index = dispatchThreadId.x;
+    if ((simulationFlags.w & emissionAreaLeavesPass) != 0)
+    {
+        if (index < emissionMeshLayout.z)
+        {
+            RWByteAddressBuffer tree = ResourceDescriptorHeap[emissionMesh.y];
+            if (index == 0)
+                tree.Store(0, 0);
+            float area = (simulationShape == 5 || simulationShape == 7) ? 1.0f : 0.0f;
+            if ((simulationShape == 4 || simulationShape == 6) && index < emissionMesh.w)
+            {
+                ByteAddressBuffer geometry = ResourceDescriptorHeap[emissionMesh.x];
+                const uint3 indices = emissionTriangle(geometry, index);
+                const float3 a = mul(float4(emissionVertex(geometry, indices.x), 1.0f), trailWorld).xyz;
+                const float3 b = mul(float4(emissionVertex(geometry, indices.y), 1.0f), trailWorld).xyz;
+                const float3 c = mul(float4(emissionVertex(geometry, indices.z), 1.0f), trailWorld).xyz;
+                area = length(cross(b - a, c - a)) * 0.5f;
+            }
+            tree.Store((emissionMeshLayout.z + index) * 4, asuint(area));
+        }
+        return;
+    }
+    if ((simulationFlags.w & emissionAreaReducePass) != 0)
+    {
+        if (index < simulationHeader.x)
+        {
+            RWByteAddressBuffer tree = ResourceDescriptorHeap[emissionMesh.y];
+            const uint parent = simulationHeader.y + index;
+            const float left = asfloat(tree.Load(parent * 8));
+            const float right = asfloat(tree.Load(parent * 8 + 4));
+            tree.Store(parent * 4, asuint(left + right));
+        }
+        return;
+    }
     if ((simulationFlags.w & emissionSchedulePass) != 0)
     {
         if (index == 0)
@@ -608,6 +680,60 @@ void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
             const float angle = randomUnit(randomState) * 6.28318530718f;
             const float radius = simulationSpeedShape.z * fraction * sqrt(randomUnit(randomState));
             position = float3(cos(angle) * radius, simulationBoxExtents.y * fraction, sin(angle) * radius);
+        }
+        else if (simulationShape >= 4 && simulationShape <= 7)
+        {
+            ByteAddressBuffer geometry = ResourceDescriptorHeap[emissionMesh.x];
+            if (simulationShape == 5 || simulationShape == 7)
+            {
+                const uint vertex = min((uint)(randomUnit(randomState) * emissionMesh.z), emissionMesh.z - 1);
+                position = emissionVertex(geometry, vertex);
+            }
+            else
+            {
+                RWByteAddressBuffer tree = ResourceDescriptorHeap[emissionMesh.y];
+                const float total = asfloat(tree.Load(4));
+                if (!isfinite(total) || total <= 0.0f)
+                {
+                    particle.positionAge.w = -1.0f;
+                    particle.randomData.y = 0;
+                    simulationParticles[index] = particle;
+                    return;
+                }
+                float selection = min(randomUnit(randomState) * total, asfloat(asuint(total) - 1));
+                uint node = 1;
+                while (node < emissionMeshLayout.z)
+                {
+                    const float left = asfloat(tree.Load(node * 8));
+                    if (selection < left)
+                        node *= 2;
+                    else
+                    {
+                        selection -= left;
+                        node = node * 2 + 1;
+                        const float right = asfloat(tree.Load(node * 4));
+                        selection = min(selection, asfloat(asuint(right) - 1));
+                    }
+                }
+                const uint3 indices = emissionTriangle(geometry, node - emissionMeshLayout.z);
+                const float3 a = emissionVertex(geometry, indices.x);
+                const float3 b = emissionVertex(geometry, indices.y);
+                const float3 c = emissionVertex(geometry, indices.z);
+                const float u = sqrt(randomUnit(randomState));
+                const float v = randomUnit(randomState);
+                position = a * (1.0f - u) + b * (u * (1.0f - v)) + c * (u * v);
+            }
+            if (!all(isfinite(position))
+                || !all(isfinite(mul(float4(position, 1.0f), trailWorld).xyz)))
+            {
+                RWByteAddressBuffer tree = ResourceDescriptorHeap[emissionMesh.y];
+                uint previous;
+                tree.InterlockedOr(0, 1, previous);
+                particle.positionAge.w = -1.0f;
+                particle.randomData.y = 0;
+                simulationParticles[index] = particle;
+                return;
+            }
         }
         else
         {

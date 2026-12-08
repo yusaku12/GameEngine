@@ -151,6 +151,27 @@ namespace Engine
 			std::vector<MeshVertex> vertices;
 			std::unique_ptr<DX12UploadBuffer> vertexBuffer;
 		};
+		struct EmissionMesh
+		{
+			std::shared_ptr<const ModelResource> source;
+			std::unique_ptr<DX12UploadBuffer> geometry;
+			std::optional<DX12DescriptorAllocation> srv;
+			std::uint32_t vertexCount = 0;
+			std::uint32_t triangleCount = 0;
+			std::uint32_t matrixOffset = 0;
+			std::uint32_t maxBoneIndex = 0;
+			std::uint64_t lastFenceValue = 0;
+			bool hasWeights = false;
+		};
+		struct EmissionAreaFrame
+		{
+			DX12Resource tree;
+			DX12ReadbackBuffer readback;
+			std::optional<DX12DescriptorAllocation> uav;
+			std::uint32_t capacity = 0;
+			std::vector<std::uint64_t> emitters;
+			std::uint64_t fenceValue = 0;
+		};
 		static constexpr std::uint32_t FRAME_COUNT = 2;
 		static constexpr std::size_t MAX_RENDER_VERTICES = 1048576;
 		static constexpr std::uint32_t QUAD_VERTEX_COUNT = 6;
@@ -165,6 +186,9 @@ namespace Engine
 		bool resolveTexture(const std::filesystem::path& path, TextureColorSpace colorSpace,
 			std::uint32_t& texture, std::uint32_t* width = nullptr, std::uint32_t* height = nullptr);
 		const MeshData* resolveMesh(const std::filesystem::path& path);
+		EmissionMesh* resolveEmissionMesh(std::shared_ptr<const ModelResource> model);
+		bool collectEmissionErrors(std::uint32_t frameIndex);
+		bool prepareEmissionMeshes(std::uint32_t frameIndex);
 
 		struct SortedFrame
 		{
@@ -240,6 +264,7 @@ namespace Engine
 			std::size_t wordCount = 0;
 			std::uint64_t offset = 0;
 			std::uint32_t birthVersion = 0;
+			std::uint32_t poseOffset = 0;
 		};
 		std::vector<std::uint32_t> m_curveSnapshotWords;
 		std::vector<GpuCurveSnapshot> m_curveSnapshots;
@@ -247,6 +272,9 @@ namespace Engine
 		std::array<std::optional<DX12DescriptorAllocation>, FRAME_COUNT> m_sceneCopyViews;
 		std::array<std::size_t, FRAME_COUNT> m_quadInstanceCapacities{};
 		std::array<std::vector<const MeshData*>, FRAME_COUNT> m_usedMeshes;
+		std::vector<std::unique_ptr<EmissionMesh>> m_emissionMeshes;
+		std::vector<EmissionMesh*> m_emissionInputs;
+		std::array<EmissionAreaFrame, FRAME_COUNT> m_emissionAreas;
 		std::array<bool, FRAME_COUNT> m_frameRecorded{};
 		std::array<bool, FRAME_COUNT> m_frameUsesQuadInstanceBuffer{};
 		std::array<std::vector<std::uint64_t>, FRAME_COUNT> m_frameGpuEmitterIds;

@@ -2,6 +2,7 @@
 
 #include <span>
 #include "Assets\Effects\ParticleEffectAsset.h"
+#include "Assets\Model\ModelTypes.h"
 #include "Core\GameObject\Component.h"
 #include "Core\Serialization\SerializationVersions.h"
 #include "Graphics\Effects\ParticleRenderSubmission.h"
@@ -113,6 +114,7 @@ namespace Engine
 		ParticleEffectSettings m_settings;
 		ParticleEffectAssetHandle m_asset;
 		std::shared_ptr<const ParticleEffectAsset> m_assetSnapshot;
+		ModelHandle m_emissionModelHandle;
 		double m_emissionElapsed = 0;
 		double m_delayRemaining = 0;
 		double m_prewarmRemaining = 0;

@@ -126,7 +126,15 @@ namespace Engine
 	{
 		const auto& window = emitter.emission;
 		const auto& settings = emitter.settings;
-		if (emitter.id == 0 || emitter.settings.maxParticles == 0
+		const bool spawning = window.maySpawn(settings) || emitter.motion.distance > 0.0f;
+		const bool meshShape = settings.shape == ParticleEmissionShape::MeshSurface
+			|| settings.shape == ParticleEmissionShape::MeshVertex
+			|| settings.shape == ParticleEmissionShape::SkinnedSurface
+			|| settings.shape == ParticleEmissionShape::SkinnedVertex;
+		const bool skinnedShape = settings.shape == ParticleEmissionShape::SkinnedSurface
+			|| settings.shape == ParticleEmissionShape::SkinnedVertex;
+		if (emitter.id == 0 || settings.shape > ParticleEmissionShape::SkinnedVertex
+			|| emitter.settings.maxParticles == 0
 			|| emitter.settings.maxParticles > ParticleRenderSubmissionQueue::MAX_RENDER_GPU_PARTICLES
 			|| !std::isfinite(emitter.settings.emissionRate) || emitter.settings.emissionRate < 0.0f
 			|| emitter.settings.emissionRate > 10000.0f
@@ -151,6 +159,8 @@ namespace Engine
 			|| !isFinite(emitter.motion.segmentStartOffset + emitter.motion.segmentDelta)
 			|| !isFinite(emitter.motion.simulationVelocity)
 			|| !isFinite(emitter.motion.simulationVelocity * settings.inheritVelocity)
+			|| (spawning && meshShape && !emitter.emissionModel)
+			|| (spawning && skinnedShape && !emitter.emissionPose)
 			|| !isFinite(emitter.worldMatrix))
 		{
 			LOG_ERROR("[ParticleEffect] GPU emitter submission contains invalid state.");

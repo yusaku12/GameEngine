@@ -4,6 +4,7 @@
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Device\Device.h"
 #include "Graphics\Shader\Shader.h"
+#include "Graphics\Renderer\SkinningPaletteSnapshot.h"
 #include "Graphics\Texture\TextureManager.h"
 #include "Core\Containers\String.h"
 #include "Core\Logging\Logger.h"
@@ -106,8 +107,24 @@ namespace Engine
 			float distanceSpacing;
 			Vector3 emitterVelocity;
 			float velocityInheritance;
+			std::array<std::uint32_t, 4> emissionMesh;
+			std::array<std::uint32_t, 4> emissionMeshLayout;
 		};
-		static_assert(sizeof(GpuSimulationSettings) == 208);
+		static_assert(sizeof(GpuSimulationSettings) == 240);
+		struct GpuEmissionVertex
+		{
+			Vector3 position;
+			std::uint32_t matrixIndex;
+			std::array<std::uint32_t, 4> boneIndices;
+			Vector4 boneWeights;
+		};
+		static_assert(sizeof(GpuEmissionVertex) == 48);
+		struct GpuEmissionValidation
+		{
+			std::uint32_t invalidPosition;
+			float totalArea;
+		};
+		static_assert(sizeof(GpuEmissionValidation) == 8);
 		constexpr std::uint32_t GPU_SCHEDULER_WORDS = 9;
 
 		Vector2 splitEmissionTime(const double time) noexcept
@@ -182,6 +199,44 @@ namespace Engine
 			succeeded = buffer.finalize() && succeeded;
 		for (auto& buffer : m_gpuCurveSettings)
 			succeeded = buffer.finalize() && succeeded;
+		for (std::size_t index = 0; index < FRAME_COUNT; ++index)
+		{
+			auto& area = m_emissionAreas[index];
+			if (area.fenceValue != 0 && (!m_fence || !m_fence->waitOnCpu(area.fenceValue)
+				|| !collectEmissionErrors(static_cast<std::uint32_t>(index))))
+			{
+				LOG_ERROR("[ParticleEffect] Cannot release GPU emission validation resources.");
+				return false;
+			}
+			if (!area.readback.finalize())
+				return false;
+			area.tree.finalize();
+			if (area.uav)
+			{
+				if (!m_descriptorHeaps || !m_descriptorHeaps->resourceHeap().release(area.uav->cpu.index))
+				{
+					LOG_ERROR("[ParticleEffect] Failed to release the emission area descriptor.");
+					return false;
+				}
+				area.uav.reset();
+			}
+			area.capacity = 0;
+			area.emitters.clear();
+		}
+		for (auto& mesh : m_emissionMeshes)
+		{
+			if (!mesh->geometry->finalize())
+				return false;
+			if (mesh->srv && (!m_descriptorHeaps
+				|| !m_descriptorHeaps->resourceHeap().release(mesh->srv->cpu.index)))
+			{
+				LOG_ERROR("[ParticleEffect] Failed to release an emission geometry descriptor.");
+				return false;
+			}
+			mesh->srv.reset();
+		}
+		m_emissionInputs.clear();
+		m_emissionMeshes.clear();
 		for (auto& frame : m_sortedFrames)
 		{
 			if (!frame.upload.finalize())
@@ -375,7 +430,7 @@ namespace Engine
 		gpuScheduler.Descriptor.ShaderRegister = 5;
 		const std::array gpuSimulationParameters{ gpuSimulationConstants, gpuSimulationBuffer,
 			gpuTrailOutput, gpuTrailConstants, gpuCurveInput, gpuScheduler };
-		if (!gpuSimulation.initialize(*m_device->get(), simulationShader, gpuSimulationParameters))
+		if (!gpuSimulation.initialize(*m_device->get(), simulationShader, gpuSimulationParameters, {}, true))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to build the particle simulation compute pipeline.");
 			return false;
@@ -535,7 +590,10 @@ namespace Engine
 		m_frameUsesQuadInstanceBuffer[frameIndex] = false;
 		m_frameUsesSort[frameIndex] = false;
 		m_usedMeshes[frameIndex].clear();
+		m_emissionInputs.clear();
 		m_frameGpuEmitterIds[frameIndex].clear();
+		if (!collectEmissionErrors(frameIndex))
+			return false;
 		m_gpuEmitterDrawCount = 0;
 		++m_frameNumber;
 		auto& submissions = ParticleRenderSubmissionQueue::instance();
@@ -851,6 +909,8 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] GPU emitter frame references exceed vector capacity.");
 			return false;
 		}
+		if (!m_gpuEmitterSubmissions.empty() && !prepareEmissionMeshes(frameIndex))
+			return false;
 		DX12CommandList& commandList = m_commandLists[frameIndex];
 		DX12UploadBuffer& quadInstanceBuffer = m_quadInstanceBuffers[frameIndex];
 		const auto quadInstanceBytes = std::as_bytes(std::span<const QuadInstance>(m_quadInstances));
@@ -979,6 +1039,13 @@ namespace Engine
 				const auto endPhase = splitEmissionTime(window.endPhase);
 				const auto& settings = emitter.settings;
 				const auto wraps = static_cast<std::uint32_t>(std::min(window.wraps, GPU_MAX_CYCLE_WRAPS));
+				const auto* const emissionMesh = m_emissionInputs[emitterIndex];
+				const bool surface = emissionMesh && (settings.shape == ParticleEmissionShape::MeshSurface
+					|| settings.shape == ParticleEmissionShape::SkinnedSurface);
+				const bool skinned = settings.shape == ParticleEmissionShape::SkinnedSurface
+					|| settings.shape == ParticleEmissionShape::SkinnedVertex;
+				const auto leaves = !emissionMesh ? 0u
+					: surface ? std::bit_ceil(emissionMesh->triangleCount) : 1u;
 				const GpuSimulationSettings gpuSettings{ emitter.worldMatrix,
 					Vector4(emitter.settings.trailLifetime, emitter.settings.trailWidth, emitter.settings.trailMinDistance,
 						static_cast<float>(emitter.settings.blendMode)),
@@ -995,7 +1062,13 @@ namespace Engine
 						static_cast<std::uint32_t>(settings.bursts.size()),
 						window.initial ? (0x80000000u | settings.burstCount) : 0u },
 					emitter.motion.segmentStartOffset, emitter.motion.distance, emitter.motion.segmentDelta,
-					settings.distancePerParticle, emitter.motion.simulationVelocity, settings.inheritVelocity };
+					settings.distancePerParticle, emitter.motion.simulationVelocity, settings.inheritVelocity,
+					{ emissionMesh ? emissionMesh->srv->gpu->index : 0u,
+						emissionMesh ? m_emissionAreas[frameIndex].uav->gpu->index : 0u,
+						emissionMesh ? emissionMesh->vertexCount : 0u,
+						emissionMesh ? emissionMesh->triangleCount : 0u },
+					{ emissionMesh ? emissionMesh->matrixOffset : 0u, m_curveSnapshots[emitterIndex].poseOffset,
+						leaves, skinned ? 1u : 0u } };
 				if (!settingsUpload.write(std::as_bytes(std::span(&gpuSettings, 1)), settingsOffset)
 					|| (trails.get() && !trails.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)))
 					return false;
@@ -1034,6 +1107,31 @@ namespace Engine
 				native->SetComputeRootShaderResourceView(4,
 					m_gpuCurveSettings[frameIndex].getGpuVirtualAddress() + m_curveSnapshots[emitterIndex++].offset);
 				native->SetComputeRootUnorderedAccessView(5, scheduler.get()->GetGPUVirtualAddress());
+				if (emissionMesh)
+				{
+					auto& area = m_emissionAreas[frameIndex];
+					if (!area.tree.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+						return false;
+					D3D12_RESOURCE_BARRIER areaBarrier{};
+					areaBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+					areaBarrier.UAV.pResource = area.tree.get();
+					native->ResourceBarrier(1, &areaBarrier);
+					constexpr std::uint32_t leavesPass = 16;
+					constexpr std::uint32_t reducePass = 32;
+					native->SetComputeRoot32BitConstant(0, constants.flags[3] | leavesPass, 51);
+					native->Dispatch((leaves + 63) / 64, 1, 1);
+					native->ResourceBarrier(1, &areaBarrier);
+					for (std::uint32_t level = leaves / 2; level != 0; level /= 2)
+					{
+						const std::array parameters{ level, level };
+						native->SetComputeRoot32BitConstants(0, 2, parameters.data(), 0);
+						native->SetComputeRoot32BitConstant(0, constants.flags[3] | reducePass, 51);
+						native->Dispatch((level + 63) / 64, 1, 1);
+						native->ResourceBarrier(1, &areaBarrier);
+					}
+					native->SetComputeRoot32BitConstants(0, 2, constants.header.data(), 0);
+					native->SetComputeRoot32BitConstant(0, constants.flags[3], 51);
+				}
 				D3D12_RESOURCE_BARRIER schedulerBarrier{};
 				schedulerBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
 				schedulerBarrier.UAV.pResource = scheduler.get();
@@ -1055,6 +1153,17 @@ namespace Engine
 					native->SetComputeRoot32BitConstant(0, constants.flags[3], 51);
 				}
 				native->Dispatch((emitter.settings.maxParticles + 63) / 64, 1, 1);
+				if (emissionMesh)
+				{
+					auto& area = m_emissionAreas[frameIndex];
+					if (!area.tree.transition(commandList, D3D12_RESOURCE_STATE_COPY_SOURCE))
+						return false;
+					native->CopyBufferRegion(area.readback.get(),
+						area.emitters.size() * sizeof(GpuEmissionValidation), area.tree.get(), 0, sizeof(GpuEmissionValidation));
+					area.emitters.push_back(emitter.id);
+					if (!area.tree.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+						return false;
+				}
 				if (!particles.transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 					|| (trails.get() && !trails.transition(commandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)))
 					return false;
@@ -1194,6 +1303,18 @@ namespace Engine
 		}
 		for (const MeshData* mesh : m_usedMeshes[frameIndex])
 			succeeded = mesh->vertexBuffer->markUsed(fenceValue) && succeeded;
+		for (EmissionMesh* mesh : m_emissionInputs)
+			if (mesh)
+			{
+				succeeded = mesh->geometry->markUsed(fenceValue) && succeeded;
+				mesh->lastFenceValue = fenceValue;
+			}
+		auto& emissionArea = m_emissionAreas[frameIndex];
+		if (!emissionArea.emitters.empty())
+		{
+			succeeded = emissionArea.readback.markPending(fenceValue) && succeeded;
+			emissionArea.fenceValue = fenceValue;
+		}
 		for (const std::uint64_t id : m_frameGpuEmitterIds[frameIndex])
 		{
 			const auto state = m_gpuEmitterStates.find(id);
@@ -1623,9 +1744,12 @@ namespace Engine
 						return false;
 					}
 					needsClear = false;
-					const auto size = (state.packedCurves.size()
+					const auto baseSize = (state.packedCurves.size()
 						+ emitter.settings.emissionRateKeys.size() * GPU_RATE_KEY_WORDS
 						+ emitter.settings.bursts.size() * GPU_BURST_WORDS) * sizeof(std::uint32_t);
+					const auto poseSize = emitter.emissionPose
+						? sizeof(emitter.emissionPose->constants.boneMatrices) : 0;
+					const auto size = baseSize + poseSize;
 					if (size > (std::numeric_limits<std::uint32_t>::max)())
 					{
 						LOG_ERROR("[ParticleEffect] GPU particle input exceeds the shader address range.");
@@ -1635,7 +1759,7 @@ namespace Engine
 					m_curveSnapshotWords.insert(m_curveSnapshotWords.end(),
 						state.packedCurves.begin(), state.packedCurves.end());
 					m_curveSnapshots.push_back({ firstWord, state.packedCurves.size(),
-						size == 0 ? 0 : bytes, state.birthCurveVersion });
+						size == 0 ? 0 : bytes, state.birthCurveVersion, static_cast<std::uint32_t>(baseSize) });
 					bytes += (size + 15) & ~std::uint64_t{ 15 };
 				}
 			}
@@ -1683,6 +1807,10 @@ namespace Engine
 				emissionWords[count++] = burst.randomCount ? burst.countMax : burst.count;
 			}
 			if (count != 0 && !upload.write(std::as_bytes(std::span(emissionWords).first(count)), offset))
+				return false;
+			offset += count * sizeof(std::uint32_t);
+			if (emitter.emissionPose && !upload.write(
+				std::as_bytes(std::span(emitter.emissionPose->constants.boneMatrices)), offset))
 				return false;
 		}
 		return true;
@@ -1826,6 +1954,368 @@ namespace Engine
 		failures.erase(path);
 		ParticleRenderSubmissionQueue::instance().setResourceFailed(path, kind, false);
 		return true;
+	}
+
+	bool ParticleRenderer::collectEmissionErrors(const std::uint32_t frameIndex)
+	{
+		auto& frame = m_emissionAreas[frameIndex];
+		if (frame.fenceValue == 0 || !m_fence->isComplete(frame.fenceValue))
+			return true;
+		try
+		{
+			std::vector<GpuEmissionValidation> areas(frame.emitters.size());
+			if (!areas.empty() && !frame.readback.read(std::as_writable_bytes(std::span(areas))))
+			{
+				LOG_ERROR("[ParticleEffect] Failed to read GPU emission surface validation.");
+				return false;
+			}
+			std::unordered_set<std::uint64_t> reported;
+			for (std::size_t i = 0; i < areas.size(); ++i)
+				if ((areas[i].invalidPosition != 0 || !std::isfinite(areas[i].totalArea)
+					|| areas[i].totalArea <= 0.0f) && reported.insert(frame.emitters[i]).second)
+					LOG_ERROR("[ParticleEffect] Emitter {} has invalid or degenerate emission geometry.", frame.emitters[i]);
+			frame.emitters.clear();
+			frame.fenceValue = 0;
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[ParticleEffect] Failed to inspect GPU emission surface validation.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[ParticleEffect] GPU emission validation exceeds container capacity.");
+			return false;
+		}
+	}
+
+	bool ParticleRenderer::prepareEmissionMeshes(const std::uint32_t frameIndex)
+	{
+		auto& frame = m_emissionAreas[frameIndex];
+		if (frame.fenceValue != 0 && !m_fence->isComplete(frame.fenceValue))
+		{
+			LOG_ERROR("[ParticleEffect] Emission area buffer is still in use.");
+			return false;
+		}
+		if (!collectEmissionErrors(frameIndex))
+			return false;
+		frame.emitters.clear();
+		for (auto entry = m_emissionMeshes.begin(); entry != m_emissionMeshes.end();)
+		{
+			const auto& mesh = *entry;
+			if (mesh->source.use_count() == 1
+				&& (mesh->lastFenceValue == 0 || m_fence->isComplete(mesh->lastFenceValue)))
+			{
+				if (!mesh->geometry->finalize() || !m_descriptorHeaps->resourceHeap().release(mesh->srv->cpu.index))
+				{
+					LOG_ERROR("[ParticleEffect] Failed to release unused emission geometry.");
+					return false;
+				}
+				entry = m_emissionMeshes.erase(entry);
+			}
+			else
+				++entry;
+		}
+		std::uint32_t maxLeaves = 0;
+		std::size_t validationCount = 0;
+		try
+		{
+			m_emissionInputs.clear();
+			for (const auto& batch : m_gpuEmitterBatches)
+			for (const auto& emitter : batch.updates)
+			{
+				const auto shape = emitter.settings.shape;
+				const bool meshShape = shape == ParticleEmissionShape::MeshSurface
+					|| shape == ParticleEmissionShape::MeshVertex
+					|| shape == ParticleEmissionShape::SkinnedSurface
+					|| shape == ParticleEmissionShape::SkinnedVertex;
+				const bool spawning = emitter.emission.maySpawn(emitter.settings) || emitter.motion.distance > 0.0f;
+				if (!meshShape || !spawning)
+				{
+					m_emissionInputs.push_back(nullptr);
+					continue;
+				}
+				const bool skinned = shape == ParticleEmissionShape::SkinnedSurface
+					|| shape == ParticleEmissionShape::SkinnedVertex;
+				auto* const geometry = resolveEmissionMesh(emitter.emissionModel);
+				if (!geometry)
+				{
+					if (!skinned)
+						ParticleRenderSubmissionQueue::instance().setResourceFailed(
+							emitter.settings.emissionMeshPath, ParticleResourceKind::EmissionMesh, true);
+					return false;
+				}
+				if (skinned)
+				{
+					const auto& pose = emitter.emissionPose;
+					if (!pose || pose->skeletonGuid != geometry->source->skeletonAssetGuid
+						|| pose->jointCount == 0 || pose->jointCount > MAX_SKINNING_BONES
+						|| (geometry->hasWeights && geometry->maxBoneIndex >= pose->jointCount)
+						|| !std::all_of(pose->constants.boneMatrices.begin(), pose->constants.boneMatrices.end(),
+							[](const Matrix& matrix) { return isFinite(matrix); }))
+					{
+						LOG_ERROR("[ParticleEffect] Invalid skinning palette for the emission model.");
+						return false;
+					}
+				}
+				if (shape == ParticleEmissionShape::MeshSurface || shape == ParticleEmissionShape::SkinnedSurface)
+				{
+					if (geometry->triangleCount == 0)
+					{
+						if (!skinned && !emitter.settings.emissionMeshPath.empty())
+							ParticleRenderSubmissionQueue::instance().setResourceFailed(
+								emitter.settings.emissionMeshPath, ParticleResourceKind::EmissionMesh, true);
+						LOG_ERROR("[ParticleEffect] Emission model has no triangles.");
+						return false;
+					}
+					maxLeaves = std::max(maxLeaves, std::bit_ceil(geometry->triangleCount));
+				}
+				else
+					maxLeaves = std::max(maxLeaves, 1u);
+				if (!skinned && !emitter.settings.emissionMeshPath.empty())
+					ParticleRenderSubmissionQueue::instance().setResourceFailed(
+						emitter.settings.emissionMeshPath, ParticleResourceKind::EmissionMesh, false);
+				++validationCount;
+				m_emissionInputs.push_back(geometry);
+			}
+			frame.emitters.reserve(validationCount);
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[ParticleEffect] Failed to prepare GPU emission models.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[ParticleEffect] GPU emission model staging exceeds container capacity.");
+			return false;
+		}
+		if (maxLeaves == 0)
+			return true;
+		if (!frame.uav)
+		{
+			frame.uav = m_descriptorHeaps->resourceHeap().allocate();
+			if (!frame.uav || !frame.uav->gpu)
+			{
+				if (frame.uav)
+				{
+					if (!m_descriptorHeaps->resourceHeap().release(frame.uav->cpu.index))
+						LOG_ERROR("[ParticleEffect] Failed to release an invalid emission area descriptor.");
+					frame.uav.reset();
+				}
+				LOG_ERROR("[ParticleEffect] Failed to allocate emission area descriptor.");
+				return false;
+			}
+		}
+		if (frame.capacity < maxLeaves)
+		{
+			frame.tree.finalize();
+			frame.capacity = 0;
+			D3D12_RESOURCE_DESC description{};
+			description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			description.Width = static_cast<std::uint64_t>(maxLeaves) * 2 * sizeof(float);
+			description.Height = 1;
+			description.DepthOrArraySize = description.MipLevels = 1;
+			description.SampleDesc.Count = 1;
+			description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			if (!frame.tree.initialize(*m_device->get(), { .description = description }))
+			{
+				LOG_ERROR("[ParticleEffect] Failed to allocate GPU emission area tree.");
+				return false;
+			}
+			D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+			view.Format = DXGI_FORMAT_R32_TYPELESS;
+			view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+			view.Buffer.NumElements = maxLeaves * 2;
+			view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+			m_device->get()->CreateUnorderedAccessView(frame.tree.get(), nullptr, &view, frame.uav->cpu.native);
+			frame.capacity = maxLeaves;
+		}
+		const auto readbackBytes = static_cast<std::uint64_t>(validationCount) * sizeof(GpuEmissionValidation);
+		if (frame.readback.getSize() < readbackBytes
+			&& (!frame.readback.finalize() || !frame.readback.initialize(*m_device->get(), *m_fence, readbackBytes)))
+		{
+			LOG_ERROR("[ParticleEffect] Failed to allocate emission validation readback.");
+			return false;
+		}
+		return true;
+	}
+
+	ParticleRenderer::EmissionMesh* ParticleRenderer::resolveEmissionMesh(
+		std::shared_ptr<const ModelResource> model)
+	{
+		if (!model || !m_device || !m_device->get() || !m_fence || !m_descriptorHeaps)
+		{
+			LOG_ERROR("[ParticleEffect] Emission model or GPU device is unavailable.");
+			return nullptr;
+		}
+		for (const auto& entry : m_emissionMeshes)
+			if (entry->source == model)
+				return entry.get();
+
+		try
+		{
+			std::vector<Matrix> nodeTransforms(model->nodes.size(), Matrix::Identity);
+			for (std::size_t i = 0; i < model->nodes.size(); ++i)
+			{
+				const auto& node = model->nodes[i];
+				if (node.parentIndex >= 0 && static_cast<std::size_t>(node.parentIndex) >= i)
+				{
+					LOG_ERROR("[ParticleEffect] Emission model has an invalid node hierarchy.");
+					return nullptr;
+				}
+				nodeTransforms[i] = node.localTransform;
+				if (node.parentIndex >= 0)
+					nodeTransforms[i] *= nodeTransforms[static_cast<std::size_t>(node.parentIndex)];
+				if (!isFinite(nodeTransforms[i]))
+				{
+					LOG_ERROR("[ParticleEffect] Emission model has a non-finite node transform.");
+					return nullptr;
+				}
+			}
+			std::vector<GpuEmissionVertex> vertices;
+			std::vector<std::uint32_t> indices;
+			std::vector<Matrix> transforms;
+			auto result = std::make_unique<EmissionMesh>();
+			result->source = std::move(model);
+			if (result->source->meshes.size() > MAX_RENDER_VERTICES)
+			{
+				LOG_ERROR("[ParticleEffect] Emission model exceeds the mesh limit.");
+				return nullptr;
+			}
+			for (std::size_t meshIndex = 0; meshIndex < result->source->meshes.size(); ++meshIndex)
+			{
+				const auto& mesh = result->source->meshes[meshIndex];
+				if (mesh.vertices.size() > MAX_RENDER_VERTICES - vertices.size())
+				{
+					LOG_ERROR("[ParticleEffect] Emission model exceeds the vertex limit.");
+					return nullptr;
+				}
+				const auto baseVertex = static_cast<std::uint32_t>(vertices.size());
+				Matrix transform = Matrix::Identity;
+				if (!mesh.verticesInModelSpace)
+					for (std::size_t i = 0; i < result->source->nodes.size(); ++i)
+						if (std::find(result->source->nodes[i].meshIndices.begin(),
+							result->source->nodes[i].meshIndices.end(), meshIndex)
+							!= result->source->nodes[i].meshIndices.end())
+						{
+							transform = nodeTransforms[i];
+							break;
+						}
+				const auto matrixIndex = static_cast<std::uint32_t>(transforms.size());
+				transforms.push_back(transform);
+				for (const auto& vertex : mesh.vertices)
+				{
+					const auto& weights = vertex.boneWeights;
+					if (!isFinite(vertex.position) || !isFinite(weights)
+						|| weights.x < 0.0f || weights.y < 0.0f || weights.z < 0.0f || weights.w < 0.0f
+						|| !std::isfinite(weights.x + weights.y + weights.z + weights.w))
+					{
+						LOG_ERROR("[ParticleEffect] Emission model contains invalid vertex data.");
+						return nullptr;
+					}
+					const std::array<float, 4> components{ weights.x, weights.y, weights.z, weights.w };
+					const bool usesWeights = weights.x + weights.y + weights.z + weights.w > 0.00001f;
+					std::array<std::uint32_t, 4> bones{};
+					for (std::size_t i = 0; i < bones.size(); ++i)
+					{
+						bones[i] = vertex.boneIndices[i];
+						if (usesWeights && components[i] > 0.0f)
+						{
+							result->hasWeights = true;
+							result->maxBoneIndex = std::max(result->maxBoneIndex, bones[i]);
+						}
+					}
+					vertices.push_back({ vertex.position, matrixIndex, bones, weights });
+				}
+				const auto appendRange = [&](const std::size_t start, const std::size_t count)
+					{
+						if (count % 3 != 0 || start > mesh.indices.size() || count > mesh.indices.size() - start
+							|| count > MAX_RENDER_VERTICES * 3 - indices.size())
+							return false;
+						for (std::size_t i = start; i < start + count; ++i)
+						{
+							if (mesh.indices[i] >= mesh.vertices.size())
+								return false;
+							indices.push_back(baseVertex + mesh.indices[i]);
+						}
+						return true;
+					};
+				if (mesh.subMeshes.empty())
+				{
+					if (!appendRange(0, mesh.indices.size()))
+					{
+						LOG_ERROR("[ParticleEffect] Emission model contains invalid triangle indices.");
+						return nullptr;
+					}
+				}
+				else
+					for (const auto& subMesh : mesh.subMeshes)
+						if (!appendRange(subMesh.indexStart, subMesh.indexCount))
+						{
+							LOG_ERROR("[ParticleEffect] Emission model contains an invalid submesh.");
+							return nullptr;
+						}
+			}
+			if (vertices.empty())
+			{
+				LOG_ERROR("[ParticleEffect] Emission model has no vertices.");
+				return nullptr;
+			}
+			const auto vertexBytes = std::as_bytes(std::span<const GpuEmissionVertex>(vertices));
+			const auto indexBytes = std::as_bytes(std::span<const std::uint32_t>(indices));
+			const auto matrixBytes = std::as_bytes(std::span<const Matrix>(transforms));
+			const auto matrixOffset = vertexBytes.size() + indexBytes.size();
+			const auto totalBytes = matrixOffset + matrixBytes.size();
+			if (totalBytes > (std::numeric_limits<std::uint32_t>::max)())
+			{
+				LOG_ERROR("[ParticleEffect] Emission model exceeds the GPU address range.");
+				return nullptr;
+			}
+			result->vertexCount = static_cast<std::uint32_t>(vertices.size());
+			result->triangleCount = static_cast<std::uint32_t>(indices.size() / 3);
+			result->matrixOffset = static_cast<std::uint32_t>(matrixOffset);
+			result->geometry = std::make_unique<DX12UploadBuffer>();
+			if (!result->geometry->initialize(*m_device->get(), *m_fence, totalBytes)
+				|| !result->geometry->write(vertexBytes)
+				|| (!indexBytes.empty() && !result->geometry->write(indexBytes, vertexBytes.size()))
+				|| !result->geometry->write(matrixBytes, matrixOffset))
+			{
+				LOG_ERROR("[ParticleEffect] Failed to upload emission model geometry.");
+				return nullptr;
+			}
+			m_emissionMeshes.reserve(m_emissionMeshes.size() + 1);
+			result->srv = m_descriptorHeaps->resourceHeap().allocate();
+			if (!result->srv || !result->srv->gpu)
+			{
+				if (result->srv)
+					if (!m_descriptorHeaps->resourceHeap().release(result->srv->cpu.index))
+						LOG_ERROR("[ParticleEffect] Failed to release an invalid emission geometry descriptor.");
+				LOG_ERROR("[ParticleEffect] Failed to allocate emission geometry descriptor.");
+				return nullptr;
+			}
+			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+			view.Format = DXGI_FORMAT_R32_TYPELESS;
+			view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+			view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			view.Buffer.NumElements = static_cast<UINT>(totalBytes / sizeof(std::uint32_t));
+			view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+			m_device->get()->CreateShaderResourceView(result->geometry->get(), &view, result->srv->cpu.native);
+			m_emissionMeshes.push_back(std::move(result));
+			return m_emissionMeshes.back().get();
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[ParticleEffect] Failed to allocate emission model geometry.");
+			return nullptr;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[ParticleEffect] Emission model geometry exceeds container capacity.");
+			return nullptr;
+		}
 	}
 
 	const ParticleRenderer::MeshData* ParticleRenderer::resolveMesh(const std::filesystem::path& path)
