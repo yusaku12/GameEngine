@@ -474,8 +474,6 @@ namespace Engine
 		ShaderID m_debugPixelShaderID = 0;                                                                //!< Debug Primitive Pixel Shader ID
 		ShaderID m_particleVertexShaderID = 0;                                                            //!< Particle billboard vertex shader ID.
 		ShaderID m_particlePixelShaderID = 0;                                                             //!< Particle billboard pixel shader ID.
-		ShaderID m_particleGpuVertexShaderID = 0;
-		ShaderID m_particleGpuPixelShaderID = 0;
 		ShaderID m_particleSimulationShaderID = 0;
 		ShaderID m_particleCompactionShaderID = 0;
 		ShaderID m_particleSortShaderID = 0;

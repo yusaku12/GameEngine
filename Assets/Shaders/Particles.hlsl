@@ -729,18 +729,6 @@ void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 }
 
-cbuffer GpuParticleView : register(b6)
-{
-    row_major float4x4 gpuWorld;
-};
-
-cbuffer GpuParticleDraw : register(b7)
-{
-    uint4 gpuDrawHeader;
-    float4 gpuCameraRightWorldScale;
-    float4 gpuCameraUp;
-};
-
 StructuredBuffer<GpuParticleState> gpuParticles : register(t6);
 
 cbuffer GpuParticleCompaction : register(b8)
@@ -748,7 +736,7 @@ cbuffer GpuParticleCompaction : register(b8)
     uint compactParticleLimit;
 };
 
-// D3D12_DRAW_ARGUMENTS followed by uint slot indices, used by ExecuteIndirect and vsGpu.
+// D3D12_DRAW_ARGUMENTS followed by compacted particle slot indices.
 RWByteAddressBuffer compactOutput : register(u1);
 ByteAddressBuffer compactDrawData : register(t8);
 static const uint drawArgumentBytes = 16;
@@ -821,47 +809,6 @@ struct PixelInput
     float frameBlend : TEXCOORD4;
 };
 
-PixelInput vsGpu(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
-{
-    static const float2 corners[6] = {
-        float2(-0.5f, -0.5f), float2(-0.5f, 0.5f), float2(0.5f, 0.5f),
-        float2(-0.5f, -0.5f), float2(0.5f, 0.5f), float2(0.5f, -0.5f)
-    };
-    PixelInput output = (PixelInput)0;
-    const uint slot = compactDrawData.Load(drawArgumentBytes + instanceId * 4u);
-    const GpuParticleState particle = gpuParticles[slot];
-    if (!all(particle.evaluatedSize.xyz > 0) || !all(isfinite(particle.evaluatedSize.xyz))
-        || particle.evaluatedColor.a <= 0 || !all(isfinite(particle.evaluatedColor)))
-        return output;
-    const float life = particle.velocityLifetime.w;
-    const float normalizedAge = saturate(particle.positionAge.w / life);
-    const float2 corner = corners[vertexId % 6];
-    const float cosine = cos(particle.sizeRotation.z);
-    const float sine = sin(particle.sizeRotation.z);
-    const float2 scaledCorner = corner * particle.evaluatedSize.yz;
-    const float2 rotated = float2(scaledCorner.x * cosine - scaledCorner.y * sine,
-        scaledCorner.x * sine + scaledCorner.y * cosine);
-    float3 center = particle.positionAge.xyz;
-    if (gpuDrawHeader.y != 0)
-        center = mul(float4(center, 1.0f), gpuWorld).xyz;
-    const float size = particle.evaluatedSize.x
-        * (gpuDrawHeader.y != 0 ? gpuCameraRightWorldScale.w : 1.0f);
-    const float3 position = center + (gpuCameraRightWorldScale.xyz * rotated.x
-        + gpuCameraUp.xyz * rotated.y) * size;
-    output.position = mul(float4(position, 1.0f), viewProjection);
-    output.color = particle.evaluatedColor;
-    const uint frameCount = gpuDrawHeader.z * gpuDrawHeader.w;
-    const uint frame = min((uint)(normalizedAge * frameCount), frameCount - 1);
-    const float2 cell = float2(1.0f / gpuDrawHeader.z, 1.0f / gpuDrawHeader.w);
-    const float2 cellOrigin = float2(frame % gpuDrawHeader.z, frame / gpuDrawHeader.z) * cell;
-    output.uv = corner + 0.5f;
-    output.uvBounds = float4(cellOrigin, cellOrigin + cell);
-    output.uvOffset = 0.0f;
-    output.nextUvBounds = output.uvBounds;
-    output.frameBlend = 0.0f;
-    return output;
-}
-
 struct MeshVertexInput
 {
     float3 position : POSITION;
@@ -876,27 +823,6 @@ struct MeshVertexInput
     float4 nextUvBounds : TEXCOORD3;
     float frameBlend : TEXCOORD4;
 };
-
-float4 psGpu(PixelInput input) : SV_TARGET
-{
-    SamplerState particleSampler = SamplerDescriptorHeap[particleSamplerDescriptorIndex];
-    Texture2D particleTexture = ResourceDescriptorHeap[NonUniformResourceIndex(particleTextureDescriptorIndex)];
-    const uint kind = appearance & 255;
-    const uint blendMode = (appearance >> 8) & 255;
-    float4 color = input.color;
-    if (kind == 1)
-        color *= particleTexture.Sample(particleSampler, input.uvBounds.xy + input.uv * (input.uvBounds.zw - input.uvBounds.xy));
-    else
-    {
-        const float2 centeredUv = input.uv * 2.0f - 1.0f;
-        color.a *= 1.0f - smoothstep(0.35f, 1.0f, length(centeredUv));
-    }
-    if (blendMode == 2 || blendMode == 4)
-        color.rgb *= color.a;
-    else if (blendMode == 3)
-        color.rgb = lerp(1.0f, color.rgb, color.a);
-    return color;
-}
 
 PixelInput expandQuad(uint vertexId, QuadInstance instance)
 {

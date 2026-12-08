@@ -49,8 +49,7 @@ namespace Engine
 		bool finalize();
 		/** @brief Rebuilds the forward and deferred transparent pipelines transactionally. */
 		bool rebuildPipeline(const DX12Shader& vertexShader,
-			const DX12Shader& pixelShader, const DX12Shader& gpuVertexShader,
-			const DX12Shader& gpuPixelShader, const DX12Shader& simulationShader,
+			const DX12Shader& pixelShader, const DX12Shader& simulationShader,
 			const DX12Shader& compactionShader, const DX12Shader& sortShader,
 			const DX12Shader& sortedVertexShader, const DX12Shader& sortedPixelShader);
 		/** @brief Records the current particle snapshot into the selected scene color target. */
@@ -228,11 +227,8 @@ namespace Engine
 		static constexpr std::size_t BLEND_MODE_COUNT = 5;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardPipelines;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredPipelines;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardGpuPipelines;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredGpuPipelines;
 		DX12ComputePipeline m_gpuSimulationPipeline;
 		DX12ComputePipeline m_gpuCompactionPipeline;
-		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_gpuDrawSignature;
 		std::array<DX12CommandList, FRAME_COUNT> m_commandLists;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_quadInstanceBuffers;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_gpuSimulationSettings;

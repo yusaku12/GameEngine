@@ -492,16 +492,10 @@ namespace Engine
 		particleShaderDesc.sourcePath = "Assets/Shaders/Particles.hlsl";
 		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_vsMain_vs.cso";
 		m_particleVertexShaderID = m_shaderManager.registerShader(particleShaderDesc);
-		particleShaderDesc.entryPoint = "vsGpu";
-		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_vsGpu_vs.cso";
-		m_particleGpuVertexShaderID = m_shaderManager.registerShader(particleShaderDesc);
 		particleShaderDesc.stage = ShaderStage::Pixel;
 		particleShaderDesc.entryPoint = "psMain";
 		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_psMain_ps.cso";
 		m_particlePixelShaderID = m_shaderManager.registerShader(particleShaderDesc);
-		particleShaderDesc.entryPoint = "psGpu";
-		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_psGpu_ps.cso";
-		m_particleGpuPixelShaderID = m_shaderManager.registerShader(particleShaderDesc);
 		particleShaderDesc.entryPoint = "csSimulate";
 		particleShaderDesc.stage = ShaderStage::Compute;
 		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_csSimulate_cs.cso";
@@ -756,8 +750,6 @@ namespace Engine
 		m_debugPixelShaderID = 0;
 		m_particleVertexShaderID = 0;
 		m_particlePixelShaderID = 0;
-		m_particleGpuVertexShaderID = 0;
-		m_particleGpuPixelShaderID = 0;
 		m_particleSimulationShaderID = 0;
 		m_particleCompactionShaderID = 0;
 		m_particleSortShaderID = 0;
@@ -2253,8 +2245,6 @@ namespace Engine
 		const auto debugPixelShader = m_shaderManager.get(m_debugPixelShaderID);
 		const auto particleVertexShader = m_shaderManager.get(m_particleVertexShaderID);
 		const auto particlePixelShader = m_shaderManager.get(m_particlePixelShaderID);
-		const auto particleGpuVertexShader = m_shaderManager.get(m_particleGpuVertexShaderID);
-		const auto particleGpuPixelShader = m_shaderManager.get(m_particleGpuPixelShaderID);
 		const auto particleSimulationShader = m_shaderManager.get(m_particleSimulationShaderID);
 		const auto particleCompactionShader = m_shaderManager.get(m_particleCompactionShaderID);
 		const auto particleSortShader = m_shaderManager.get(m_particleSortShaderID);
@@ -2268,7 +2258,7 @@ namespace Engine
 			|| !postProcessVertexShader || !postProcessToneMappingShader || !postProcessOutputShader
 			|| !debugVertexShader || !debugShapeVertexShader || !debugPixelShader
 			|| !particleVertexShader || !particlePixelShader
-			|| !particleGpuVertexShader || !particleGpuPixelShader || !particleSimulationShader || !particleCompactionShader
+			|| !particleSimulationShader || !particleCompactionShader
 			|| !particleSortShader || !particleSortedVertexShader || !particleSortedPixelShader
 			|| !hizShader || !occlusionShader
 			|| !modelVertexShader->isCompiled() || !skinningComputeShader->isCompiled() || !modelPixelShader->isCompiled()
@@ -2281,8 +2271,7 @@ namespace Engine
 			|| !postProcessOutputShader->isCompiled()
 			|| !debugVertexShader->isCompiled() || !debugShapeVertexShader->isCompiled() || !debugPixelShader->isCompiled()
 			|| !particleVertexShader->isCompiled()
-			|| !particlePixelShader->isCompiled() || !particleGpuVertexShader->isCompiled()
-			|| !particleGpuPixelShader->isCompiled() || !particleSimulationShader->isCompiled()
+			|| !particlePixelShader->isCompiled() || !particleSimulationShader->isCompiled()
 			|| !particleCompactionShader->isCompiled()
 			|| !particleSortShader->isCompiled() || !particleSortedVertexShader->isCompiled()
 			|| !particleSortedPixelShader->isCompiled()
@@ -2441,7 +2430,7 @@ namespace Engine
 			|| !m_materialGpuCache.rebuildAll()
 			|| !m_particleRenderer.rebuildPipeline(
 				*particleVertexShader, *particlePixelShader,
-				*particleGpuVertexShader, *particleGpuPixelShader, *particleSimulationShader, *particleCompactionShader,
+				*particleSimulationShader, *particleCompactionShader,
 				*particleSortShader, *particleSortedVertexShader, *particleSortedPixelShader)
 			|| !m_postProcess.rebuild(postProcessVertexShader, postProcessToneMappingShader, postProcessOutputShader,
 				postProcessBuiltins, postProcessBloom, lightShaftsComputeShader, lightShaftsFallbackShader,

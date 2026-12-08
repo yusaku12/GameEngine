@@ -38,7 +38,7 @@ namespace
 		DX12Fence fence;
 		DX12ShaderVisibleDescriptorHeaps heaps;
 		ParticleRenderer renderer;
-		std::array<DX12Shader, 9> shaders;
+		std::array<DX12Shader, 7> shaders;
 		ComPtr<ID3D12DescriptorHeap> rtvHeap;
 		ComPtr<ID3D12DescriptorHeap> dsvHeap;
 		ComPtr<ID3D12Resource> color;
@@ -69,8 +69,6 @@ namespace
 			const std::array paths{
 				"Assets\\Shaders\\Compiled\\Particles_vsMain_vs.cso",
 				"Assets\\Shaders\\Compiled\\Particles_psMain_ps.cso",
-				"Assets\\Shaders\\Compiled\\Particles_vsGpu_vs.cso",
-				"Assets\\Shaders\\Compiled\\Particles_psGpu_ps.cso",
 				"Assets\\Shaders\\Compiled\\Particles_csSimulate_cs.cso",
 				"Assets\\Shaders\\Compiled\\Particles_csCompact_cs.cso",
 				"Assets\\Shaders\\Compiled\\Particles_csSortParticles_cs.cso",
@@ -80,7 +78,7 @@ namespace
 			for (std::size_t index = 0; index < shaders.size(); ++index)
 				require(shaders[index].load({ paths[index] }), "particle shader loading failed");
 			require(renderer.rebuildPipeline(shaders[0], shaders[1], shaders[2], shaders[3], shaders[4],
-				shaders[5], shaders[6], shaders[7], shaders[8]), "particle pipeline initialization failed");
+				shaders[5], shaders[6]), "particle pipeline initialization failed");
 
 			D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 			heapDesc.NumDescriptors = 1;

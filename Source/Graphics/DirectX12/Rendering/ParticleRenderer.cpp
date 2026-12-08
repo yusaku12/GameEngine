@@ -73,14 +73,6 @@ namespace Engine
 		};
 		static_assert(sizeof(GpuSimulationConstants) == 13 * 16);
 
-		struct GpuParticleDrawConstants
-		{
-			std::array<std::uint32_t, 4> header;
-			Vector4 cameraRightWorldScale;
-			Vector4 cameraUp;
-		};
-		static_assert(sizeof(GpuParticleDrawConstants) == 12 * sizeof(std::uint32_t));
-
 		struct GpuParticleState
 		{
 			Vector4 positionAge;
@@ -146,19 +138,6 @@ namespace Engine
 		m_device = &device;
 		m_fence = &fence;
 		m_descriptorHeaps = &descriptorHeaps;
-		D3D12_INDIRECT_ARGUMENT_DESC argument{};
-		argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
-		const D3D12_COMMAND_SIGNATURE_DESC signature{
-			sizeof(D3D12_DRAW_ARGUMENTS), 1, &argument, 0 };
-		const HRESULT result = device.get()->CreateCommandSignature(&signature, nullptr,
-			IID_PPV_ARGS(&m_gpuDrawSignature));
-		if (FAILED(result))
-		{
-			LOG_ERROR("[ParticleEffect] Failed to create the indirect draw signature (HRESULT: 0x{:08X}).",
-				static_cast<unsigned long>(result));
-			static_cast<void>(finalize());
-			return false;
-		}
 		m_quadInstanceCapacities.fill(0);
 		m_frameRecorded.fill(false);
 		m_frameUsesQuadInstanceBuffer.fill(false);
@@ -255,10 +234,6 @@ namespace Engine
 			pipeline.finalize();
 		for (auto& pipeline : m_deferredPipelines)
 			pipeline.finalize();
-		for (auto& pipeline : m_forwardGpuPipelines)
-			pipeline.finalize();
-		for (auto& pipeline : m_deferredGpuPipelines)
-			pipeline.finalize();
 		m_gpuSimulationPipeline.finalize();
 		m_gpuCompactionPipeline.finalize();
 		m_sortPipeline.finalize();
@@ -278,7 +253,6 @@ namespace Engine
 			m_particleSamplerIndex = 0;
 		}
 		m_sortedStaging = {};
-		m_gpuDrawSignature.Reset();
 		m_gpuEmitterStates.clear();
 		m_curveBirthScratch.clear();
 		m_curveSnapshotWords.clear();
@@ -317,7 +291,6 @@ namespace Engine
 
 	bool ParticleRenderer::rebuildPipeline(const DX12Shader& vertexShader,
 		const DX12Shader& pixelShader,
-		const DX12Shader& gpuVertexShader, const DX12Shader& gpuPixelShader,
 		const DX12Shader& simulationShader, const DX12Shader& compactionShader,
 		const DX12Shader& sortShader, const DX12Shader& sortedVertexShader, const DX12Shader& sortedPixelShader)
 	{
@@ -379,29 +352,8 @@ namespace Engine
 		gpuParticleBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		gpuParticleBuffer.Descriptor.ShaderRegister = 6;
 		gpuParticleBuffer.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		D3D12_ROOT_PARAMETER gpuWorldConstants{};
-		gpuWorldConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		gpuWorldConstants.Constants = { 6, 0, 16 };
-		gpuWorldConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		D3D12_ROOT_PARAMETER gpuDrawConstants{};
-		gpuDrawConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		gpuDrawConstants.Constants = { 7, 0, 12 };
-		gpuDrawConstants.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-		D3D12_ROOT_PARAMETER gpuDrawData = gpuParticleBuffer;
-		gpuDrawData.Descriptor.ShaderRegister = 8;
-		const std::array gpuRootParameters{
-			viewProjectionConstants, appearanceConstants, gpuParticleBuffer,
-			gpuWorldConstants, gpuDrawConstants, gpuDrawData };
-		DX12GraphicsPipelineConfig gpuConfig = config;
-		gpuConfig.vertexShader = &gpuVertexShader;
-		gpuConfig.pixelShader = &gpuPixelShader;
-		gpuConfig.inputLayout = {};
-		gpuConfig.rootParameters = gpuRootParameters;
-
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> forward;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> deferred;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> forwardGpu;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> deferredGpu;
 		DX12ComputePipeline gpuSimulation;
 		const D3D12_ROOT_PARAMETER gpuSimulationConstants{
 			.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -521,10 +473,6 @@ namespace Engine
 		forwardConfig.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		DX12GraphicsPipelineConfig deferredConfig = config;
 		deferredConfig.renderTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		DX12GraphicsPipelineConfig forwardGpuConfig = gpuConfig;
-		forwardGpuConfig.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-		DX12GraphicsPipelineConfig deferredGpuConfig = gpuConfig;
-		deferredGpuConfig.renderTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		for (std::size_t index = 0; index < BLEND_MODE_COUNT; ++index)
 		{
 			const auto mode = static_cast<ParticleBlendMode>(index);
@@ -548,16 +496,8 @@ namespace Engine
 			deferredConfig.enableAdditiveBlend = forwardConfig.enableAdditiveBlend;
 			deferredConfig.overrideBlend = forwardConfig.overrideBlend;
 			deferredConfig.blendOverride = forwardConfig.blendOverride;
-			forwardGpuConfig.enableAdditiveBlend = forwardConfig.enableAdditiveBlend;
-			forwardGpuConfig.overrideBlend = forwardConfig.overrideBlend;
-			forwardGpuConfig.blendOverride = forwardConfig.blendOverride;
-			deferredGpuConfig.enableAdditiveBlend = deferredConfig.enableAdditiveBlend;
-			deferredGpuConfig.overrideBlend = deferredConfig.overrideBlend;
-			deferredGpuConfig.blendOverride = deferredConfig.blendOverride;
 			if (!forward[index].initialize(*m_device->get(), forwardConfig)
-				|| !deferred[index].initialize(*m_device->get(), deferredConfig)
-				|| !forwardGpu[index].initialize(*m_device->get(), forwardGpuConfig)
-				|| !deferredGpu[index].initialize(*m_device->get(), deferredGpuConfig))
+				|| !deferred[index].initialize(*m_device->get(), deferredConfig))
 			{
 				LOG_ERROR("[ParticleEffect] Failed to build particle graphics pipelines for blend mode {}.", index);
 				return false;
@@ -567,8 +507,6 @@ namespace Engine
 		{
 			m_forwardPipelines[index].swap(forward[index]);
 			m_deferredPipelines[index].swap(deferred[index]);
-			m_forwardGpuPipelines[index].swap(forwardGpu[index]);
-			m_deferredGpuPipelines[index].swap(deferredGpu[index]);
 		}
 		m_gpuSimulationPipeline.swap(gpuSimulation);
 		m_gpuCompactionPipeline.swap(gpuCompaction);
@@ -1212,56 +1150,6 @@ namespace Engine
 					+ static_cast<std::uint64_t>(batch.firstInstance) * sizeof(QuadInstance);
 				native->SetGraphicsRootShaderResourceView(6, instanceAddress);
 				native->DrawInstanced(QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0);
-			}
-			if (enabled)
-			{
-				const DX12GraphicsPipeline* boundGpuPipeline = nullptr;
-				for (const ParticleGpuEmitterSubmission& emitter : m_visibleGpuEmitters)
-				{
-					const GpuEmitterBuffers& buffers = *m_gpuEmitterStates.at(emitter.id)->buffers;
-					std::uint32_t texture = whiteInfo->srvIndex;
-					if (!resolveTexture(emitter.settings.texturePath, TextureColorSpace::SRGB, texture))
-						continue;
-					const std::size_t blendIndex = static_cast<std::size_t>(emitter.settings.blendMode);
-					const DX12GraphicsPipeline* const pipeline = targetFormat == DXGI_FORMAT_R16G16B16A16_FLOAT
-						? &m_deferredGpuPipelines[blendIndex] : &m_forwardGpuPipelines[blendIndex];
-					if (pipeline != boundGpuPipeline)
-					{
-						if (!pipeline->bind(commandList))
-							return false;
-						native->SetGraphicsRoot32BitConstants(0, 16, &viewProjection._11, 0);
-						boundGpuPipeline = pipeline;
-					}
-					const std::uint32_t appearance = (emitter.settings.texturePath.empty() ? 0u : 1u)
-						| (static_cast<std::uint32_t>(emitter.settings.blendMode) << 8);
-					const auto& world = emitter.worldMatrix;
-					const Vector3 scaleX(world._11, world._12, world._13);
-					const Vector3 scaleY(world._21, world._22, world._23);
-					const Vector3 scaleZ(world._31, world._32, world._33);
-					const float worldScale = std::max({ scaleX.Length(), scaleY.Length(), scaleZ.Length() });
-					if (!std::isfinite(worldScale))
-					{
-						LOG_ERROR("[ParticleEffect] GPU emitter world scale is invalid.");
-						return false;
-					}
-					const GpuParticleDrawConstants drawConstants{
-						{ 0u, emitter.settings.localSpace ? 1u : 0u, emitter.settings.flipbookColumns,
-							emitter.settings.flipbookRows },
-						Vector4(right.x, right.y, right.z, worldScale),
-						Vector4(up.x, up.y, up.z, 0.0f),
-					};
-					const std::array appearanceConstants{ appearance, m_particleSamplerIndex, texture,
-						whiteInfo->srvIndex, whiteInfo->srvIndex, whiteInfo->srvIndex,
-						whiteInfo->srvIndex, whiteInfo->srvIndex };
-					native->SetGraphicsRoot32BitConstants(1, static_cast<UINT>(appearanceConstants.size()),
-						appearanceConstants.data(), 0);
-					native->SetGraphicsRootShaderResourceView(2, buffers.particles.get()->GetGPUVirtualAddress());
-					native->SetGraphicsRoot32BitConstants(3, 16, &emitter.worldMatrix._11, 0);
-					native->SetGraphicsRoot32BitConstants(4, 12, &drawConstants, 0);
-					native->SetGraphicsRootShaderResourceView(5, buffers.drawData.get()->GetGPUVirtualAddress());
-					native->ExecuteIndirect(m_gpuDrawSignature.Get(), 1, buffers.drawData.get(), 0, nullptr, 0);
-					++m_gpuEmitterDrawCount;
-				}
 			}
 		}
 		if (usesSoftParticles)
