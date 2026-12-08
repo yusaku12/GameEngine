@@ -485,7 +485,8 @@ namespace Engine
 			return false;
 		}
 		if ((settings.shape != ParticleEmissionShape::Sphere && settings.shape != ParticleEmissionShape::Box
-			&& settings.shape != ParticleEmissionShape::Disk)
+			&& settings.shape != ParticleEmissionShape::Disk && settings.shape != ParticleEmissionShape::Cone)
+			|| !std::isfinite(settings.coneHeight) || settings.coneHeight < 0.0f || settings.coneHeight > 10000.0f
 			|| !isFinite(settings.boxExtents)
 			|| settings.boxExtents.x < 0.0f || settings.boxExtents.x > 10000.0f
 			|| settings.boxExtents.y < 0.0f || settings.boxExtents.y > 10000.0f
@@ -969,7 +970,7 @@ namespace Engine
 			emissionRateVector, static_cast<std::uint8_t>(m_settings.flipbookPlayback),
 			m_settings.flipbookFramesPerSecond, m_settings.flipbookLoopCount,
 			m_settings.flipbookRandomStartFrame, m_settings.flipbookFrameBlending, flipbookFrameVector,
-			LEGACY_GPU_BACKEND);
+			LEGACY_GPU_BACKEND, m_settings.coneHeight);
 		Serialization::FinishParticleEffectComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -1081,6 +1082,7 @@ namespace Engine
 			return false;
 		}
 		settings.shape = static_cast<ParticleEmissionShape>(source->emission_shape());
+		settings.coneHeight = source->cone_height();
 		settings.boxExtents = Vector3(extents->x(), extents->y(), extents->z());
 		if (bursts)
 			for (const auto* burst : *bursts)
@@ -2239,7 +2241,7 @@ namespace Engine
 		changed |= ImGui::DragFloatRange2("Lifetime", &value.lifetimeMin, &value.lifetimeMax,
 			0.01f, 0.01f, 3600.0f, "%.2f");
 		int shape = static_cast<int>(value.shape);
-		if (ImGui::Combo("Emission Shape", &shape, "Sphere\0Box\0Disk\0"))
+		if (ImGui::Combo("Emission Shape", &shape, "Sphere\0Box\0Disk\0Cone\0"))
 		{
 			value.shape = static_cast<ParticleEmissionShape>(shape);
 			changed = true;
@@ -2248,6 +2250,8 @@ namespace Engine
 			changed |= ImGui::DragFloat3("Box Half Extents", &value.boxExtents.x, 0.01f, 0.0f, 10000.0f);
 		else
 			changed |= ImGui::DragFloat("Shape Radius", &value.shapeRadius, 0.01f, 0.0f, 10000.0f);
+		if (value.shape == ParticleEmissionShape::Cone)
+			changed |= ImGui::DragFloat("Cone Height", &value.coneHeight, 0.01f, 0.0f, 10000.0f);
 		changed |= ImGui::DragFloat3("Direction", &value.direction.x, 0.01f, -1.0f, 1.0f);
 		changed |= ImGui::SliderFloat("Spread Angle", &value.spreadAngleDegrees, 0.0f, 180.0f);
 		changed |= ImGui::DragFloatRange2("Speed", &value.speedMin, &value.speedMax,

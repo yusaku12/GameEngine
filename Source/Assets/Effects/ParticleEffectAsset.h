@@ -17,7 +17,7 @@ namespace Engine
 	}
 
 	/** @brief Local-space volume from which particle positions are sampled. */
-	enum class ParticleEmissionShape : std::uint8_t { Sphere, Box, Disk };
+	enum class ParticleEmissionShape : std::uint8_t { Sphere, Box, Disk, Cone };
 
 	/** @brief World-space orientation of a particle billboard. */
 	enum class ParticleOrientation : std::uint8_t { Camera, Velocity, Axis, Horizontal, Direction, Stretched };
@@ -122,6 +122,7 @@ namespace Engine
 		bool flipbookFrameBlending = false;
 		std::vector<ParticleFlipbookFrame> flipbookFrames; //!< Custom sequence; frame durations are in seconds.
 		ParticleEmissionShape shape = ParticleEmissionShape::Sphere; //!< Spawn volume in emitter-local space.
+		float coneHeight = 1.0f; //!< Cone height along local +Y; shapeRadius is the base radius.
 		Vector3 boxExtents = Vector3::One; //!< Box half-extents in emitter-local units.
 		std::vector<ParticleBurst> bursts; //!< Additional bursts, repeated each positive-duration loop.
 		ParticleLifetimeCurves curves; //!< Curves copied into each particle's immutable birth snapshot.

@@ -1009,7 +1009,8 @@ namespace Engine
 						emitter.settings.shapeRadius,
 						emitter.settings.spreadAngleDegrees * (PARTICLE_PI / 180.0f)),
 					static_cast<std::uint32_t>(emitter.settings.shape),
-					emitter.settings.boxExtents,
+					emitter.settings.shape == ParticleEmissionShape::Cone
+						? Vector3(0.0f, emitter.settings.coneHeight, 0.0f) : emitter.settings.boxExtents,
 					Vector4(emitter.settings.direction.x, emitter.settings.direction.y,
 						emitter.settings.direction.z, 0.0f),
 					Vector4(emitter.settings.gravity.x, emitter.settings.gravity.y,

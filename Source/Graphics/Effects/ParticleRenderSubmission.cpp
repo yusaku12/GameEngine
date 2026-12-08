@@ -177,6 +177,7 @@ namespace Engine
 				return false;
 			}
 			const double shapeExtent = std::max({ static_cast<double>(std::abs(settings.shapeRadius)),
+				static_cast<double>(std::abs(settings.coneHeight)),
 				static_cast<double>(std::abs(settings.boxExtents.x)), static_cast<double>(std::abs(settings.boxExtents.y)),
 				static_cast<double>(std::abs(settings.boxExtents.z)) });
 			const double matrixExtent = std::max({ std::abs(static_cast<double>(emitter.worldMatrix._11)),

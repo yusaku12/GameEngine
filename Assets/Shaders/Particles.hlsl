@@ -602,6 +602,13 @@ void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
         else if (simulationShape == 1)
             position = (float3(randomUnit(randomState), randomUnit(randomState), randomUnit(randomState))
                 * 2.0f - 1.0f) * simulationBoxExtents;
+        else if (simulationShape == 3)
+        {
+            const float fraction = pow(randomUnit(randomState), 1.0f / 3.0f);
+            const float angle = randomUnit(randomState) * 6.28318530718f;
+            const float radius = simulationSpeedShape.z * fraction * sqrt(randomUnit(randomState));
+            position = float3(cos(angle) * radius, simulationBoxExtents.y * fraction, sin(angle) * radius);
+        }
         else
         {
             const float angle = randomUnit(randomState) * 6.28318530718f;

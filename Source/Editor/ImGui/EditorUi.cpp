@@ -126,14 +126,18 @@ namespace Engine
 					if ((i & 4) == 0) line(p, p + Vector3(0, 0, 2 * settings.boxExtents.z), shapeColor);
 				}
 			}
-			if (settings.shape == ParticleEmissionShape::Disk)
+			if (settings.shape == ParticleEmissionShape::Disk || settings.shape == ParticleEmissionShape::Cone)
 			{
+				const float y = settings.shape == ParticleEmissionShape::Cone ? settings.coneHeight : 0.0f;
 				for (int i = 0; i < segments; ++i)
 				{
 					const float a = 2.0f * pi * static_cast<float>(i) / segments;
 					const float b = 2.0f * pi * static_cast<float>(i + 1) / segments;
-					line(Vector3(std::cos(a), 0, std::sin(a)) * settings.shapeRadius,
-						Vector3(std::cos(b), 0, std::sin(b)) * settings.shapeRadius, shapeColor);
+					const Vector3 point(std::cos(a) * settings.shapeRadius, y, std::sin(a) * settings.shapeRadius);
+					line(point, Vector3(std::cos(b) * settings.shapeRadius, y,
+						std::sin(b) * settings.shapeRadius), shapeColor);
+					if (settings.shape == ParticleEmissionShape::Cone && i % (segments / 4) == 0)
+						line(Vector3::Zero, point, shapeColor);
 				}
 			}
 			Vector3 axis = settings.direction;
