@@ -62,10 +62,6 @@ namespace Engine
 			const ParticleSceneDepth* sceneDepth = nullptr, DX12Resource* sceneColor = nullptr);
 		/** @brief Returns recorded direct batches and indirect submissions, including empty indirect draws. */
 		std::size_t drawCount() const noexcept { return m_batches.size() + m_gpuEmitterDrawCount; }
-		/** @brief Returns the number of CPU-simulated particle instances submitted in the last recorded pass. */
-		std::size_t renderedCpuParticleCount() const noexcept { return m_renderedParticles; }
-		/** @brief Returns the number of trail segments in the last recorded pass. */
-		std::size_t renderedTrailCount() const noexcept { return m_renderedTrails; }
 		/** @brief Returns the number of independent ribbons in the last recorded pass. */
 		std::size_t renderedRibbonCount() const noexcept { return m_renderedRibbons; }
 		/** @brief Returns the closed particle command list, or nullptr if this frame had no particles. */
@@ -314,8 +310,6 @@ namespace Engine
 		std::unordered_map<std::filesystem::path, std::uint64_t> m_failedMeshes;
 		std::unordered_map<std::uint64_t, std::unique_ptr<GpuEmitterState>> m_gpuEmitterStates;
 		std::uint64_t m_frameNumber = 0;
-		std::size_t m_renderedParticles = 0;
-		std::size_t m_renderedTrails = 0;
 		std::size_t m_renderedRibbons = 0;
 		std::size_t m_gpuEmitterDrawCount = 0;
 	};

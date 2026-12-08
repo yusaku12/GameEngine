@@ -2931,8 +2931,6 @@ namespace Engine
 		if (m_particleRenderer.getForExecution(frameIndex) != nullptr)
 		{
 			m_particleFrameStatistics[frameIndex].drawCalls = m_particleRenderer.drawCount();
-			m_particleFrameStatistics[frameIndex].cpuParticles = m_particleRenderer.renderedCpuParticleCount();
-			m_particleFrameStatistics[frameIndex].trailSegments = m_particleRenderer.renderedTrailCount();
 			m_particleFrameStatistics[frameIndex].ribbons = m_particleRenderer.renderedRibbonCount();
 		}
 		if (ID3D12CommandList* const particleList = m_particleRenderer.getForExecution(frameIndex))

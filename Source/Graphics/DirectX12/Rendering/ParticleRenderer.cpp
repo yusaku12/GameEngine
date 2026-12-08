@@ -312,8 +312,6 @@ namespace Engine
 		m_meshInstances.clear();
 		m_batches.clear();
 		m_resolvedVisuals.clear();
-		m_renderedParticles = 0;
-		m_renderedTrails = 0;
 		m_renderedRibbons = 0;
 		m_gpuEmitterDrawCount = 0;
 		m_textureCache.clear();
@@ -666,7 +664,6 @@ namespace Engine
 		m_usedMeshes[frameIndex].clear();
 		m_frameGpuEmitterIds[frameIndex].clear();
 		m_gpuEmitterDrawCount = 0;
-		m_renderedParticles = 0;
 		++m_frameNumber;
 		auto& submissions = ParticleRenderSubmissionQueue::instance();
 		submissions.consume(m_particles, m_trails, m_ribbons,
@@ -922,8 +919,6 @@ namespace Engine
 				m_quadInstances.push_back(instance);
 				++m_batches.back().instanceCount;
 			};
-		m_renderedParticles = 0;
-		m_renderedTrails = 0;
 		m_renderedRibbons = 0;
 		try
 		{
@@ -965,7 +960,6 @@ namespace Engine
 					appendBand(trail.blendMode, draw.depth, { .origin = trail.start, .geometryKind = QuadGeometryKind::Band,
 						.rightOrEnd = trail.end, .upOrStartSide = startSide, .endSide = endSide,
 						.color = trail.startColor, .endColor = trail.endColor });
-					++m_renderedTrails;
 					continue;
 				}
 				if (draw.kind == DrawItem::Kind::Ribbon)
@@ -1199,7 +1193,6 @@ namespace Engine
 					if (std::find(m_usedMeshes[frameIndex].begin(), m_usedMeshes[frameIndex].end(),
 						resolved->mesh) == m_usedMeshes[frameIndex].end())
 						m_usedMeshes[frameIndex].push_back(resolved->mesh);
-					++m_renderedParticles;
 					continue;
 				}
 				if (m_quadInstances.size() >= MAX_QUAD_INSTANCES)
@@ -1215,7 +1208,6 @@ namespace Engine
 					.uvOffset = particle.uvOffset, .color = particle.color,
 					.uvBounds = bounds, .nextUvBounds = nextBounds });
 				++m_batches.back().instanceCount;
-				++m_renderedParticles;
 			}
 		}
 		catch (const std::bad_alloc&)

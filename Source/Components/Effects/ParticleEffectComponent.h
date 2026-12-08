@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <span>
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include "Core\GameObject\Component.h"
@@ -12,7 +11,7 @@ namespace Engine
 	/**
 	 * @brief GameObjectに付けるGPUシミュレーション式のParticle Effect。
 	 * @details 設定はScene/Prefabに保存し、粒子の再生状態は保存しない。
-	 * @thread_safety Main thread only. Rendering receives copied particle snapshots.
+	 * @thread_safety Main thread only. GPU updates are copied to the rendering queue.
 	 */
 	class ParticleEffectComponent final : public Component
 	{
@@ -95,54 +94,9 @@ namespace Engine
 		void onDisable() override;
 
 	private:
-		static constexpr std::size_t TRAIL_POINT_CAPACITY = 16;
-		static constexpr std::uint32_t NO_TRAIL = UINT32_MAX;
-
 		enum class GpuSimulationMode { Frame, Prewarm, Preview, PreviewStationary };
 
-		struct TrailPoint
-		{
-			Vector3 position = Vector3::Zero;
-			Vector4 color = Vector4::One;
-			float age = 0;
-		};
-		struct Trail
-		{
-			std::array<TrailPoint, TRAIL_POINT_CAPACITY> points{};
-			TrailPoint tip;
-			float lifetime = 0;
-			float width = 0;
-			float minDistance = 0;
-			ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
-			std::uint32_t first = 0;
-			std::uint32_t count = 0;
-			bool active = false;
-			bool attached = false;
-		};
-		struct Particle
-		{
-			Vector3 position = Vector3::Zero;
-			Vector3 velocity = Vector3::Zero;
-			Vector4 startColor = Vector4::One;
-			Vector4 endColor = Vector4::One;
-			float age = 0;
-			float lifetime = 1;
-			float startSize = 0;
-			float endSize = 0;
-			float rotation = 0;
-			float angularVelocity = 0;
-			std::shared_ptr<const ParticleLifetimeCurves> curves;
-			Vector2 sizeScale = Vector2::One;
-			std::uint32_t trailIndex = NO_TRAIL;
-			std::uint32_t flipbookStartFrame = 0;
-		};
-
 		std::uint32_t nextRandom() noexcept;
-		float randomUnit() noexcept;
-		void emitBurst(const ParticleBurst& burst, double occurrences, const Matrix& worldMatrix);
-		void emitParticle(const Matrix& worldMatrix, const Vector3& worldOffset = Vector3::Zero);
-		void simulate(float deltaTime, const Matrix& worldMatrix);
-		void advancePrewarm(int maxSteps);
 		bool advanceGpuPrewarm(int maxSteps);
 		bool sampleEmitterMotion(float elapsed, const Matrix& worldMatrix);
 		void resetEmitterMotion() noexcept;
@@ -154,29 +108,11 @@ namespace Engine
 			GpuSimulationMode mode, Vector2 motionSpan = Vector2(0.0f, 1.0f));
 		bool failGpuPreview();
 		void failGpuPlayback();
-		void emitByDistance(float simulationDelta, double initialDelay, double initialElapsed,
-			bool wasEmitting, const Matrix& worldMatrix);
-		bool buildRenderSnapshot(const Matrix& worldMatrix);
-		Vector4 particleColor(const Particle& particle) const noexcept;
-		void appendTrailPoint(Trail& trail, const TrailPoint& point) noexcept;
-		void detachTrail(Trail& trail) noexcept;
-		void updateTrail(Particle& particle, const Matrix& worldMatrix, bool detach) noexcept;
-		void clearTrails() noexcept;
 		bool synchronizeAsset();
 
 		ParticleEffectSettings m_settings;
 		ParticleEffectAssetHandle m_asset;
 		std::shared_ptr<const ParticleEffectAsset> m_assetSnapshot;
-		std::shared_ptr<const ParticleRenderVisual> m_renderVisual;
-		std::shared_ptr<const ParticleLifetimeCurves> m_lifetimeCurves;
-		std::vector<std::shared_ptr<const ParticleLifetimeCurves>> m_curveVariants;
-		std::vector<Particle> m_particles;
-		std::vector<ParticleRenderParticle> m_renderParticles;
-		std::vector<Trail> m_trails;
-		std::vector<std::uint32_t> m_freeTrails;
-		std::vector<ParticleRenderTrailSegment> m_renderTrails;
-		std::size_t m_activeTrails = 0;
-		double m_emissionRemainder = 0.0;
 		double m_emissionElapsed = 0;
 		double m_delayRemaining = 0;
 		double m_prewarmRemaining = 0;
@@ -187,7 +123,6 @@ namespace Engine
 		Vector3 m_motionEnd = Vector3::Zero;
 		Vector3 m_emitterVelocity = Vector3::Zero;
 		Matrix m_motionInverse = Matrix::Identity;
-		double m_distanceRemainder = 0;
 		double m_motionElapsed = 0;
 		bool m_hasEmitterPosition = false;
 		bool m_motionValid = false;
@@ -205,7 +140,6 @@ namespace Engine
 		bool m_burstPending = false;
 		bool m_paused = false;
 		bool m_deltaCappedReported = false;
-		bool m_trailBudgetReported = false;
 		bool m_previewActive = false;
 		bool m_gpuClearPending = false;
 		bool m_previewPaused = false;
@@ -221,8 +155,6 @@ namespace Engine
 		bool m_applyStatusVisible = false;
 		bool m_applySucceeded = false;
 		bool m_statusWasDiscard = false;
-		std::uint64_t m_droppedParticles = 0;
-		std::uint64_t m_droppedTrails = 0;
 		bool m_submissionFailed = false;
 	};
 }
