@@ -546,8 +546,8 @@ GPU シミュレーションは Local Space と World Space に対応します�
 ワールド座標に変換し、生成後のエミッター移動・回転・スケール変更には追従しません。
 GPU の World Space 発生には逆行列を持ち、極端に縮小されていないエミッター Transform が必要です。無効な Transform ではエラーを記録し、
 その更新の提出を拒否します。
-Editor Preview、事前再生は
-引き続き CPU シミュレーションです。非対応設定では Inspector に理由を表示します。
+対応設定の Play 中は事前再生も GPU で実行します。Editor Preview は引き続き CPU シミュレーションです。
+非対応設定では Inspector に理由を表示します。
 CPU は Burst／連続発生、球・箱・円盤の発生形状、方向と Spread、速度、Lifetime、Gravity、Drag、
 色／サイズ補間、Local／World Space を設定できます。Deferred では HDR ライティング後かつトーンマッピング前、
 Forward ではシーン描画中に
@@ -630,6 +630,7 @@ Duration が正の場合、指定した Burst は周期ごとに繰り返され�
 **Start Delay** は再生開始から発生までのシミュレーション秒数です。**Prewarm** は正の Duration を持つ
 ループに使用でき、開始時の Transform を固定して1周期を事前計算します。負荷を抑えるため1フレームに
 最大16ステップを計算し、完了までは描画せず通常の時間を進めません。完了後に Start Delay が始まります。
+事前再生は Simulation Speed の影響を受けず、Start Delay 中は生成済み粒子も停止し、描画されません。
 事前計算中に設定が外部から変更された場合は中断され、再生し直す必要があります。
 
 **Color／Size／Speed Over Lifetime** では、0～1の粒子寿命に対し最大32個のキーを設定します。

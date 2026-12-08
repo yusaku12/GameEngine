@@ -18,6 +18,8 @@ namespace Engine
 	{
 	public:
 		ParticleEffectComponent() = default;
+		/** @brief Releases any persistent GPU emitter state. */
+		~ParticleEffectComponent() override;
 
 		/** @brief Returns authored settings, including the texture and flipbook configuration. */
 		const ParticleEffectSettings& settings() const noexcept { return m_settings; }
@@ -142,10 +144,12 @@ namespace Engine
 		void emitParticle(const Matrix& worldMatrix, const Vector3& worldOffset = Vector3::Zero);
 		void simulate(float deltaTime, const Matrix& worldMatrix);
 		void advancePrewarm(int maxSteps);
+		bool advanceGpuPrewarm(int maxSteps);
 		bool sampleEmitterMotion(float elapsed, const Matrix& worldMatrix);
 		void resetEmitterMotion() noexcept;
-		void updateGpuSimulation(float deltaTime, const Matrix& worldMatrix);
-		bool submitGpuEmitter(float deltaTime);
+		bool updateGpuSimulation(float deltaTime, const Matrix& worldMatrix, bool prewarming = false);
+		bool submitGpuEmitter(float deltaTime, const Matrix& worldMatrix, bool visible);
+		void submitGpuRenderData(float deltaTime, const Matrix& worldMatrix);
 		void emitByDistance(float simulationDelta, double initialDelay, double initialElapsed,
 			bool wasEmitting, const Matrix& worldMatrix);
 		bool buildRenderSnapshot(const Matrix& worldMatrix);
@@ -191,6 +195,7 @@ namespace Engine
 		ParticleGpuEmissionWindow m_gpuPendingEmission;
 		ParticleGpuEmitterMotion m_gpuPendingMotion;
 		bool m_gpuResetDistancePending = false;
+		bool m_gpuPrewarmDelay = false;
 		double m_gpuLiveTimeRemaining = 0.0;
 		bool m_emitting = false;
 		bool m_burstPending = false;

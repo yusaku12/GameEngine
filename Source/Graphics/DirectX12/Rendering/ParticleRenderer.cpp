@@ -304,6 +304,7 @@ namespace Engine
 		m_trails.clear();
 		m_ribbons.clear();
 		m_gpuEmitterSubmissions.clear();
+		m_visibleGpuEmitters.clear();
 		m_gpuEmitterBatches.clear();
 		m_removedGpuEmitters.clear();
 		m_drawItems.clear();
@@ -671,9 +672,11 @@ namespace Engine
 		submissions.consume(m_particles, m_trails, m_ribbons,
 			m_gpuEmitterBatches, m_removedGpuEmitters);
 		m_gpuEmitterSubmissions.clear();
+		m_visibleGpuEmitters.clear();
 		try
 		{
 			m_gpuEmitterSubmissions.reserve(m_gpuEmitterBatches.size());
+			m_visibleGpuEmitters.reserve(m_gpuEmitterBatches.size());
 			for (const auto& batch : m_gpuEmitterBatches)
 			{
 				for (const auto& update : batch.updates)
@@ -686,6 +689,8 @@ namespace Engine
 					}
 				}
 				m_gpuEmitterSubmissions.emplace_back(std::cref(batch.updates.back()));
+				if (batch.updates.back().visible)
+					m_visibleGpuEmitters.emplace_back(std::cref(batch.updates.back()));
 			}
 		}
 		catch (const std::bad_alloc&)
@@ -699,7 +704,7 @@ namespace Engine
 			return false;
 		}
 		const bool supportsSorting = m_sortedSignatures[0] != nullptr;
-		const bool sorted = enabled && supportsSorting && !m_gpuEmitterSubmissions.empty();
+		const bool sorted = enabled && supportsSorting && !m_visibleGpuEmitters.empty();
 		for (const std::uint64_t id : m_removedGpuEmitters)
 		{
 			const auto state = m_gpuEmitterStates.find(id);
@@ -1224,11 +1229,11 @@ namespace Engine
 
 		const bool usesSoftParticles = std::any_of(m_batches.begin(), m_batches.end(),
 			[](const DrawBatch& batch) { return batch.softDistance > 0.0f; })
-			|| (sorted && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
+			|| (sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
 				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.softDistance > 0.0f; }));
 		const bool usesRefraction = std::any_of(m_batches.begin(), m_batches.end(),
 			[](const DrawBatch& batch) { return batch.refractionPixels != 0.0f; })
-			|| (sorted && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
+			|| (sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
 				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.refractionPixels != 0.0f; }));
 		if (usesSoftParticles && (!sceneDepth || !sceneDepth->resource || !sceneDepth->resource->get()
 			|| sceneDepth->resource->getCurrentState() != D3D12_RESOURCE_STATE_DEPTH_WRITE
@@ -1492,7 +1497,7 @@ namespace Engine
 					&& (window.maySpawn(settings) || emitter.motion.distance > 0.0f)
 					&& settings.lifetimeMin < (std::numeric_limits<float>::min)();
 			}
-			if (enabled && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
+			if (enabled && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
 				[this](const ParticleGpuEmitterSubmission& emitter)
 				{
 					return m_gpuEmitterStates.at(emitter.id)->needsCompaction;
@@ -1500,7 +1505,7 @@ namespace Engine
 			{
 				if (!m_gpuCompactionPipeline.bind(commandList))
 					return false;
-				for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
+				for (const ParticleGpuEmitterSubmission& emitter : m_visibleGpuEmitters)
 				{
 					GpuEmitterState& state = *m_gpuEmitterStates.at(emitter.id);
 					if (!state.needsCompaction)
@@ -1600,7 +1605,7 @@ namespace Engine
 			if (enabled)
 			{
 				const DX12GraphicsPipeline* boundGpuPipeline = nullptr;
-				for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
+				for (const ParticleGpuEmitterSubmission& emitter : m_visibleGpuEmitters)
 				{
 					const GpuEmitterBuffers& buffers = *m_gpuEmitterStates.at(emitter.id)->buffers;
 					std::uint32_t texture = whiteInfo->srvIndex;
@@ -1738,9 +1743,9 @@ namespace Engine
 		try
 		{
 			commands.reserve(count);
-			materials.reserve(count + m_gpuEmitterSubmissions.size());
-			emitters.reserve(m_gpuEmitterSubmissions.size());
-			ranges.reserve(m_gpuEmitterSubmissions.size());
+			materials.reserve(count + m_visibleGpuEmitters.size());
+			emitters.reserve(m_visibleGpuEmitters.size());
+			ranges.reserve(m_visibleGpuEmitters.size());
 			for (const DrawBatch& batch : m_batches)
 			{
 				const auto ordinal = static_cast<std::uint32_t>(commands.size());
@@ -1751,7 +1756,7 @@ namespace Engine
 					batch.depth, ordinal });
 				materials.push_back(materialFor(batch));
 			}
-			for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
+			for (const ParticleGpuEmitterSubmission& emitter : m_visibleGpuEmitters)
 			{
 				const auto& settings = emitter.settings;
 				DrawBatch batch{ .texture = white, .blendMode = settings.blendMode,
@@ -1929,7 +1934,7 @@ namespace Engine
 			{
 				const auto trailAddress = range.buffers->trails.get()->GetGPUVirtualAddress();
 				native.SetComputeRootShaderResourceView(7, trailAddress);
-				dispatch({ 4, m_gpuEmitterSubmissions[index].get().settings.maxParticles * GPU_TRAIL_POINTS,
+				dispatch({ 4, m_visibleGpuEmitters[index].get().settings.maxParticles * GPU_TRAIL_POINTS,
 					range.trailOffset, range.trailMaterial },
 					{ static_cast<std::uint32_t>(trailAddress), static_cast<std::uint32_t>(trailAddress >> 32), 0, 0 });
 			}

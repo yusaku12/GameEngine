@@ -884,6 +884,12 @@ namespace Engine
 		return true;
 	}
 
+	ParticleEffectComponent::~ParticleEffectComponent()
+	{
+		if (m_gpuEmitterId != 0)
+			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+	}
+
 	bool ParticleEffectComponent::play()
 	{
 		if (!GameSession::instance().isPlaying() && !synchronizeAsset())
@@ -935,6 +941,7 @@ namespace Engine
 		m_gpuLiveTimeRemaining = 0.0;
 		m_gpuClearPending = true;
 		m_gpuPendingDeltaTime = 0.0f;
+		m_gpuPrewarmDelay = false;
 		m_emitting = true;
 		m_burstPending = m_settings.burstCount > 0 || !m_settings.bursts.empty();
 		m_paused = false;
@@ -965,8 +972,11 @@ namespace Engine
 
 	void ParticleEffectComponent::onDisable()
 	{
-		ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
-		m_gpuEmitterId = 0;
+		if (m_prewarmRemaining <= 0.0 && !m_gpuPrewarmDelay)
+		{
+			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+			m_gpuEmitterId = 0;
+		}
 		resetEmitterMotion();
 	}
 
@@ -996,6 +1006,7 @@ namespace Engine
 		m_gpuPendingMotion = {};
 		m_gpuPendingDeltaTime = 0.0f;
 		m_gpuLiveTimeRemaining = 0.0;
+		m_gpuPrewarmDelay = false;
 		m_deltaCappedReported = false;
 	}
 
@@ -1573,9 +1584,18 @@ namespace Engine
 			&& gpuSimulationFallbackReason(m_settings) == nullptr
 			&& GameSession::instance().state() != PlayState::Editing)
 		{
-			const Matrix world = gameObject->getWorldMatrix();
-			updateGpuSimulation(deltaTime, world);
-			submitRenderData();
+			if (m_prewarmRemaining > 0.0)
+			{
+				resetEmitterMotion();
+				if (!m_paused)
+					static_cast<void>(advanceGpuPrewarm(16));
+				m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - started).count();
+				return;
+			}
+			else
+				static_cast<void>(updateGpuSimulation(deltaTime, gameObject->getWorldMatrix()));
+			submitGpuRenderData(m_gpuPendingDeltaTime, gameObject->getWorldMatrix());
 			m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - started).count();
 			return;
@@ -1615,7 +1635,7 @@ namespace Engine
 			std::chrono::steady_clock::now() - started).count();
 	}
 
-	void ParticleEffectComponent::updateGpuSimulation(const float deltaTime, const Matrix& worldMatrix)
+	bool ParticleEffectComponent::updateGpuSimulation(const float deltaTime, const Matrix& worldMatrix, const bool prewarming)
 	{
 		m_gpuPendingEmission = {};
 		m_gpuPendingMotion = {};
@@ -1624,20 +1644,20 @@ namespace Engine
 		{
 			resetEmitterMotion();
 			LOG_ERROR("[ParticleEffect] GPU simulation received invalid frame data.");
-			return;
+			return false;
 		}
-		if (m_paused || GameSession::instance().state() == PlayState::Paused)
+		if (m_paused)
 		{
 			resetEmitterMotion();
-			return;
+			return true;
 		}
 
-		float simulationDelta = deltaTime * m_settings.simulationSpeed;
+		float simulationDelta = prewarming ? deltaTime : deltaTime * m_settings.simulationSpeed;
 		if (!std::isfinite(simulationDelta))
 		{
 			resetEmitterMotion();
 			LOG_ERROR("[ParticleEffect] GPU simulation delta is not finite.");
-			return;
+			return false;
 		}
 		if (simulationDelta > MAX_SIMULATION_DELTA)
 		{
@@ -1649,9 +1669,18 @@ namespace Engine
 		}
 		else
 			m_deltaCappedReported = false;
+		const float frameSimulationDelta = simulationDelta;
+		if (!prewarming && m_gpuPrewarmDelay && m_delayRemaining > 0.0)
+		{
+			const double delay = std::min(m_delayRemaining, static_cast<double>(simulationDelta));
+			m_delayRemaining -= delay;
+			simulationDelta = static_cast<float>(static_cast<double>(simulationDelta) - delay);
+			if (m_delayRemaining <= 0.0)
+				m_gpuPrewarmDelay = false;
+		}
 		m_gpuPendingDeltaTime = simulationDelta;
 
-		if (simulationDelta > 0.0f)
+		if (!prewarming && frameSimulationDelta > 0.0f)
 		{
 			if (sampleEmitterMotion(deltaTime, worldMatrix))
 				m_gpuPendingMotion.simulationVelocity = m_emitterVelocity;
@@ -1679,8 +1708,8 @@ namespace Engine
 				if (m_motionValid && m_settings.distancePerParticle > 0.0f && distanceTime > 0.0)
 				{
 					const Vector3 movement = m_motionEnd - m_motionStart;
-					const float startFromEnd = static_cast<float>(-afterDelay / simulationDelta);
-					const float span = static_cast<float>(distanceTime / simulationDelta);
+					const float startFromEnd = static_cast<float>(-afterDelay / frameSimulationDelta);
+					const float span = static_cast<float>(distanceTime / frameSimulationDelta);
 					const auto travel = movement * span;
 					const float distance = travel.Length();
 					const Vector3 startOffset = m_settings.localSpace
@@ -1730,9 +1759,10 @@ namespace Engine
 				static_cast<double>(std::nextafter(m_settings.lifetimeMax, (std::numeric_limits<float>::infinity)()))
 				+ (m_settings.trailEnabled ? static_cast<double>(m_settings.trailLifetime) : 0.0));
 		m_gpuPendingSeed = nextRandom();
+		return true;
 	}
 
-	bool ParticleEffectComponent::submitGpuEmitter(const float deltaTime)
+	bool ParticleEffectComponent::submitGpuEmitter(const float deltaTime, const Matrix& worldMatrix, const bool visible)
 	{
 		if (getGameObject() == nullptr || !std::isfinite(deltaTime) || deltaTime < 0.0f
 			|| deltaTime > MAX_SIMULATION_DELTA)
@@ -1767,7 +1797,7 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] GPU emitter settings exceed snapshot capacity.");
 			return false;
 		}
-		submission.worldMatrix = getGameObject()->getWorldMatrix();
+		submission.worldMatrix = worldMatrix;
 		submission.deltaTime = deltaTime;
 		if (deltaTime > 0.0f)
 		{
@@ -1777,6 +1807,7 @@ namespace Engine
 		submission.motion.resetDistance = m_gpuResetDistancePending;
 		submission.spawnSeed = m_gpuPendingSeed;
 		submission.clear = m_gpuClearPending;
+		submission.visible = visible;
 		if (!ParticleRenderSubmissionQueue::instance().submitGpuEmitter(submission))
 		{
 			m_submissionFailed = true;
@@ -1793,6 +1824,23 @@ namespace Engine
 		return true;
 	}
 
+	void ParticleEffectComponent::submitGpuRenderData(const float deltaTime, const Matrix& worldMatrix)
+	{
+		if (!m_emitting && m_gpuLiveTimeRemaining <= 0.0 && !m_gpuClearPending
+			&& !m_gpuPendingEmission.initial && m_gpuPendingEmission.activeTime == 0.0f
+			&& m_gpuPendingMotion.distance == 0.0f)
+		{
+			if (m_gpuEmitterId != 0)
+			{
+				ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+				m_gpuEmitterId = 0;
+			}
+			return;
+		}
+		static_cast<void>(submitGpuEmitter(deltaTime, worldMatrix,
+			m_prewarmRemaining <= 0.0 && m_delayRemaining <= 0.0));
+	}
+
 	void ParticleEffectComponent::submitRenderData()
 	{
 		const GameObject* const gameObject = getGameObject();
@@ -1804,19 +1852,8 @@ namespace Engine
 		{
 			if (GameSession::instance().state() == PlayState::Paused)
 				resetEmitterMotion();
-			if (!m_emitting && m_gpuLiveTimeRemaining <= 0.0 && !m_gpuClearPending
-				&& !m_gpuPendingEmission.initial && m_gpuPendingEmission.activeTime == 0.0f
-				&& m_gpuPendingMotion.distance == 0.0f)
-			{
-				if (m_gpuEmitterId != 0)
-				{
-					ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
-					m_gpuEmitterId = 0;
-				}
-				return;
-			}
 			const float delta = GameSession::instance().state() == PlayState::Paused ? 0.0f : m_gpuPendingDeltaTime;
-			static_cast<void>(submitGpuEmitter(delta));
+			submitGpuRenderData(delta, gameObject->getWorldMatrix());
 			return;
 		}
 		if (GameSession::instance().state() == PlayState::Paused)
@@ -3055,6 +3092,39 @@ namespace Engine
 			m_prewarmRemaining = 0.0;
 			m_delayRemaining = m_settings.startDelay;
 		}
+	}
+
+	bool ParticleEffectComponent::advanceGpuPrewarm(const int maxSteps)
+	{
+		const auto fail = [this]()
+			{
+				LOG_ERROR("[ParticleEffect] GPU prewarm failed; discarding the emitter state.");
+				ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+				m_gpuEmitterId = 0;
+				clear();
+				m_prewarmFailed = true;
+				m_submissionFailed = true;
+				return false;
+			};
+		for (int step = 0; step < maxSteps && m_prewarmRemaining > 0.0; ++step)
+		{
+			const float delta = static_cast<float>(std::min(m_prewarmRemaining,
+				static_cast<double>(SIMULATION_STEP)));
+			if (!updateGpuSimulation(delta, m_prewarmWorld, true)
+				|| !submitGpuEmitter(delta, m_prewarmWorld, false))
+				return fail();
+			m_prewarmRemaining -= delta;
+		}
+		if (m_prewarmRemaining <= 0.0)
+		{
+			m_prewarmRemaining = 0.0;
+			m_delayRemaining = m_settings.startDelay;
+			m_gpuPrewarmDelay = m_delayRemaining > 0.0;
+			resetEmitterMotion();
+			if (!submitGpuEmitter(0.0f, getGameObject()->getWorldMatrix(), m_delayRemaining <= 0.0))
+				return fail();
+		}
+		return true;
 	}
 
 	bool ParticleEffectComponent::sampleEmitterMotion(const float elapsed, const Matrix& worldMatrix)

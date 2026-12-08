@@ -299,6 +299,7 @@ namespace Engine
 		std::vector<ParticleRenderTrailSegment> m_trails;
 		std::vector<ParticleRenderRibbon> m_ribbons;
 		std::vector<std::reference_wrapper<const ParticleGpuEmitterSubmission>> m_gpuEmitterSubmissions;
+		std::vector<std::reference_wrapper<const ParticleGpuEmitterSubmission>> m_visibleGpuEmitters;
 		std::vector<ParticleGpuEmitterBatch> m_gpuEmitterBatches;
 		std::vector<std::uint64_t> m_removedGpuEmitters;
 		std::vector<DrawItem> m_drawItems;

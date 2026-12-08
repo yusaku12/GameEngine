@@ -129,6 +129,7 @@ namespace Engine
 		ParticleGpuEmitterMotion motion;
 		std::uint32_t spawnSeed = 1;
 		bool clear = false;
+		bool visible = true; //!< Simulate this update, but draw only if the last update is visible.
 	};
 
 	/** @brief Ordered, nonempty simulation updates for a single persistent GPU emitter. */

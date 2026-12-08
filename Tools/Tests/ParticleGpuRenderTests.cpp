@@ -1,5 +1,9 @@
 #include "Pch.h"
+#include "Components\Effects\ParticleEffectComponent.h"
+#include "Core\GameObject\GameObjectManager.h"
 #include "Core\Logging\Logger.h"
+#include "Core\Scene\SceneManager.h"
+#include "Core\System\GameSession.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Command\Queue.h"
 #include "Graphics\DirectX12\Device\Device.h"
@@ -283,6 +287,184 @@ namespace
 		}
 		return steps;
 	}
+
+	std::vector<ParticleGpuEmitterBatch> consumeUpdates()
+	{
+		std::vector<ParticleRenderParticle> particles;
+		std::vector<ParticleRenderTrailSegment> trails;
+		std::vector<ParticleRenderRibbon> ribbons;
+		std::vector<ParticleGpuEmitterBatch> batches;
+		std::vector<std::uint64_t> removed;
+		ParticleRenderSubmissionQueue::instance().consume(particles, trails, ribbons, batches, removed);
+		require(particles.empty() && trails.empty() && ribbons.empty(), "unexpected CPU particle submission");
+		return batches;
+	}
+
+	void testPrewarm()
+	{
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		queue.clear();
+		GameSession::instance().initialize(ExecutionMode::Runtime);
+		GameObjectManager manager;
+		auto* object = manager.create("GPU prewarm test");
+		require(object != nullptr, "game object creation failed");
+		auto* effect = object->addComponent<ParticleEffectComponent>();
+		require(effect != nullptr, "particle component creation failed");
+		auto settings = effect->settings();
+		settings.simulationBackend = ParticleSimulationBackend::GPU;
+		settings.prewarm = true;
+		settings.looping = true;
+		settings.duration = 0.5f;
+		settings.startDelay = 0.2f;
+		settings.simulationSpeed = 0.5f;
+		settings.distancePerParticle = 0.1f;
+		settings.localSpace = false;
+		settings.playOnAwake = false;
+		require(effect->setSettings(settings), "prewarm settings rejected");
+		require(queue.gpuSimulationFallbackReason(settings) == nullptr, "prewarm fell back to CPU");
+		object->getTransform()->setPosition(Vector3(1, 0, 0));
+		manager.update(0.0f);
+		require(effect->play(), "prewarm playback failed");
+		manager.lateUpdate(0.1f);
+		auto batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 16, "prewarm step limit failed");
+		for (const auto& update : batches[0].updates)
+			require(!update.visible && update.deltaTime == 1.0f / 60.0f
+				&& update.worldMatrix.Translation() == Vector3(1, 0, 0)
+				&& update.motion.distance == 0.0f, "prewarm step was not fixed and hidden");
+		const auto emitterId = batches[0].updates.front().id;
+		effect->setEnabled(false);
+		manager.lateUpdate(1.0f);
+		require(consumeUpdates().empty(), "disabled prewarm advanced");
+		effect->setEnabled(true);
+		manager.update(0.0f);
+		effect->setPaused(true);
+		manager.lateUpdate(1.0f);
+		require(consumeUpdates().empty(), "paused prewarm advanced");
+		effect->setPaused(false);
+		object->getTransform()->setPosition(Vector3(2, 0, 0));
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 15, "prewarm completion failed");
+		require(batches[0].updates.front().id == emitterId, "disabled prewarm lost its GPU state");
+		for (std::size_t index = 0; index + 1 < batches[0].updates.size(); ++index)
+			require(!batches[0].updates[index].visible
+				&& batches[0].updates[index].worldMatrix.Translation() == Vector3(1, 0, 0),
+				"prewarm transform changed");
+		require(!batches[0].updates.back().visible && batches[0].updates.back().deltaTime == 0.0f,
+			"prewarm delay did not start hidden");
+		effect->setEnabled(false);
+		manager.lateUpdate(1.0f);
+		require(consumeUpdates().empty(), "disabled delay advanced");
+		effect->setEnabled(true);
+		manager.update(0.0f);
+		manager.lateUpdate(0.2f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && !batches[0].updates.back().visible
+			&& batches[0].updates.back().deltaTime == 0.0f
+			&& batches[0].updates.back().id == emitterId, "delay did not freeze particles");
+		object->getTransform()->setPosition(Vector3(3, 0, 0));
+		manager.lateUpdate(0.3f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().visible
+			&& std::abs(batches[0].updates.back().deltaTime - 0.05f) < 1e-6f
+			&& std::abs(batches[0].updates.back().motion.distance - (1.0f / 3.0f)) < 1e-5f,
+			"delay boundary did not clip simulation and emitter movement");
+		settings.simulationSpeed = 0.0f;
+		settings.startDelay = 0.0f;
+		require(effect->setSettings(settings) && effect->play(), "zero-speed prewarm setup failed");
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 16
+			&& batches[0].updates.front().deltaTime == 1.0f / 60.0f,
+			"simulation speed stopped prewarm");
+		effect->stop();
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().clear
+			&& batches[0].updates.back().deltaTime == 0.0f, "stop did not clear prewarm");
+
+		require(effect->play(), "prewarm restart failed");
+		manager.lateUpdate(0.1f);
+		settings.emissionRate += 1.0f;
+		require(effect->setSettings(settings), "prewarm settings change failed");
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().clear
+			&& !effect->isAlive(), "settings change did not interrupt prewarm");
+
+		require(effect->play(), "prewarm failure setup failed");
+		ParticleGpuEmitterSubmission filler;
+		filler.id = UINT64_MAX;
+		filler.settings.simulationBackend = ParticleSimulationBackend::GPU;
+		for (std::size_t index = 0; index + 1 < ParticleRenderSubmissionQueue::MAX_PENDING_GPU_UPDATES; ++index)
+			require(queue.submitGpuEmitter(filler), "prewarm queue failure setup failed");
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().id == UINT64_MAX && !effect->isAlive(),
+			"failed prewarm retained partial updates");
+
+		require(effect->play(), "destruction test setup failed");
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1, "destruction test submission failed");
+		const auto destroyedId = batches[0].updates.front().id;
+		effect->setEnabled(false);
+		manager.clear();
+		std::vector<ParticleRenderParticle> particles;
+		std::vector<ParticleRenderTrailSegment> trails;
+		std::vector<ParticleRenderRibbon> ribbons;
+		std::vector<std::uint64_t> removed;
+		queue.consume(particles, trails, ribbons, batches, removed);
+		require(std::find(removed.begin(), removed.end(), destroyedId) != removed.end(),
+			"disabled prewarm state was not released on destruction");
+		queue.clear();
+		GameSession::instance().initialize(ExecutionMode::Editor);
+	}
+
+	void testPausedStep()
+	{
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		auto& session = GameSession::instance();
+		auto& scenes = SceneManager::instance();
+		auto* scene = scenes.createScene("Paused particle step test");
+		require(scene != nullptr && scenes.setActiveScene(scene), "step test scene setup failed");
+		require(session.play(), "step test session failed to start");
+		GameObjectManager manager;
+		auto* object = manager.create("Paused particle step");
+		require(object != nullptr, "step test object creation failed");
+		auto* effect = object->addComponent<ParticleEffectComponent>();
+		require(effect != nullptr, "step test component creation failed");
+		auto settings = effect->settings();
+		settings.simulationBackend = ParticleSimulationBackend::GPU;
+		settings.prewarm = true;
+		settings.looping = true;
+		settings.duration = 0.5f;
+		settings.playOnAwake = false;
+		require(effect->setSettings(settings), "step test settings rejected");
+		manager.update(0.0f);
+		require(effect->play() && session.setPaused(true), "step test pause failed");
+		manager.lateUpdate(0.1f);
+		auto batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 16
+			&& batches[0].updates.front().deltaTime == 1.0f / 60.0f,
+			"paused single-step did not advance GPU prewarm");
+		effect->submitRenderData();
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().deltaTime == 0.0f
+			&& !batches[0].updates.back().visible, "paused rendering advanced prewarm");
+		manager.lateUpdate(0.1f);
+		consumeUpdates();
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().visible
+			&& batches[0].updates.back().deltaTime == 0.1f,
+			"paused single-step did not advance normal GPU simulation");
+		manager.clear();
+		require(session.stop(), "step test session failed to stop");
+		scenes.shutdown();
+		queue.clear();
+	}
 }
 
 int main()
@@ -315,6 +497,42 @@ int main()
 		require(initialImage != separateImage, "later updates did not change the particle image");
 		require(batchedImage == separateImage, "batched GPU output differs from separate updates");
 	}
+	for (const int scenario : { 0, 3 })
+	{
+		auto reference = makeSteps(100 + scenario, scenario);
+		for (const auto& step : reference)
+			require(queue.submitGpuEmitter(step), "reference submission failed");
+		const auto referenceImage = test.draw();
+		auto hidden = makeSteps(200 + scenario, scenario);
+		for (auto& step : hidden)
+		{
+			step.visible = false;
+			require(queue.submitGpuEmitter(step), "hidden submission failed");
+			const auto hiddenImage = test.draw();
+			require(std::none_of(hiddenImage.begin(), hiddenImage.end(), [](const auto value) { return value != 0; }),
+				"hidden emitter was drawn");
+		}
+		auto reveal = hidden.back();
+		reveal.visible = true;
+		reveal.clear = false;
+		reveal.deltaTime = 0.0f;
+		reveal.emission = {};
+		require(queue.submitGpuEmitter(reveal), "reveal submission failed");
+		require(test.draw() == referenceImage, "hidden updates did not match visible GPU simulation");
+
+		auto mixedHidden = makeSteps(300 + scenario, scenario);
+		auto mixedVisible = makeSteps(400 + scenario, scenario);
+		for (auto& step : mixedHidden)
+		{
+			step.visible = false;
+			require(queue.submitGpuEmitter(step), "mixed hidden submission failed");
+		}
+		for (const auto& step : mixedVisible)
+			require(queue.submitGpuEmitter(step), "mixed visible submission failed");
+		require(test.draw() == referenceImage, "hidden emitter affected visible rendering");
+	}
+	testPrewarm();
+	testPausedStep();
 	test.finalize();
 	Logger::instance().finalize();
 	std::cout << "Particle GPU rendering tests passed.\n";
