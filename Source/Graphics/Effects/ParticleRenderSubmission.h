@@ -131,6 +131,13 @@ namespace Engine
 		bool clear = false;
 	};
 
+	/** @brief Ordered, nonempty simulation updates for a single persistent GPU emitter. */
+	struct ParticleGpuEmitterBatch
+	{
+		std::vector<ParticleGpuEmitterSubmission> updates; //!< Updates in submission order.
+		std::uint32_t peakParticleCount = 0; //!< Largest particle limit among the updates.
+	};
+
 	/** @brief Most recently completed GPU measurement for the combined particle pass. */
 	struct ParticleGpuStatistics
 	{
@@ -154,6 +161,7 @@ namespace Engine
 		static constexpr std::size_t MAX_RENDER_RIBBONS = 4096;
 		static constexpr std::size_t MAX_RENDER_RIBBON_POINTS = 65536;
 		static constexpr std::size_t MAX_RENDER_GPU_PARTICLES = 65536;
+		static constexpr std::size_t MAX_PENDING_GPU_UPDATES = 4096; //!< Queue-wide update limit.
 
 		static ParticleRenderSubmissionQueue& instance() noexcept;
 
@@ -170,9 +178,12 @@ namespace Engine
 		bool submit(std::span<const ParticleRenderParticle> particles,
 			std::span<const ParticleRenderTrailSegment> trails = {},
 			std::span<const ParticleRenderRibbon> ribbons = {});
-		/** @brief Queues one GPU emitter update, replacing an earlier update for the same emitter. */
+		/**
+		 * @brief Queues one GPU emitter update in submission order.
+		 * @return False on invalid input, allocation failure or queue budget exhaustion; pending updates are retained.
+		 */
 		bool submitGpuEmitter(const ParticleGpuEmitterSubmission& emitter);
-		/** @brief Queues removal of persistent state for a disabled or destroyed emitter. */
+		/** @brief Discards pending updates and queues removal of persistent state for an emitter. */
 		void removeGpuEmitter(std::uint64_t id);
 		/** @brief Moves pending particles and discards any pending trail segments. */
 		void consume(std::vector<ParticleRenderParticle>& destination);
@@ -185,7 +196,7 @@ namespace Engine
 		/** @brief Moves all CPU and GPU particle submissions to the render thread. */
 		void consume(std::vector<ParticleRenderParticle>& particles,
 			std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons,
-			std::vector<ParticleGpuEmitterSubmission>& gpuEmitters, std::vector<std::uint64_t>& removedGpuEmitters);
+			std::vector<ParticleGpuEmitterBatch>& gpuEmitters, std::vector<std::uint64_t>& removedGpuEmitters);
 		/** @brief Discards queued particles during renderer shutdown. */
 		void clear() noexcept;
 		/** @brief Publishes the last completed combined particle GPU measurement. */
@@ -206,7 +217,9 @@ namespace Engine
 		std::vector<ParticleRenderParticle> m_pending;
 		std::vector<ParticleRenderTrailSegment> m_pendingTrails;
 		std::vector<ParticleRenderRibbon> m_pendingRibbons;
-		std::vector<ParticleGpuEmitterSubmission> m_pendingGpuEmitters;
+		std::vector<ParticleGpuEmitterBatch> m_pendingGpuEmitters;
+		std::size_t m_pendingGpuUpdateCount = 0;
+		std::size_t m_pendingGpuParticleCapacity = 0;
 		std::vector<std::uint64_t> m_removedGpuEmitters;
 		std::array<std::unordered_set<std::filesystem::path>, static_cast<std::size_t>(ParticleResourceKind::Count)>
 			m_failedResources;

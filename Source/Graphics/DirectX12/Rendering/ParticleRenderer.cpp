@@ -224,7 +224,10 @@ namespace Engine
 					LOG_ERROR("[ParticleEffect] Cannot release GPU particle state before its draw completes.");
 					return false;
 				}
-				for (const RetiredGpuBuffer& retired : state->retiredBuffers)
+			}
+			for (const auto& retiredBuffers : m_frameRetiredGpuBuffers)
+			{
+				for (const RetiredGpuBuffer& retired : retiredBuffers)
 					if (retired.fenceValue != 0 && !m_fence->waitOnCpu(retired.fenceValue))
 					{
 						LOG_ERROR("[ParticleEffect] Cannot release a retired GPU particle buffer.");
@@ -286,7 +289,10 @@ namespace Engine
 		m_gpuDrawSignature.Reset();
 		m_gpuEmitterStates.clear();
 		m_curveBirthScratch.clear();
-		m_curveUploadOffsets.clear();
+		m_curveSnapshotWords.clear();
+		m_curveSnapshots.clear();
+		for (auto& buffers : m_frameRetiredGpuBuffers)
+			buffers.clear();
 		m_quadInstanceCapacities.fill(0);
 		m_meshInstanceCapacities.fill(0);
 		for (auto& usedMeshes : m_usedMeshes)
@@ -298,6 +304,7 @@ namespace Engine
 		m_trails.clear();
 		m_ribbons.clear();
 		m_gpuEmitterSubmissions.clear();
+		m_gpuEmitterBatches.clear();
 		m_removedGpuEmitters.clear();
 		m_drawItems.clear();
 		m_quadInstances.clear();
@@ -662,7 +669,35 @@ namespace Engine
 		++m_frameNumber;
 		auto& submissions = ParticleRenderSubmissionQueue::instance();
 		submissions.consume(m_particles, m_trails, m_ribbons,
-			m_gpuEmitterSubmissions, m_removedGpuEmitters);
+			m_gpuEmitterBatches, m_removedGpuEmitters);
+		m_gpuEmitterSubmissions.clear();
+		try
+		{
+			m_gpuEmitterSubmissions.reserve(m_gpuEmitterBatches.size());
+			for (const auto& batch : m_gpuEmitterBatches)
+			{
+				for (const auto& update : batch.updates)
+				{
+					if (submissions.gpuSimulationFallbackReason(update.settings) != nullptr
+						|| update.settings.maxParticles > MAX_GPU_PARTICLES)
+					{
+						LOG_ERROR("[ParticleEffect] Unsupported settings reached the GPU particle renderer.");
+						return false;
+					}
+				}
+				m_gpuEmitterSubmissions.emplace_back(std::cref(batch.updates.back()));
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[ParticleEffect] Failed to stage GPU emitter draw settings.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[ParticleEffect] GPU emitter draw settings exceed vector capacity.");
+			return false;
+		}
 		const bool supportsSorting = m_sortedSignatures[0] != nullptr;
 		const bool sorted = enabled && supportsSorting && !m_gpuEmitterSubmissions.empty();
 		for (const std::uint64_t id : m_removedGpuEmitters)
@@ -673,12 +708,6 @@ namespace Engine
 		}
 		for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
 		{
-			if (submissions.gpuSimulationFallbackReason(emitter.settings) != nullptr
-				|| emitter.settings.maxParticles > MAX_GPU_PARTICLES)
-			{
-				LOG_ERROR("[ParticleEffect] Unsupported settings reached the GPU particle renderer.");
-				return false;
-			}
 			auto state = m_gpuEmitterStates.find(emitter.id);
 			if (state == m_gpuEmitterStates.end())
 			{
@@ -698,6 +727,13 @@ namespace Engine
 					return false;
 				}
 			}
+			else if (state->second->retired)
+			{
+				state->second->needsClear = true;
+				state->second->needsSchedulerClear = true;
+				state->second->needsTrailClear = state->second->buffers
+					&& state->second->buffers->trails.get() != nullptr;
+			}
 			state->second->retired = false;
 		}
 		if (!enabled)
@@ -708,15 +744,9 @@ namespace Engine
 		}
 		for (auto state = m_gpuEmitterStates.begin(); state != m_gpuEmitterStates.end();)
 		{
-			auto& retired = state->second->retiredBuffers;
-			std::erase_if(retired, [this](const RetiredGpuBuffer& buffer)
-				{
-					return buffer.fenceValue == 0 || m_fence == nullptr || m_fence->isComplete(buffer.fenceValue);
-				});
 			if (state->second->retired
 				&& (state->second->lastFenceValue == 0 || m_fence == nullptr
-					|| m_fence->isComplete(state->second->lastFenceValue))
-				&& retired.empty())
+					|| m_fence->isComplete(state->second->lastFenceValue)))
 			{
 				state = m_gpuEmitterStates.erase(state);
 			}
@@ -753,18 +783,6 @@ namespace Engine
 		{
 			LOG_ERROR("[ParticleEffect] Particle snapshot exceeds DirectX 12 draw limits.");
 			return false;
-		}
-		for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
-		{
-			GpuEmitterState& state = *m_gpuEmitterStates.at(emitter.id);
-			if (state.particleLimit != emitter.settings.maxParticles)
-			{
-				state.particleLimit = emitter.settings.maxParticles;
-				state.needsClear = true;
-			}
-			if (!ensureGpuEmitterBuffers(state, emitter.settings.maxParticles)
-				|| (emitter.settings.trailEnabled && !ensureGpuTrailBuffer(state)))
-				return false;
 		}
 		for (const ParticleRenderParticle& particle : m_particles)
 			if (!std::isfinite(particle.position.x) || !std::isfinite(particle.position.y)
@@ -1207,11 +1225,11 @@ namespace Engine
 		const bool usesSoftParticles = std::any_of(m_batches.begin(), m_batches.end(),
 			[](const DrawBatch& batch) { return batch.softDistance > 0.0f; })
 			|| (sorted && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
-				[](const auto& emitter) { return emitter.settings.softDistance > 0.0f; }));
+				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.softDistance > 0.0f; }));
 		const bool usesRefraction = std::any_of(m_batches.begin(), m_batches.end(),
 			[](const DrawBatch& batch) { return batch.refractionPixels != 0.0f; })
 			|| (sorted && std::any_of(m_gpuEmitterSubmissions.begin(), m_gpuEmitterSubmissions.end(),
-				[](const auto& emitter) { return emitter.settings.refractionPixels != 0.0f; }));
+				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.refractionPixels != 0.0f; }));
 		if (usesSoftParticles && (!sceneDepth || !sceneDepth->resource || !sceneDepth->resource->get()
 			|| sceneDepth->resource->getCurrentState() != D3D12_RESOURCE_STATE_DEPTH_WRITE
 			|| sceneDepth->readOnlyDsv.ptr == 0
@@ -1239,9 +1257,12 @@ namespace Engine
 		if ((!m_quadInstances.empty() && !ensureQuadInstanceCapacity(frameIndex, m_quadInstances.size()))
 			|| (!m_meshInstances.empty() && !ensureMeshInstanceCapacity(frameIndex, m_meshInstances.size())))
 			return false;
+		std::size_t gpuUpdateCount = 0;
+		for (const auto& batch : m_gpuEmitterBatches)
+			gpuUpdateCount += batch.updates.size();
 		try
 		{
-			m_frameGpuEmitterIds[frameIndex].reserve(m_gpuEmitterSubmissions.size());
+			m_frameGpuEmitterIds[frameIndex].reserve(gpuUpdateCount);
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -1264,6 +1285,15 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Failed to prepare particle draw resources.");
 			return false;
 		}
+		for (const auto& retired : m_frameRetiredGpuBuffers[frameIndex])
+		{
+			if (retired.fenceValue != 0 && !m_fence->isComplete(retired.fenceValue))
+			{
+				LOG_ERROR("[ParticleEffect] Cannot reuse GPU particle buffers before their fence completes.");
+				return false;
+			}
+		}
+		m_frameRetiredGpuBuffers[frameIndex].clear();
 		m_frameUsesQuadInstanceBuffer[frameIndex] = !quadInstanceBytes.empty();
 		m_frameUsesMeshInstanceBuffer[frameIndex] = !meshInstanceBytes.empty();
 		if (usesRefraction && !ensureSceneCopy(frameIndex, *sceneColor))
@@ -1316,14 +1346,14 @@ namespace Engine
 		native->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		struct CurveRecordingGuard
 		{
-			std::span<const ParticleGpuEmitterSubmission> submissions;
+			std::span<const std::reference_wrapper<const ParticleGpuEmitterSubmission>> submissions;
 			decltype(m_gpuEmitterStates)& states;
 			bool committed = false;
 
 			~CurveRecordingGuard()
 			{
 				if (!committed)
-					for (const auto& emitter : submissions)
+					for (const ParticleGpuEmitterSubmission& emitter : submissions)
 					{
 						auto& state = *states.find(emitter.id)->second;
 						state.needsClear = true;
@@ -1337,16 +1367,25 @@ namespace Engine
 				return false;
 			auto& settingsUpload = m_gpuSimulationSettings[frameIndex];
 			constexpr auto alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
-			const auto required = std::bit_ceil(static_cast<std::uint64_t>(m_gpuEmitterSubmissions.size()) * alignment);
+			const auto required = std::bit_ceil(static_cast<std::uint64_t>(gpuUpdateCount) * alignment);
 			if (settingsUpload.getSize() < required && (!settingsUpload.finalize()
 				|| !settingsUpload.initialize(*m_device->get(), *m_fence, required)))
 				return false;
 			std::uint64_t settingsOffset = 0;
 			std::size_t emitterIndex = 0;
-			for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
+			for (const auto& batch : m_gpuEmitterBatches)
+			for (const ParticleGpuEmitterSubmission& emitter : batch.updates)
 			{
 				GpuEmitterState& state = *m_gpuEmitterStates.at(emitter.id);
 				m_frameGpuEmitterIds[frameIndex].push_back(emitter.id);
+				if (state.particleLimit != emitter.settings.maxParticles)
+				{
+					state.particleLimit = emitter.settings.maxParticles;
+					state.needsClear = true;
+				}
+				if (!ensureGpuEmitterBuffers(state, emitter.settings.maxParticles, frameIndex)
+					|| (emitter.settings.trailEnabled && !ensureGpuTrailBuffer(state)))
+					return false;
 				if (emitter.deltaTime == 0.0f && !emitter.clear && !state.needsClear
 					&& !state.needsSchedulerClear && !state.needsTrailClear && !state.needsZeroTimeCleanup
 					&& !emitter.motion.resetDistance)
@@ -1368,7 +1407,7 @@ namespace Engine
 				const GpuSimulationSettings gpuSettings{ emitter.worldMatrix,
 					Vector4(emitter.settings.trailLifetime, emitter.settings.trailWidth, emitter.settings.trailMinDistance,
 						static_cast<float>(emitter.settings.blendMode)),
-					state.birthCurveVersion, 1u + static_cast<std::uint32_t>(emitter.settings.curveVariants.size()),
+					m_curveSnapshots[emitterIndex].birthVersion, 1u + static_cast<std::uint32_t>(emitter.settings.curveVariants.size()),
 					emitter.settings.initialSizeScale,
 					Vector4(window.activeTime, settings.emissionRate, settings.duration,
 						static_cast<float>(window.completeCycleTime)),
@@ -1376,7 +1415,7 @@ namespace Engine
 					splitEmissionTime(window.delay),
 					wraps != 0 ? static_cast<float>(settings.duration - window.phase) : window.activeTime,
 					wraps,
-					{ static_cast<std::uint32_t>(state.packedCurves.size() * sizeof(std::uint32_t)),
+					{ static_cast<std::uint32_t>(m_curveSnapshots[emitterIndex].wordCount * sizeof(std::uint32_t)),
 						static_cast<std::uint32_t>(settings.emissionRateKeys.size()),
 						static_cast<std::uint32_t>(settings.bursts.size()),
 						window.initial ? (0x80000000u | settings.burstCount) : 0u },
@@ -1417,7 +1456,7 @@ namespace Engine
 				native->SetComputeRootUnorderedAccessView(2, (trails.get() ? trails.get() : particles.get())->GetGPUVirtualAddress());
 				native->SetComputeRootConstantBufferView(3, settingsUpload.getGpuVirtualAddress() + settingsOffset);
 				native->SetComputeRootShaderResourceView(4,
-					m_gpuCurveSettings[frameIndex].getGpuVirtualAddress() + m_curveUploadOffsets[emitterIndex++]);
+					m_gpuCurveSettings[frameIndex].getGpuVirtualAddress() + m_curveSnapshots[emitterIndex++].offset);
 				native->SetComputeRootUnorderedAccessView(5, scheduler.get()->GetGPUVirtualAddress());
 				D3D12_RESOURCE_BARRIER schedulerBarrier{};
 				schedulerBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -1634,9 +1673,9 @@ namespace Engine
 
 	bool ParticleRenderer::markSubmitted(const std::uint32_t frameIndex, const std::uint64_t fenceValue)
 	{
-		if (frameIndex >= FRAME_COUNT)
+		if (frameIndex >= FRAME_COUNT || fenceValue == 0)
 		{
-			LOG_ERROR("[ParticleEffect] Invalid frame index while marking particle resources.");
+			LOG_ERROR("[ParticleEffect] Invalid frame index or fence while marking particle resources.");
 			return false;
 		}
 		if (!m_frameRecorded[frameIndex])
@@ -1661,6 +1700,8 @@ namespace Engine
 			if (state != m_gpuEmitterStates.end())
 				state->second->lastFenceValue = fenceValue;
 		}
+		for (auto& retired : m_frameRetiredGpuBuffers[frameIndex])
+			retired.fenceValue = fenceValue;
 		return succeeded;
 	}
 
@@ -1888,7 +1929,7 @@ namespace Engine
 			{
 				const auto trailAddress = range.buffers->trails.get()->GetGPUVirtualAddress();
 				native.SetComputeRootShaderResourceView(7, trailAddress);
-				dispatch({ 4, m_gpuEmitterSubmissions[index].settings.maxParticles * GPU_TRAIL_POINTS,
+				dispatch({ 4, m_gpuEmitterSubmissions[index].get().settings.maxParticles * GPU_TRAIL_POINTS,
 					range.trailOffset, range.trailMaterial },
 					{ static_cast<std::uint32_t>(trailAddress), static_cast<std::uint32_t>(trailAddress >> 32), 0, 0 });
 			}
@@ -1933,10 +1974,10 @@ namespace Engine
 		return true;
 	}
 
-	bool ParticleRenderer::updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter)
+	bool ParticleRenderer::updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter, const bool reset)
 	{
 		const auto& settings = emitter.settings;
-		bool repack = emitter.clear || state.needsClear;
+		bool repack = reset;
 		if (repack)
 		{
 			state.curveVersions.clear();
@@ -2067,26 +2108,41 @@ namespace Engine
 		std::uint64_t bytes = 16; // Valid binding for emitters with no curve data.
 		try
 		{
-			m_curveUploadOffsets.clear();
-			m_curveUploadOffsets.reserve(m_gpuEmitterSubmissions.size());
-			for (const auto& emitter : m_gpuEmitterSubmissions)
+			m_curveSnapshots.clear();
+			m_curveSnapshotWords.clear();
+			for (const auto& batch : m_gpuEmitterBatches)
 			{
-				auto& state = *m_gpuEmitterStates.at(emitter.id);
-				if (!updateGpuCurves(state, emitter))
+				auto& state = *m_gpuEmitterStates.at(batch.updates.front().id);
+				auto limit = state.particleLimit;
+				bool needsClear = state.needsClear;
+				for (const auto& emitter : batch.updates)
 				{
-					LOG_ERROR("[ParticleEffect] GPU lifetime curves exceeded the supported key or set limit.");
-					return false;
+					if (limit != emitter.settings.maxParticles)
+					{
+						limit = emitter.settings.maxParticles;
+						needsClear = true;
+					}
+					if (!updateGpuCurves(state, emitter, needsClear || emitter.clear))
+					{
+						LOG_ERROR("[ParticleEffect] GPU lifetime curves exceeded the supported key or set limit.");
+						return false;
+					}
+					needsClear = false;
+					const auto size = (state.packedCurves.size()
+						+ emitter.settings.emissionRateKeys.size() * GPU_RATE_KEY_WORDS
+						+ emitter.settings.bursts.size() * GPU_BURST_WORDS) * sizeof(std::uint32_t);
+					if (size > (std::numeric_limits<std::uint32_t>::max)())
+					{
+						LOG_ERROR("[ParticleEffect] GPU particle input exceeds the shader address range.");
+						return false;
+					}
+					const auto firstWord = m_curveSnapshotWords.size();
+					m_curveSnapshotWords.insert(m_curveSnapshotWords.end(),
+						state.packedCurves.begin(), state.packedCurves.end());
+					m_curveSnapshots.push_back({ firstWord, state.packedCurves.size(),
+						size == 0 ? 0 : bytes, state.birthCurveVersion });
+					bytes += (size + 15) & ~std::uint64_t{ 15 };
 				}
-				const auto size = (state.packedCurves.size()
-					+ emitter.settings.emissionRateKeys.size() * GPU_RATE_KEY_WORDS
-					+ emitter.settings.bursts.size() * GPU_BURST_WORDS) * sizeof(std::uint32_t);
-				if (size > (std::numeric_limits<std::uint32_t>::max)())
-				{
-					LOG_ERROR("[ParticleEffect] GPU particle input exceeds the shader address range.");
-					return false;
-				}
-				m_curveUploadOffsets.push_back(size == 0 ? 0 : bytes);
-				bytes += (size + 15) & ~std::uint64_t{ 15 };
 			}
 		}
 		catch (const std::bad_alloc&)
@@ -2105,11 +2161,13 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Failed to allocate GPU lifetime curve input.");
 			return false;
 		}
-		for (std::size_t i = 0; i < m_gpuEmitterSubmissions.size(); ++i)
+		std::size_t snapshotIndex = 0;
+		for (const auto& batch : m_gpuEmitterBatches)
+		for (const auto& emitter : batch.updates)
 		{
-			const auto& emitter = m_gpuEmitterSubmissions[i];
-			const auto& packed = m_gpuEmitterStates.at(emitter.id)->packedCurves;
-			auto offset = m_curveUploadOffsets[i];
+			const auto& snapshot = m_curveSnapshots[snapshotIndex++];
+			const auto packed = std::span(m_curveSnapshotWords).subspan(snapshot.firstWord, snapshot.wordCount);
+			auto offset = snapshot.offset;
 			if (!packed.empty() && !upload.write(std::as_bytes(std::span(packed)), offset))
 				return false;
 			offset += packed.size() * sizeof(std::uint32_t);
@@ -2135,7 +2193,8 @@ namespace Engine
 		return true;
 	}
 
-	bool ParticleRenderer::ensureGpuEmitterBuffers(GpuEmitterState& state, const std::uint32_t requestedCapacity)
+	bool ParticleRenderer::ensureGpuEmitterBuffers(GpuEmitterState& state, const std::uint32_t requestedCapacity,
+		const std::uint32_t frameIndex)
 	{
 		if (requestedCapacity == 0 || requestedCapacity > MAX_GPU_PARTICLES)
 		{
@@ -2193,12 +2252,12 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Failed to allocate the GPU emission scheduler.");
 			return false;
 		}
-		if (state.buffers && state.lastFenceValue != 0 && m_fence != nullptr
-			&& !m_fence->isComplete(state.lastFenceValue))
+		if (state.buffers)
 		{
 			try
 			{
-				state.retiredBuffers.reserve(state.retiredBuffers.size() + 1);
+				m_frameRetiredGpuBuffers[frameIndex].reserve(m_frameRetiredGpuBuffers[frameIndex].size() + 1);
+				m_frameRetiredGpuBuffers[frameIndex].push_back({ std::move(state.buffers), state.lastFenceValue });
 			}
 			catch (const std::bad_alloc&)
 			{
@@ -2210,7 +2269,6 @@ namespace Engine
 				LOG_ERROR("[ParticleEffect] Retired GPU particle buffer list exceeds capacity.");
 				return false;
 			}
-			state.retiredBuffers.push_back({ std::move(state.buffers), state.lastFenceValue });
 		}
 		state.buffers = std::move(replacement);
 		state.capacity = capacity;

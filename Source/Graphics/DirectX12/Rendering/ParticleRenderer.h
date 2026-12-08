@@ -8,6 +8,7 @@
 #include "Graphics\Texture\TextureTypes.h"
 #include "Assets\Model\ModelTypes.h"
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -111,7 +112,6 @@ namespace Engine
 			};
 			std::unique_ptr<GpuEmitterBuffers> buffers;
 			DX12Resource scheduler;
-			std::vector<RetiredGpuBuffer> retiredBuffers;
 			std::vector<CurveVersion> curveVersions;
 			std::vector<std::uint32_t> packedCurves;
 			std::uint32_t birthCurveVersion = 0;
@@ -193,10 +193,10 @@ namespace Engine
 		bool ensureQuadInstanceCapacity(std::uint32_t frameIndex, std::size_t instanceCount);
 		bool ensureMeshInstanceCapacity(std::uint32_t frameIndex, std::size_t instanceCount);
 		bool ensureSceneCopy(std::uint32_t frameIndex, const DX12Resource& source);
-		bool ensureGpuEmitterBuffers(GpuEmitterState& state, std::uint32_t capacity);
+		bool ensureGpuEmitterBuffers(GpuEmitterState& state, std::uint32_t capacity, std::uint32_t frameIndex);
 		bool ensureGpuTrailBuffer(GpuEmitterState& state);
 		bool prepareGpuCurves(std::uint32_t frameIndex);
-		bool updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter);
+		bool updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter, bool reset);
 		bool resolveTexture(const std::filesystem::path& path, TextureColorSpace colorSpace,
 			std::uint32_t& texture, std::uint32_t* width = nullptr, std::uint32_t* height = nullptr);
 		const MeshData* resolveMesh(const std::filesystem::path& path);
@@ -275,7 +275,15 @@ namespace Engine
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_gpuSimulationSettings;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_gpuCurveSettings;
 		std::vector<std::uint32_t> m_curveBirthScratch;
-		std::vector<std::uint64_t> m_curveUploadOffsets;
+		struct GpuCurveSnapshot
+		{
+			std::size_t firstWord = 0;
+			std::size_t wordCount = 0;
+			std::uint64_t offset = 0;
+			std::uint32_t birthVersion = 0;
+		};
+		std::vector<std::uint32_t> m_curveSnapshotWords;
+		std::vector<GpuCurveSnapshot> m_curveSnapshots;
 		std::array<DX12Resource, FRAME_COUNT> m_sceneCopies;
 		std::array<std::optional<DX12DescriptorAllocation>, FRAME_COUNT> m_sceneCopyViews;
 		std::array<std::size_t, FRAME_COUNT> m_quadInstanceCapacities{};
@@ -285,10 +293,13 @@ namespace Engine
 		std::array<bool, FRAME_COUNT> m_frameUsesQuadInstanceBuffer{};
 		std::array<bool, FRAME_COUNT> m_frameUsesMeshInstanceBuffer{};
 		std::array<std::vector<std::uint64_t>, FRAME_COUNT> m_frameGpuEmitterIds;
+		// Resized buffers may still be referenced by earlier dispatches in the same frame.
+		std::array<std::vector<RetiredGpuBuffer>, FRAME_COUNT> m_frameRetiredGpuBuffers;
 		std::vector<ParticleRenderParticle> m_particles;
 		std::vector<ParticleRenderTrailSegment> m_trails;
 		std::vector<ParticleRenderRibbon> m_ribbons;
-		std::vector<ParticleGpuEmitterSubmission> m_gpuEmitterSubmissions;
+		std::vector<std::reference_wrapper<const ParticleGpuEmitterSubmission>> m_gpuEmitterSubmissions;
+		std::vector<ParticleGpuEmitterBatch> m_gpuEmitterBatches;
 		std::vector<std::uint64_t> m_removedGpuEmitters;
 		std::vector<DrawItem> m_drawItems;
 		std::vector<QuadInstance> m_quadInstances;

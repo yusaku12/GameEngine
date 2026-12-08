@@ -304,27 +304,42 @@ namespace Engine
 		}
 		const std::scoped_lock lock(m_mutex);
 		const auto existing = std::find_if(m_pendingGpuEmitters.begin(), m_pendingGpuEmitters.end(),
-			[&emitter](const ParticleGpuEmitterSubmission& item) { return item.id == emitter.id; });
-		std::size_t pendingParticleCapacity = 0;
-		for (const ParticleGpuEmitterSubmission& item : m_pendingGpuEmitters)
-			if (item.id != emitter.id)
-				pendingParticleCapacity += item.settings.maxParticles;
-		if (emitter.settings.maxParticles > MAX_RENDER_GPU_PARTICLES
-			- std::min(pendingParticleCapacity, MAX_RENDER_GPU_PARTICLES))
+			[&emitter](const ParticleGpuEmitterBatch& batch) { return batch.updates.front().id == emitter.id; });
+		if (m_pendingGpuUpdateCount >= MAX_PENDING_GPU_UPDATES)
+		{
+			LOG_ERROR("[ParticleEffect] GPU update queue limit of {} was exceeded.", MAX_PENDING_GPU_UPDATES);
+			return false;
+		}
+		const auto previousCapacity = existing == m_pendingGpuEmitters.end() ? 0u : existing->peakParticleCount;
+		const auto newCapacity = std::max(previousCapacity, emitter.settings.maxParticles);
+		const auto additionalCapacity = newCapacity - previousCapacity;
+		if (additionalCapacity > MAX_RENDER_GPU_PARTICLES - m_pendingGpuParticleCapacity)
 		{
 			LOG_ERROR("[ParticleEffect] GPU particle slot budget of {} was exceeded.", MAX_RENDER_GPU_PARTICLES);
 			return false;
 		}
+		const auto removed = std::find(m_removedGpuEmitters.begin(), m_removedGpuEmitters.end(), emitter.id);
 		try
 		{
+			ParticleGpuEmitterSubmission update = emitter;
+			if (removed != m_removedGpuEmitters.end())
+				update.clear = true;
 			if (existing != m_pendingGpuEmitters.end())
 			{
-				const bool resetDistance = existing->motion.resetDistance || emitter.motion.resetDistance;
-				*existing = emitter;
-				existing->motion.resetDistance = resetDistance;
+				existing->updates.push_back(std::move(update));
+				existing->peakParticleCount = newCapacity;
 			}
 			else
-				m_pendingGpuEmitters.push_back(emitter);
+			{
+				ParticleGpuEmitterBatch batch;
+				batch.updates.push_back(std::move(update));
+				batch.peakParticleCount = newCapacity;
+				m_pendingGpuEmitters.push_back(std::move(batch));
+			}
+			++m_pendingGpuUpdateCount;
+			m_pendingGpuParticleCapacity += additionalCapacity;
+			if (removed != m_removedGpuEmitters.end())
+				m_removedGpuEmitters.erase(removed);
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -344,21 +359,30 @@ namespace Engine
 		if (id == 0)
 			return;
 		const std::scoped_lock lock(m_mutex);
-		std::erase_if(m_pendingGpuEmitters,
-			[id](const ParticleGpuEmitterSubmission& emitter) { return emitter.id == id; });
-		if (std::find(m_removedGpuEmitters.begin(), m_removedGpuEmitters.end(), id) != m_removedGpuEmitters.end())
-			return;
-		try
+		if (std::find(m_removedGpuEmitters.begin(), m_removedGpuEmitters.end(), id) == m_removedGpuEmitters.end())
 		{
-			m_removedGpuEmitters.push_back(id);
+			try
+			{
+				m_removedGpuEmitters.push_back(id);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[ParticleEffect] Failed to queue GPU emitter removal.");
+				return;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[ParticleEffect] GPU emitter removal queue exceeds vector capacity.");
+				return;
+			}
 		}
-		catch (const std::bad_alloc&)
+		const auto pending = std::find_if(m_pendingGpuEmitters.begin(), m_pendingGpuEmitters.end(),
+			[id](const ParticleGpuEmitterBatch& batch) { return batch.updates.front().id == id; });
+		if (pending != m_pendingGpuEmitters.end())
 		{
-			LOG_ERROR("[ParticleEffect] Failed to queue GPU emitter removal.");
-		}
-		catch (const std::length_error&)
-		{
-			LOG_ERROR("[ParticleEffect] GPU emitter removal queue exceeds vector capacity.");
+			m_pendingGpuUpdateCount -= pending->updates.size();
+			m_pendingGpuParticleCapacity -= pending->peakParticleCount;
+			m_pendingGpuEmitters.erase(pending);
 		}
 	}
 
@@ -396,7 +420,7 @@ namespace Engine
 
 	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderParticle>& particles,
 		std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons,
-		std::vector<ParticleGpuEmitterSubmission>& gpuEmitters,
+		std::vector<ParticleGpuEmitterBatch>& gpuEmitters,
 		std::vector<std::uint64_t>& removedGpuEmitters)
 	{
 		const std::scoped_lock lock(m_mutex);
@@ -408,6 +432,8 @@ namespace Engine
 		ribbons.swap(m_pendingRibbons);
 		gpuEmitters.clear();
 		gpuEmitters.swap(m_pendingGpuEmitters);
+		m_pendingGpuUpdateCount = 0;
+		m_pendingGpuParticleCapacity = 0;
 		removedGpuEmitters.clear();
 		removedGpuEmitters.swap(m_removedGpuEmitters);
 	}
@@ -419,6 +445,8 @@ namespace Engine
 		m_pendingTrails.clear();
 		m_pendingRibbons.clear();
 		m_pendingGpuEmitters.clear();
+		m_pendingGpuUpdateCount = 0;
+		m_pendingGpuParticleCapacity = 0;
 		m_removedGpuEmitters.clear();
 		for (auto& failures : m_failedResources)
 			failures.clear();

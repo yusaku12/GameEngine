@@ -1,0 +1,321 @@
+#include "Pch.h"
+#include "Core\Logging\Logger.h"
+#include "Graphics\DirectX12\Command\Fence.h"
+#include "Graphics\DirectX12\Command\Queue.h"
+#include "Graphics\DirectX12\Device\Device.h"
+#include "Graphics\DirectX12\Rendering\ParticleRenderer.h"
+#include "Graphics\Shader\Shader.h"
+#include "Graphics\Texture\TextureManager.h"
+#include <d3d12sdklayers.h>
+#include <iostream>
+
+namespace
+{
+	using namespace Engine;
+	using Microsoft::WRL::ComPtr;
+
+	void require(const bool condition, const char* message)
+	{
+		if (!condition)
+		{
+			std::cerr << message << '\n';
+			std::abort();
+		}
+	}
+
+	struct RenderTest
+	{
+		static constexpr UINT width = 64;
+		static constexpr UINT height = 64;
+		DX12Device device;
+		DX12CommandQueue queue;
+		DX12Fence fence;
+		DX12ShaderVisibleDescriptorHeaps heaps;
+		ParticleRenderer renderer;
+		std::array<DX12Shader, 10> shaders;
+		ComPtr<ID3D12DescriptorHeap> rtvHeap;
+		ComPtr<ID3D12DescriptorHeap> dsvHeap;
+		ComPtr<ID3D12Resource> color;
+		ComPtr<ID3D12Resource> depth;
+		ComPtr<ID3D12Resource> readback;
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+		std::uint64_t readbackSize = 0;
+		std::uint32_t frame = 0;
+		ComPtr<ID3D12InfoQueue> debugMessages;
+
+		void initialize()
+		{
+			ComPtr<ID3D12Debug> debug;
+			const bool debugAvailable = SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));
+			DX12DeviceConfig config;
+			config.enableDebugLayer = debugAvailable;
+			config.enableGpuBasedValidation = debugAvailable;
+			require(device.initialize(config), "device initialization failed");
+			if (debugAvailable)
+				require(SUCCEEDED(device.get()->QueryInterface(IID_PPV_ARGS(&debugMessages))), "debug queue failed");
+			else
+				std::cout << "D3D12 debug layer unavailable; running without GPU validation.\n";
+			require(queue.initialize(*device.get(), DX12CommandQueueType::DIRECT), "queue initialization failed");
+			require(fence.initialize(*device.get()), "fence initialization failed");
+			require(heaps.initialize(*device.get(), fence), "descriptor heap initialization failed");
+			require(TextureManager::instance().initialize(device, queue, fence, heaps), "texture initialization failed");
+			require(renderer.initialize(device, fence, heaps), "particle renderer initialization failed");
+			const std::array paths{
+				"Assets\\Shaders\\Compiled\\Particles_vsMain_vs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_vsMesh_vs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_psMain_ps.cso",
+				"Assets\\Shaders\\Compiled\\Particles_vsGpu_vs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_psGpu_ps.cso",
+				"Assets\\Shaders\\Compiled\\Particles_csSimulate_cs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_csCompact_cs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_csSortParticles_cs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_vsSorted_vs.cso",
+				"Assets\\Shaders\\Compiled\\Particles_psSorted_ps.cso",
+			};
+			for (std::size_t index = 0; index < shaders.size(); ++index)
+				require(shaders[index].load({ paths[index] }), "particle shader loading failed");
+			require(renderer.rebuildPipeline(shaders[0], shaders[1], shaders[2], shaders[3], shaders[4],
+				shaders[5], shaders[6], shaders[7], shaders[8], shaders[9]), "particle pipeline initialization failed");
+
+			D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
+			heapDesc.NumDescriptors = 1;
+			heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+			require(SUCCEEDED(device.get()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&rtvHeap))), "RTV heap failed");
+			heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+			require(SUCCEEDED(device.get()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&dsvHeap))), "DSV heap failed");
+
+			D3D12_HEAP_PROPERTIES heap{};
+			heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+			heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			desc.Width = width;
+			desc.Height = height;
+			desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+			D3D12_CLEAR_VALUE clear{};
+			clear.Format = desc.Format;
+			require(SUCCEEDED(device.get()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+				D3D12_RESOURCE_STATE_RENDER_TARGET, &clear, IID_PPV_ARGS(&color))), "color target failed");
+			device.get()->CreateRenderTargetView(color.Get(), nullptr, rtvHeap->GetCPUDescriptorHandleForHeapStart());
+			device.get()->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &readbackSize);
+			desc.Format = DXGI_FORMAT_D32_FLOAT;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+			clear = {};
+			clear.Format = desc.Format;
+			clear.DepthStencil.Depth = 1.0f;
+			require(SUCCEEDED(device.get()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+				D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, IID_PPV_ARGS(&depth))), "depth target failed");
+			device.get()->CreateDepthStencilView(depth.Get(), nullptr, dsvHeap->GetCPUDescriptorHandleForHeapStart());
+
+			heap.Type = D3D12_HEAP_TYPE_READBACK;
+			desc = {};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = readbackSize;
+			desc.Height = 1;
+			desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			require(SUCCEEDED(device.get()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))), "readback buffer failed");
+		}
+
+		template<typename Record>
+		void execute(Record record)
+		{
+			ComPtr<ID3D12CommandAllocator> allocator;
+			ComPtr<ID3D12GraphicsCommandList> list;
+			require(SUCCEEDED(device.get()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+				IID_PPV_ARGS(&allocator))), "command allocator failed");
+			require(SUCCEEDED(device.get()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+				nullptr, IID_PPV_ARGS(&list))), "command list failed");
+			record(*list.Get());
+			require(SUCCEEDED(list->Close()), "command list close failed");
+			ID3D12CommandList* lists[]{ list.Get() };
+			require(queue.execute(lists), "command execution failed");
+			const auto value = fence.signal(*queue.get());
+			require(value != 0 && fence.waitOnCpu(value), "command fence failed");
+		}
+
+		std::vector<std::uint8_t> draw()
+		{
+			const auto rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+			const auto dsv = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+			execute([&](ID3D12GraphicsCommandList& list)
+				{
+					const float clear[4]{};
+					list.ClearRenderTargetView(rtv, clear, 0, nullptr);
+					list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+				});
+			const D3D12_VIEWPORT viewport{ 0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1 };
+			const D3D12_RECT scissor{ 0, 0, width, height };
+			require(renderer.record(frame, Matrix::Identity, Matrix::Identity, Vector3::Zero, Vector3::UnitZ,
+				rtv, dsv, viewport, scissor, DXGI_FORMAT_R8G8B8A8_UNORM, true), "particle recording failed");
+			ID3D12CommandList* list = renderer.getForExecution(frame);
+			require(list != nullptr && queue.execute(std::span(&list, 1)), "particle execution failed");
+			const auto value = fence.signal(*queue.get());
+			require(value != 0 && renderer.markSubmitted(frame, value) && fence.waitOnCpu(value), "particle fence failed");
+			frame = (frame + 1) % 2;
+			execute([&](ID3D12GraphicsCommandList& copy)
+				{
+					D3D12_RESOURCE_BARRIER barrier{};
+					barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+					barrier.Transition = { color.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+						D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE };
+					copy.ResourceBarrier(1, &barrier);
+					D3D12_TEXTURE_COPY_LOCATION destination{};
+					destination.pResource = readback.Get();
+					destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+					destination.PlacedFootprint = footprint;
+					D3D12_TEXTURE_COPY_LOCATION source{};
+					source.pResource = color.Get();
+					source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+					copy.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+					std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+					copy.ResourceBarrier(1, &barrier);
+				});
+			void* data = nullptr;
+			const D3D12_RANGE range{ 0, static_cast<SIZE_T>(readbackSize) };
+			require(SUCCEEDED(readback->Map(0, &range, &data)), "readback map failed");
+			const auto* pixels = static_cast<const std::uint8_t*>(data);
+			std::vector<std::uint8_t> result;
+			result.reserve(width * height * 4);
+			for (UINT row = 0; row < height; ++row)
+				result.insert(result.end(), pixels + row * footprint.Footprint.RowPitch,
+					pixels + row * footprint.Footprint.RowPitch + width * 4);
+			const D3D12_RANGE written{ 0, 0 };
+			readback->Unmap(0, &written);
+			return result;
+		}
+
+		void finalize()
+		{
+			require(renderer.finalize(), "particle renderer finalization failed");
+			require(TextureManager::instance().finalize(), "texture finalization failed");
+			require(heaps.finalize(), "descriptor heap finalization failed");
+			if (debugMessages)
+			{
+				const auto count = debugMessages->GetNumStoredMessagesAllowedByRetrievalFilter();
+				for (std::uint64_t index = 0; index < count; ++index)
+				{
+					SIZE_T bytes = 0;
+					require(SUCCEEDED(debugMessages->GetMessage(index, nullptr, &bytes)), "debug message size failed");
+					std::vector<std::byte> storage(bytes);
+					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+					require(SUCCEEDED(debugMessages->GetMessage(index, message, &bytes)), "debug message read failed");
+					if (message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION
+						|| message->Severity == D3D12_MESSAGE_SEVERITY_ERROR)
+					{
+						std::cerr << "D3D12 validation: " << message->pDescription << '\n';
+						std::abort();
+					}
+				}
+			}
+			debugMessages.Reset();
+			readback.Reset();
+			depth.Reset();
+			color.Reset();
+			dsvHeap.Reset();
+			rtvHeap.Reset();
+			fence.finalize();
+			queue.finalize();
+			device.finalize();
+		}
+	};
+
+	std::vector<ParticleGpuEmitterSubmission> makeSteps(const std::uint64_t id, const int scenario)
+	{
+		ParticleGpuEmitterSubmission step;
+		step.id = id;
+		step.settings.simulationBackend = ParticleSimulationBackend::GPU;
+		step.settings.maxParticles = 4;
+		step.settings.emissionRate = 0;
+		step.settings.burstCount = 1;
+		step.settings.lifetimeMin = step.settings.lifetimeMax = 2;
+		step.settings.speedMin = step.settings.speedMax = 0.3f;
+		step.settings.direction = Vector3::UnitX;
+		step.settings.spreadAngleDegrees = 0;
+		step.settings.gravity = Vector3::Zero;
+		step.settings.startSize = step.settings.endSize = 0.4f;
+		step.settings.startColor = step.settings.endColor = Vector4::One;
+		step.settings.initialRotationMin = step.settings.initialRotationMax = 0;
+		step.settings.trailEnabled = scenario == 3 || scenario == 5 || scenario == 6;
+		step.settings.trailMinDistance = 0.001f;
+		step.settings.curves.color = { { 0, Vector4(1, 0, 0, 1) }, { 1, Vector4(1, 1, 0, 1) } };
+		step.worldMatrix = Matrix::CreateTranslation(0, 0, 0.5f);
+		step.deltaTime = 0.1f;
+		step.emission.activeTime = 0.1f;
+		step.emission.initial = true;
+		step.emission.endPhase = 0.1;
+		step.clear = true;
+		step.spawnSeed = 17;
+		std::vector<ParticleGpuEmitterSubmission> steps{ step };
+		step.clear = false;
+		step.emission.initial = false;
+		step.emission.phase = 0.1;
+		step.emission.endPhase = 0.2;
+		step.spawnSeed = 18;
+		step.settings.curves.color = { { 0, Vector4(0, 1, 0, 1) }, { 1, Vector4(0, 1, 1, 1) } };
+		if (scenario == 1 || scenario == 5)
+		{
+			step.settings.maxParticles = 8;
+			step.emission.initial = true;
+		}
+		if (scenario == 2 || scenario == 6)
+		{
+			step.clear = true;
+			step.emission.initial = true;
+		}
+		steps.push_back(step);
+		step.clear = false;
+		step.emission.initial = true;
+		step.emission.phase = 0.2;
+		step.emission.endPhase = 0.3;
+		step.spawnSeed = 19;
+		steps.push_back(step);
+		if (scenario == 4)
+		{
+			step.deltaTime = 0;
+			step.emission = {};
+			steps.push_back(step);
+		}
+		return steps;
+	}
+}
+
+int main()
+{
+	LoggerConfig logger;
+	logger.useFile = false;
+	logger.useDebugOutput = false;
+	require(Logger::instance().initialize(logger), "logger initialization failed");
+	RenderTest test;
+	test.initialize();
+	auto& queue = ParticleRenderSubmissionQueue::instance();
+	for (int scenario = 0; scenario < 7; ++scenario)
+	{
+		const auto batched = makeSteps(static_cast<std::uint64_t>(scenario * 2 + 1), scenario);
+		for (const auto& step : batched)
+			require(queue.submitGpuEmitter(step), "batched submission failed");
+		const auto batchedImage = test.draw();
+		const auto separate = makeSteps(static_cast<std::uint64_t>(scenario * 2 + 2), scenario);
+		std::vector<std::uint8_t> separateImage;
+		std::vector<std::uint8_t> initialImage;
+		for (const auto& step : separate)
+		{
+			require(queue.submitGpuEmitter(step), "separate submission failed");
+			separateImage = test.draw();
+			if (initialImage.empty())
+				initialImage = separateImage;
+		}
+		require(std::any_of(batchedImage.begin(), batchedImage.end(), [](const auto value) { return value != 0; }),
+			"particle image was empty");
+		require(initialImage != separateImage, "later updates did not change the particle image");
+		require(batchedImage == separateImage, "batched GPU output differs from separate updates");
+	}
+	test.finalize();
+	Logger::instance().finalize();
+	std::cout << "Particle GPU rendering tests passed.\n";
+}
