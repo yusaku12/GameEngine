@@ -6,7 +6,6 @@
 #include "Core\Math\MathTypes.h"
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include <array>
-#include <memory>
 #include <span>
 #include <unordered_set>
 #include <vector>
@@ -22,57 +21,6 @@ namespace Engine
 		Count
 	};
 
-	/** @brief Immutable visual configuration shared by particles in a submission. */
-	struct ParticleRenderVisual
-	{
-		std::filesystem::path texturePath;
-		ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
-		std::uint32_t flipbookColumns = 1;
-		std::uint32_t flipbookRows = 1;
-		ParticleOrientation orientation = ParticleOrientation::Camera;
-		Vector3 orientationDirection = Vector3::Up;
-		float stretchBySpeed = 0.0f;
-		float softDistance = 0.0f;
-		std::filesystem::path secondaryTexturePath;
-		std::filesystem::path maskTexturePath;
-		std::filesystem::path distortionTexturePath;
-		float uvDistortion = 0.0f;
-		float refractionPixels = 0.0f;
-		std::filesystem::path meshPath;
-	};
-
-	/** @brief Particle data with an immutable visual snapshot copied to rendering. */
-	struct ParticleRenderParticle
-	{
-		Vector3 position = Vector3::Zero;
-		Vector4 color = Vector4::One;
-		float size = 0;
-		float rotation = 0;
-		Vector2 uvMin = Vector2::Zero;
-		Vector2 uvMax = Vector2::One;
-		std::shared_ptr<const ParticleRenderVisual> visual;
-		Vector2 sizeScale = Vector2::One; //!< Horizontal and vertical billboard scales.
-		Vector3 velocity = Vector3::Zero; //!< Current world-space particle velocity.
-		Vector2 uvOffset = Vector2::Zero; //!< Scroll in flipbook-cell units.
-		Vector2 nextUvMin = Vector2::Zero;
-		Vector2 nextUvMax = Vector2::One;
-		float frameBlend = 0.0f;
-	};
-
-	/** @brief One camera-facing, world-space trail segment with neighboring points for its joins. */
-	struct ParticleRenderTrailSegment
-	{
-		Vector3 previous = Vector3::Zero;
-		Vector3 start = Vector3::Zero;
-		Vector3 end = Vector3::Zero;
-		Vector3 next = Vector3::Zero;
-		Vector4 startColor = Vector4::One;
-		Vector4 endColor = Vector4::One;
-		float startWidth = 0;
-		float endWidth = 0;
-		ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
-	};
-
 	/** @brief Validated render-space control point for an independent ribbon. */
 	struct ParticleRenderRibbonPoint
 	{
@@ -81,7 +29,6 @@ namespace Engine
 		float width = 0.1f;
 	};
 
-	/** @brief Independent polyline submitted as a camera-facing ribbon. */
 	/** @brief Independent polyline submitted as a camera-facing ribbon. */
 	struct ParticleRenderRibbon
 	{
@@ -155,8 +102,6 @@ namespace Engine
 	class ParticleRenderSubmissionQueue
 	{
 	public:
-		static constexpr std::size_t MAX_RENDER_PARTICLES = 65536;
-		static constexpr std::size_t MAX_RENDER_TRAIL_SEGMENTS = 65536;
 		static constexpr std::size_t MAX_RENDER_RIBBONS = 4096;
 		static constexpr std::size_t MAX_RENDER_RIBBON_POINTS = 65536;
 		static constexpr std::size_t MAX_RENDER_GPU_PARTICLES = 65536;
@@ -170,10 +115,8 @@ namespace Engine
 		bool gpuSortingSupported() const noexcept { return m_gpuSortingSupported.load(); }
 		GE_DISABLE_COPY_AND_MOVE(ParticleRenderSubmissionQueue);
 
-		/** @brief Atomically appends validated particle and trail snapshots. */
-		bool submit(std::span<const ParticleRenderParticle> particles,
-			std::span<const ParticleRenderTrailSegment> trails = {},
-			std::span<const ParticleRenderRibbon> ribbons = {});
+		/** @brief Atomically appends validated independent ribbon snapshots. */
+		bool submitRibbons(std::span<const ParticleRenderRibbon> ribbons);
 		/**
 		 * @brief Queues one GPU emitter update in submission order.
 		 * @return False on invalid input, allocation failure or queue budget exhaustion; pending updates are retained.
@@ -181,17 +124,8 @@ namespace Engine
 		bool submitGpuEmitter(const ParticleGpuEmitterSubmission& emitter);
 		/** @brief Discards pending updates and queues removal of persistent state for an emitter. */
 		void removeGpuEmitter(std::uint64_t id);
-		/** @brief Moves pending particles and discards any pending trail segments. */
-		void consume(std::vector<ParticleRenderParticle>& destination);
-		/** @brief Moves both pending snapshot types to reusable render-thread buffers. */
-		void consume(std::vector<ParticleRenderParticle>& particles,
-			std::vector<ParticleRenderTrailSegment>& trails);
-		/** @brief Moves all pending snapshot types to reusable render-thread buffers. */
-		void consume(std::vector<ParticleRenderParticle>& particles,
-			std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons);
-		/** @brief Moves all CPU and GPU particle submissions to the render thread. */
-		void consume(std::vector<ParticleRenderParticle>& particles,
-			std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons,
+		/** @brief Moves ribbon snapshots and GPU emitter submissions to the render thread. */
+		void consume(std::vector<ParticleRenderRibbon>& ribbons,
 			std::vector<ParticleGpuEmitterBatch>& gpuEmitters, std::vector<std::uint64_t>& removedGpuEmitters);
 		/** @brief Discards queued particles during renderer shutdown. */
 		void clear() noexcept;
@@ -210,8 +144,6 @@ namespace Engine
 
 		std::mutex m_mutex;
 		std::atomic<bool> m_gpuSortingSupported{ false };
-		std::vector<ParticleRenderParticle> m_pending;
-		std::vector<ParticleRenderTrailSegment> m_pendingTrails;
 		std::vector<ParticleRenderRibbon> m_pendingRibbons;
 		std::vector<ParticleGpuEmitterBatch> m_pendingGpuEmitters;
 		std::size_t m_pendingGpuUpdateCount = 0;

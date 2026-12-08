@@ -160,10 +160,8 @@ namespace Engine
 			return false;
 		}
 		m_quadInstanceCapacities.fill(0);
-		m_meshInstanceCapacities.fill(0);
 		m_frameRecorded.fill(false);
 		m_frameUsesQuadInstanceBuffer.fill(false);
-		m_frameUsesMeshInstanceBuffer.fill(false);
 		for (DX12CommandList& commandList : m_commandLists)
 		{
 			if (!commandList.initialize(*device.get(), DX12CommandQueueType::DIRECT))
@@ -200,8 +198,6 @@ namespace Engine
 	{
 		bool succeeded = true;
 		for (DX12UploadBuffer& buffer : m_quadInstanceBuffers)
-			succeeded = buffer.finalize() && succeeded;
-		for (DX12UploadBuffer& buffer : m_meshInstanceBuffers)
 			succeeded = buffer.finalize() && succeeded;
 		for (auto& buffer : m_gpuSimulationSettings)
 			succeeded = buffer.finalize() && succeeded;
@@ -259,10 +255,6 @@ namespace Engine
 			pipeline.finalize();
 		for (auto& pipeline : m_deferredPipelines)
 			pipeline.finalize();
-		for (auto& pipeline : m_forwardMeshPipelines)
-			pipeline.finalize();
-		for (auto& pipeline : m_deferredMeshPipelines)
-			pipeline.finalize();
 		for (auto& pipeline : m_forwardGpuPipelines)
 			pipeline.finalize();
 		for (auto& pipeline : m_deferredGpuPipelines)
@@ -294,14 +286,10 @@ namespace Engine
 		for (auto& buffers : m_frameRetiredGpuBuffers)
 			buffers.clear();
 		m_quadInstanceCapacities.fill(0);
-		m_meshInstanceCapacities.fill(0);
 		for (auto& usedMeshes : m_usedMeshes)
 			usedMeshes.clear();
 		m_frameRecorded.fill(false);
 		m_frameUsesQuadInstanceBuffer.fill(false);
-		m_frameUsesMeshInstanceBuffer.fill(false);
-		m_particles.clear();
-		m_trails.clear();
 		m_ribbons.clear();
 		m_gpuEmitterSubmissions.clear();
 		m_visibleGpuEmitters.clear();
@@ -309,9 +297,7 @@ namespace Engine
 		m_removedGpuEmitters.clear();
 		m_drawItems.clear();
 		m_quadInstances.clear();
-		m_meshInstances.clear();
 		m_batches.clear();
-		m_resolvedVisuals.clear();
 		m_renderedRibbons = 0;
 		m_gpuEmitterDrawCount = 0;
 		m_textureCache.clear();
@@ -330,7 +316,7 @@ namespace Engine
 	}
 
 	bool ParticleRenderer::rebuildPipeline(const DX12Shader& vertexShader,
-		const DX12Shader& meshVertexShader, const DX12Shader& pixelShader,
+		const DX12Shader& pixelShader,
 		const DX12Shader& gpuVertexShader, const DX12Shader& gpuPixelShader,
 		const DX12Shader& simulationShader, const DX12Shader& compactionShader,
 		const DX12Shader& sortShader, const DX12Shader& sortedVertexShader, const DX12Shader& sortedPixelShader)
@@ -347,35 +333,6 @@ namespace Engine
 			&& offsetof(QuadInstance, uvOffset) == 56 && offsetof(QuadInstance, color) == 64
 			&& offsetof(QuadInstance, endColor) == 80 && offsetof(QuadInstance, uvBounds) == 96
 			&& offsetof(QuadInstance, nextUvBounds) == 112);
-		constexpr std::array meshInputLayout{
-			D3D12_INPUT_ELEMENT_DESC{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,
-				0, static_cast<UINT>(offsetof(MeshVertex, position)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			D3D12_INPUT_ELEMENT_DESC{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,
-				0, static_cast<UINT>(offsetof(MeshVertex, uv)), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			D3D12_INPUT_ELEMENT_DESC{ "INSTANCE_POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, position)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "INSTANCE_RIGHT", 0, DXGI_FORMAT_R32G32B32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, right)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "INSTANCE_UP", 0, DXGI_FORMAT_R32G32B32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, up)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "INSTANCE_NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, normal)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, color)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, uvBounds)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, uvOffset)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, nextUvBounds)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			D3D12_INPUT_ELEMENT_DESC{ "TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT,
-				1, static_cast<UINT>(offsetof(MeshInstance, frameBlend)), D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		};
-		static_assert(sizeof(MeshInstance) == 112 && offsetof(MeshInstance, position) == 0
-			&& offsetof(MeshInstance, right) == 12 && offsetof(MeshInstance, up) == 24
-			&& offsetof(MeshInstance, normal) == 36 && offsetof(MeshInstance, color) == 48
-			&& offsetof(MeshInstance, uvBounds) == 64 && offsetof(MeshInstance, uvOffset) == 80
-			&& offsetof(MeshInstance, nextUvBounds) == 88 && offsetof(MeshInstance, frameBlend) == 104);
 		D3D12_ROOT_PARAMETER viewProjectionConstants{};
 		viewProjectionConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		viewProjectionConstants.Constants = { 0, 0, 16 };
@@ -418,11 +375,6 @@ namespace Engine
 			.enableDirectResourceHeapIndexing = true,
 			.enableDirectSamplerHeapIndexing = true,
 		};
-		DX12GraphicsPipelineConfig meshConfig = config;
-		meshConfig.vertexShader = &meshVertexShader;
-		meshConfig.inputLayout = meshInputLayout;
-		meshConfig.rootParameters = std::span(rootParameters).first(rootParameters.size() - 1);
-
 		D3D12_ROOT_PARAMETER gpuParticleBuffer{};
 		gpuParticleBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		gpuParticleBuffer.Descriptor.ShaderRegister = 6;
@@ -448,8 +400,6 @@ namespace Engine
 
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> forward;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> deferred;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> forwardMesh;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> deferredMesh;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> forwardGpu;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> deferredGpu;
 		DX12ComputePipeline gpuSimulation;
@@ -529,7 +479,7 @@ namespace Engine
 			const std::array sortedRoots{ viewProjectionConstants,
 				rootDescriptor(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, D3D12_SHADER_VISIBILITY_PIXEL),
 				constants(10, 16), rootDescriptor(srv, 9, D3D12_SHADER_VISIBILITY_VERTEX),
-				constants(9, 4), rootDescriptor(srv, 10), rootDescriptor(srv, 11),
+				constants(9, 4), rootDescriptor(srv, 11),
 				rootDescriptor(srv, 12), rootDescriptor(srv, 13), constants(12, 1),
 				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX), constants(1, 8) };
 			DX12GraphicsPipelineConfig sortedConfig = config;
@@ -547,7 +497,7 @@ namespace Engine
 			arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
 			arguments[1].Constant = { 4, 0, 4 };
 			arguments[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
-			arguments[2].ShaderResourceView.RootParameterIndex = 10;
+			arguments[2].ShaderResourceView.RootParameterIndex = 9;
 			arguments[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
 			const D3D12_COMMAND_SIGNATURE_DESC signature{ sizeof(ParticleCommand),
 				static_cast<UINT>(arguments.size()), arguments.data(), 0 };
@@ -571,10 +521,6 @@ namespace Engine
 		forwardConfig.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		DX12GraphicsPipelineConfig deferredConfig = config;
 		deferredConfig.renderTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		DX12GraphicsPipelineConfig forwardMeshConfig = meshConfig;
-		forwardMeshConfig.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-		DX12GraphicsPipelineConfig deferredMeshConfig = meshConfig;
-		deferredMeshConfig.renderTargetFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		DX12GraphicsPipelineConfig forwardGpuConfig = gpuConfig;
 		forwardGpuConfig.renderTargetFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 		DX12GraphicsPipelineConfig deferredGpuConfig = gpuConfig;
@@ -602,12 +548,6 @@ namespace Engine
 			deferredConfig.enableAdditiveBlend = forwardConfig.enableAdditiveBlend;
 			deferredConfig.overrideBlend = forwardConfig.overrideBlend;
 			deferredConfig.blendOverride = forwardConfig.blendOverride;
-			forwardMeshConfig.enableAdditiveBlend = forwardConfig.enableAdditiveBlend;
-			forwardMeshConfig.overrideBlend = forwardConfig.overrideBlend;
-			forwardMeshConfig.blendOverride = forwardConfig.blendOverride;
-			deferredMeshConfig.enableAdditiveBlend = deferredConfig.enableAdditiveBlend;
-			deferredMeshConfig.overrideBlend = deferredConfig.overrideBlend;
-			deferredMeshConfig.blendOverride = deferredConfig.blendOverride;
 			forwardGpuConfig.enableAdditiveBlend = forwardConfig.enableAdditiveBlend;
 			forwardGpuConfig.overrideBlend = forwardConfig.overrideBlend;
 			forwardGpuConfig.blendOverride = forwardConfig.blendOverride;
@@ -616,8 +556,6 @@ namespace Engine
 			deferredGpuConfig.blendOverride = deferredConfig.blendOverride;
 			if (!forward[index].initialize(*m_device->get(), forwardConfig)
 				|| !deferred[index].initialize(*m_device->get(), deferredConfig)
-				|| !forwardMesh[index].initialize(*m_device->get(), forwardMeshConfig)
-				|| !deferredMesh[index].initialize(*m_device->get(), deferredMeshConfig)
 				|| !forwardGpu[index].initialize(*m_device->get(), forwardGpuConfig)
 				|| !deferredGpu[index].initialize(*m_device->get(), deferredGpuConfig))
 			{
@@ -629,8 +567,6 @@ namespace Engine
 		{
 			m_forwardPipelines[index].swap(forward[index]);
 			m_deferredPipelines[index].swap(deferred[index]);
-			m_forwardMeshPipelines[index].swap(forwardMesh[index]);
-			m_deferredMeshPipelines[index].swap(deferredMesh[index]);
 			m_forwardGpuPipelines[index].swap(forwardGpu[index]);
 			m_deferredGpuPipelines[index].swap(deferredGpu[index]);
 		}
@@ -659,15 +595,13 @@ namespace Engine
 
 		m_frameRecorded[frameIndex] = false;
 		m_frameUsesQuadInstanceBuffer[frameIndex] = false;
-		m_frameUsesMeshInstanceBuffer[frameIndex] = false;
 		m_frameUsesSort[frameIndex] = false;
 		m_usedMeshes[frameIndex].clear();
 		m_frameGpuEmitterIds[frameIndex].clear();
 		m_gpuEmitterDrawCount = 0;
 		++m_frameNumber;
 		auto& submissions = ParticleRenderSubmissionQueue::instance();
-		submissions.consume(m_particles, m_trails, m_ribbons,
-			m_gpuEmitterBatches, m_removedGpuEmitters);
+		submissions.consume(m_ribbons, m_gpuEmitterBatches, m_removedGpuEmitters);
 		for (const std::uint64_t id : m_removedGpuEmitters)
 		{
 			const auto state = m_gpuEmitterStates.find(id);
@@ -744,8 +678,6 @@ namespace Engine
 		}
 		if (!enabled)
 		{
-			m_particles.clear();
-			m_trails.clear();
 			m_ribbons.clear();
 		}
 		for (auto state = m_gpuEmitterStates.begin(); state != m_gpuEmitterStates.end();)
@@ -759,7 +691,7 @@ namespace Engine
 			else
 				++state;
 		}
-		if (m_particles.empty() && m_trails.empty() && m_ribbons.empty() && m_gpuEmitterSubmissions.empty())
+		if (m_ribbons.empty() && m_gpuEmitterSubmissions.empty())
 			return true;
 
 		if (!isFinite(viewProjection) || !isFinite(cameraPosition) || !isFinite(cameraForward))
@@ -767,14 +699,8 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Camera data is invalid for particle rendering.");
 			return false;
 		}
-		const std::size_t totalPrimitives = m_particles.size() + m_trails.size() + m_ribbons.size();
-		if (m_particles.size() > (std::numeric_limits<std::size_t>::max)() / 6
-			|| m_trails.size() > (std::numeric_limits<std::size_t>::max)() / 6)
-		{
-			LOG_ERROR("[ParticleEffect] Particle snapshot exceeds DirectX 12 draw limits.");
-			return false;
-		}
-		std::size_t minimumVertexCount = (m_particles.size() + m_trails.size()) * 6;
+		const std::size_t totalPrimitives = m_ribbons.size();
+		std::size_t minimumVertexCount = 0;
 		for (const ParticleRenderRibbon& ribbon : m_ribbons)
 		{
 			if (ribbon.points.size() < 2
@@ -790,18 +716,6 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Particle snapshot exceeds DirectX 12 draw limits.");
 			return false;
 		}
-		for (const ParticleRenderParticle& particle : m_particles)
-			if (!std::isfinite(particle.position.x) || !std::isfinite(particle.position.y)
-				|| !std::isfinite(particle.position.z) || !std::isfinite(particle.size)
-				|| particle.size <= 0.0f || !std::isfinite(particle.rotation)
-				|| !std::isfinite(particle.sizeScale.x) || particle.sizeScale.x <= 0.0f
-				|| !std::isfinite(particle.sizeScale.y) || particle.sizeScale.y <= 0.0f
-				|| !std::isfinite(particle.color.x) || !std::isfinite(particle.color.y)
-				|| !std::isfinite(particle.color.z) || !std::isfinite(particle.color.w))
-			{
-				LOG_ERROR("[ParticleEffect] Particle snapshot contains invalid render data.");
-				return false;
-			}
 		if (targetFormat != DXGI_FORMAT_R16G16B16A16_FLOAT
 			&& targetFormat != DXGI_FORMAT_R8G8B8A8_UNORM)
 		{
@@ -836,28 +750,6 @@ namespace Engine
 		try
 		{
 			m_drawItems.resize(totalPrimitives);
-			for (std::size_t index = 0; index < m_particles.size(); ++index)
-			{
-				const float depth = (m_particles[index].position - cameraPosition).Dot(normalizedCameraForward);
-				if (!std::isfinite(depth))
-				{
-					LOG_ERROR("[ParticleEffect] Particle depth is invalid for sorting.");
-					return false;
-				}
-				m_drawItems[index] = { index, depth, DrawItem::Kind::Particle };
-			}
-			for (std::size_t index = 0; index < m_trails.size(); ++index)
-			{
-				const auto& trail = m_trails[index];
-				const Vector3 midpoint = trail.start * 0.5f + trail.end * 0.5f;
-				const float depth = (midpoint - cameraPosition).Dot(normalizedCameraForward);
-				if (!std::isfinite(depth))
-				{
-					LOG_ERROR("[ParticleEffect] Trail depth is invalid for sorting.");
-					return false;
-				}
-				m_drawItems[m_particles.size() + index] = { index, depth, DrawItem::Kind::Trail };
-			}
 			for (std::size_t index = 0; index < m_ribbons.size(); ++index)
 			{
 				const auto& ribbon = m_ribbons[index];
@@ -871,8 +763,7 @@ namespace Engine
 					LOG_ERROR("[ParticleEffect] Ribbon depth is invalid for sorting.");
 					return false;
 				}
-				m_drawItems[m_particles.size() + m_trails.size() + index] =
-				{ index, depth, DrawItem::Kind::Ribbon };
+				m_drawItems[index] = { index, depth };
 			}
 			if (!sorted)
 				std::sort(m_drawItems.begin(), m_drawItems.end(),
@@ -901,14 +792,11 @@ namespace Engine
 			return false;
 		}
 		m_batches.clear();
-		m_resolvedVisuals.clear();
-		m_meshInstances.clear();
 		const auto appendBand = [this, sorted, texture = whiteInfo->srvIndex](const ParticleBlendMode blendMode, const float depth,
 			const QuadInstance& instance)
 			{
 				constexpr std::uint32_t bandAppearance = 2;
-				if (m_batches.empty() || m_batches.back().mesh != nullptr
-					|| m_batches.back().appearance != bandAppearance
+				if (m_batches.empty() || m_batches.back().appearance != bandAppearance
 					|| m_batches.back().blendMode != blendMode || (sorted && m_batches.back().depth != depth))
 				{
 					m_batches.push_back({ .texture = texture, .blendMode = blendMode,
@@ -924,290 +812,45 @@ namespace Engine
 		{
 			for (const DrawItem& draw : m_drawItems)
 			{
-				if (draw.kind == DrawItem::Kind::Trail)
+				const ParticleRenderRibbon& ribbon = m_ribbons[draw.index];
+				const std::size_t segmentCount = ribbon.points.size() - 1;
+				if (segmentCount > MAX_QUAD_INSTANCES - m_quadInstances.size())
 				{
-					if (m_quadInstances.size() >= MAX_QUAD_INSTANCES)
-					{
-						LOG_ERROR("[ParticleEffect] Particle vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
-						return false;
-					}
-					const ParticleRenderTrailSegment& trail = m_trails[draw.index];
-					const Vector3 startTangent = trail.end - trail.previous;
-					const Vector3 endTangent = trail.next - trail.start;
-					if (!isFinite(startTangent) || !isFinite(endTangent))
-					{
-						LOG_ERROR("[ParticleEffect] Trail tangent is invalid.");
-						return false;
-					}
-					const auto sideFor = [&normalizedCameraForward, &right](const Vector3& tangent)
-						{
-							const float scale = std::max({ std::abs(tangent.x), std::abs(tangent.y), std::abs(tangent.z) });
-							if (scale < 1e-10f)
-								return right;
-							Vector3 side = (tangent / scale).Cross(normalizedCameraForward);
-							const float lengthSquared = side.LengthSquared();
-							if (lengthSquared < 1e-10f)
-								return right;
-							return side / std::sqrt(lengthSquared);
-						};
-					const Vector3 startSide = sideFor(startTangent) * (trail.startWidth * 0.5f);
-					const Vector3 endSide = sideFor(endTangent) * (trail.endWidth * 0.5f);
-					if (!isFinite(startSide) || !isFinite(endSide))
-					{
-						LOG_ERROR("[ParticleEffect] Trail side vector is invalid.");
-						return false;
-					}
-					appendBand(trail.blendMode, draw.depth, { .origin = trail.start, .geometryKind = QuadGeometryKind::Band,
-						.rightOrEnd = trail.end, .upOrStartSide = startSide, .endSide = endSide,
-						.color = trail.startColor, .endColor = trail.endColor });
-					continue;
-				}
-				if (draw.kind == DrawItem::Kind::Ribbon)
-				{
-					const ParticleRenderRibbon& ribbon = m_ribbons[draw.index];
-					const std::size_t segmentCount = ribbon.points.size() - 1;
-					if (segmentCount > MAX_QUAD_INSTANCES - m_quadInstances.size())
-					{
-						LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
-						return false;
-					}
-					for (std::size_t index = 0; index < ribbon.points.size(); ++index)
-					{
-						const std::size_t previous = index == 0 ? 0 : index - 1;
-						const std::size_t next = std::min(index + 1, ribbon.points.size() - 1);
-						const Vector3 tangent = ribbon.points[next].position - ribbon.points[previous].position;
-						if (!isFinite(tangent))
-						{
-							LOG_ERROR("[ParticleEffect] Ribbon tangent is invalid.");
-							return false;
-						}
-						// Large finite tangents can overflow the cross product or its squared length.
-						if (std::max({ std::abs(tangent.x), std::abs(tangent.y), std::abs(tangent.z) }) > 1e18f
-							&& !std::isfinite(tangent.Cross(normalizedCameraForward).LengthSquared()))
-						{
-							LOG_ERROR("[ParticleEffect] Ribbon side vector is invalid.");
-							return false;
-						}
-					}
-					for (std::size_t segment = 0; segment < segmentCount; ++segment)
-					{
-						const auto& start = ribbon.points[segment];
-						const auto& end = ribbon.points[segment + 1];
-						const auto& previous = ribbon.points[segment == 0 ? 0 : segment - 1];
-						const auto& next = ribbon.points[std::min(segment + 2, segmentCount)];
-						appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .geometryKind = QuadGeometryKind::Ribbon,
-							.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
-							.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
-							.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
-								normalizedCameraForward.z, 0.0f),
-							.nextUvBounds = Vector4(right.x, right.y, right.z, 0.0f) });
-					}
-					++m_renderedRibbons;
-					continue;
-				}
-				const ParticleRenderParticle& particle = m_particles[draw.index];
-				const ParticleRenderVisual* const visual = particle.visual.get();
-				auto resolved = std::find_if(m_resolvedVisuals.begin(), m_resolvedVisuals.end(),
-					[visual](const ResolvedVisual& item) { return item.visual == visual; });
-				if (resolved == m_resolvedVisuals.end())
-				{
-					ResolvedVisual item{ visual, whiteInfo->srvIndex, 1, 1, false, true };
-					item.auxiliaryTextures.fill(whiteInfo->srvIndex);
-					if (visual)
-					{
-						if (!visual->meshPath.empty())
-						{
-							item.mesh = resolveMesh(visual->meshPath);
-							item.valid = item.mesh != nullptr;
-						}
-						item.textured = !visual->texturePath.empty();
-						const std::array paths{ &visual->secondaryTexturePath, &visual->maskTexturePath,
-							&visual->distortionTexturePath };
-						const bool primaryValid = resolveTexture(visual->texturePath, TextureColorSpace::SRGB,
-							item.texture, &item.width, &item.height);
-						item.valid = primaryValid && item.valid;
-						for (std::size_t index = 0; index < paths.size(); ++index)
-						{
-							if (!paths[index]->empty())
-								item.textureFlags |= 1u << index;
-							const bool valid = resolveTexture(*paths[index],
-								index == 0 ? TextureColorSpace::SRGB : TextureColorSpace::Linear,
-								item.auxiliaryTextures[index], nullptr, nullptr);
-							item.valid = valid && item.valid;
-						}
-					}
-					m_resolvedVisuals.push_back(item);
-					resolved = std::prev(m_resolvedVisuals.end());
-				}
-				if (!resolved->valid)
-					continue;
-				const ParticleBlendMode blendMode = visual ? visual->blendMode : ParticleBlendMode::Alpha;
-				const std::uint32_t appearance = resolved->textured ? 1u : (resolved->mesh ? 2u : 0u);
-				const float softDistance = visual ? visual->softDistance : 0.0f;
-				const float uvDistortion = visual ? visual->uvDistortion : 0.0f;
-				const float refractionPixels = visual ? visual->refractionPixels : 0.0f;
-				if (m_batches.empty() || (sorted && m_batches.back().depth != draw.depth)
-					|| m_batches.back().texture != resolved->texture
-					|| m_batches.back().blendMode != blendMode || m_batches.back().appearance != appearance
-					|| m_batches.back().softDistance != softDistance
-					|| m_batches.back().textureFlags != resolved->textureFlags
-					|| m_batches.back().uvDistortion != uvDistortion
-					|| m_batches.back().refractionPixels != refractionPixels
-					|| m_batches.back().mesh != resolved->mesh
-					|| !std::equal(m_batches.back().auxiliaryTextures.begin(),
-						m_batches.back().auxiliaryTextures.end(), resolved->auxiliaryTextures.begin(),
-						[](auto a, auto b) { return a == b; }))
-				{
-					DrawBatch batch{ .texture = resolved->texture, .blendMode = blendMode,
-						.appearance = appearance, .softDistance = softDistance,
-						.firstInstance = static_cast<std::uint32_t>(m_quadInstances.size()), .depth = draw.depth };
-					batch.auxiliaryTextures = resolved->auxiliaryTextures;
-					batch.textureFlags = resolved->textureFlags;
-					batch.uvDistortion = uvDistortion;
-					batch.refractionPixels = refractionPixels;
-					batch.mesh = resolved->mesh;
-					if (batch.mesh != nullptr)
-					{
-						if (batch.mesh->vertices.size() > (std::numeric_limits<std::uint32_t>::max)())
-						{
-							LOG_ERROR("[ParticleEffect] Mesh vertex count exceeds DirectX 12 draw limits.");
-							return false;
-						}
-						batch.vertexCount = static_cast<std::uint32_t>(batch.mesh->vertices.size());
-						batch.firstInstance = static_cast<std::uint32_t>(m_meshInstances.size());
-					}
-					m_batches.push_back(batch);
-				}
-				Vector3 particleRight = right;
-				Vector3 particleUp = up;
-				float heightScale = 1.0f;
-				if (visual && (visual->orientation == ParticleOrientation::Velocity
-					|| visual->orientation == ParticleOrientation::Stretched))
-				{
-					const Vector3 projected = particle.velocity
-						- normalizedCameraForward * particle.velocity.Dot(normalizedCameraForward);
-					const float lengthSquared = projected.LengthSquared();
-					if (!std::isfinite(lengthSquared))
-					{
-						LOG_ERROR("[ParticleEffect] Particle orientation velocity is invalid.");
-						return false;
-					}
-					if (lengthSquared > 1e-8f)
-					{
-						particleUp = projected / std::sqrt(lengthSquared);
-						particleRight = particleUp.Cross(normalizedCameraForward);
-						particleRight.Normalize();
-					}
-					if (visual->orientation == ParticleOrientation::Stretched)
-						heightScale += particle.velocity.Length() * visual->stretchBySpeed;
-				}
-				else if (visual && visual->orientation == ParticleOrientation::Axis)
-				{
-					particleUp = visual->orientationDirection;
-					particleUp.Normalize();
-					particleRight = particleUp.Cross(normalizedCameraForward);
-					if (particleRight.LengthSquared() < 1e-8f)
-						particleRight = particleUp.Cross(right);
-					particleRight.Normalize();
-				}
-				else if (visual && (visual->orientation == ParticleOrientation::Horizontal
-					|| visual->orientation == ParticleOrientation::Direction))
-				{
-					Vector3 normal = visual->orientation == ParticleOrientation::Horizontal
-						? Vector3::Up : visual->orientationDirection;
-					normal.Normalize();
-					const Vector3 reference = std::abs(normal.Dot(Vector3::Up)) > 0.99f
-						? Vector3::UnitZ : Vector3::Up;
-					particleRight = reference.Cross(normal);
-					particleRight.Normalize();
-					particleUp = normal.Cross(particleRight);
-					particleUp.Normalize();
-				}
-				if (!std::isfinite(heightScale))
-				{
-					LOG_ERROR("[ParticleEffect] Particle stretch is invalid.");
+					LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
 					return false;
 				}
-				if (!isFinite(particleRight) || !isFinite(particleUp))
+				for (std::size_t index = 0; index < ribbon.points.size(); ++index)
 				{
-					LOG_ERROR("[ParticleEffect] Particle quad basis is invalid.");
-					return false;
-				}
-				const float width = particle.size * particle.sizeScale.x * 0.5f;
-				const float height = particle.size * particle.sizeScale.y * heightScale * 0.5f;
-				// Keep the CPU's argument reduction and overflow checks for extreme values.
-				const bool gpuRotation = resolved->mesh == nullptr && std::abs(particle.rotation) <= 1024.0f
-					&& std::isfinite(width) && std::isfinite(height)
-					&& width <= 1e30f && height <= 1e30f;
-				Vector3 rotatedRight = Vector3::Zero;
-				Vector3 rotatedUp = Vector3::Zero;
-				if (!gpuRotation)
-				{
-					const float cosine = std::cos(particle.rotation);
-					const float sine = std::sin(particle.rotation);
-					rotatedRight = (particleRight * cosine + particleUp * sine) * width;
-					rotatedUp = (particleUp * cosine - particleRight * sine) * height;
-					if (!isFinite(rotatedRight) || !isFinite(rotatedUp))
+					const std::size_t previous = index == 0 ? 0 : index - 1;
+					const std::size_t next = std::min(index + 1, ribbon.points.size() - 1);
+					const Vector3 tangent = ribbon.points[next].position - ribbon.points[previous].position;
+					if (!isFinite(tangent))
 					{
-						LOG_ERROR("[ParticleEffect] Particle quad basis is invalid.");
+						LOG_ERROR("[ParticleEffect] Ribbon tangent is invalid.");
+						return false;
+					}
+					// Large finite tangents can overflow the cross product or its squared length.
+					if (std::max({ std::abs(tangent.x), std::abs(tangent.y), std::abs(tangent.z) }) > 1e18f
+						&& !std::isfinite(tangent.Cross(normalizedCameraForward).LengthSquared()))
+					{
+						LOG_ERROR("[ParticleEffect] Ribbon side vector is invalid.");
 						return false;
 					}
 				}
-				Vector2 uvMin = resolved->textured ? particle.uvMin : Vector2::Zero;
-				Vector2 uvMax = resolved->textured ? particle.uvMax : Vector2::One;
-				if (resolved->textured)
+				for (std::size_t segment = 0; segment < segmentCount; ++segment)
 				{
-					const Vector2 halfTexel(0.5f / static_cast<float>(resolved->width),
-						0.5f / static_cast<float>(resolved->height));
-					const Vector2 inset(std::min(halfTexel.x, (uvMax.x - uvMin.x) * 0.5f),
-						std::min(halfTexel.y, (uvMax.y - uvMin.y) * 0.5f));
-					uvMin += inset;
-					uvMax -= inset;
+					const auto& start = ribbon.points[segment];
+					const auto& end = ribbon.points[segment + 1];
+					const auto& previous = ribbon.points[segment == 0 ? 0 : segment - 1];
+					const auto& next = ribbon.points[std::min(segment + 2, segmentCount)];
+					appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .geometryKind = QuadGeometryKind::Ribbon,
+						.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
+						.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
+						.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
+							normalizedCameraForward.z, 0.0f),
+						.nextUvBounds = Vector4(right.x, right.y, right.z, 0.0f) });
 				}
-				const Vector4 bounds(uvMin.x, uvMin.y, uvMax.x, uvMax.y);
-				const Vector4 nextBounds(particle.nextUvMin.x, particle.nextUvMin.y,
-					particle.nextUvMax.x, particle.nextUvMax.y);
-				if (resolved->mesh)
-				{
-					if (resolved->mesh->vertexBuffer == nullptr
-						|| m_meshInstances.size() >= ParticleRenderSubmissionQueue::MAX_RENDER_PARTICLES
-						|| m_batches.back().instanceCount == (std::numeric_limits<std::uint32_t>::max)())
-					{
-						LOG_ERROR("[ParticleEffect] Mesh particle instance data is unavailable or exceeds its limit.");
-						return false;
-					}
-					Vector3 normal = particleRight.Cross(particleUp);
-					normal.Normalize();
-					MeshInstance instance{ particle.position, rotatedRight * 2.0f, rotatedUp * 2.0f,
-						normal * particle.size, particle.color, bounds, particle.uvOffset, nextBounds,
-						particle.frameBlend, 0.0f };
-					if (!isFinite(instance.position) || !isFinite(instance.right) || !isFinite(instance.up)
-						|| !isFinite(instance.normal) || !isFinite(instance.color)
-						|| !std::isfinite(instance.frameBlend))
-					{
-						LOG_ERROR("[ParticleEffect] Mesh particle instance contains invalid transform data.");
-						return false;
-					}
-					m_meshInstances.push_back(instance);
-					++m_batches.back().instanceCount;
-					if (std::find(m_usedMeshes[frameIndex].begin(), m_usedMeshes[frameIndex].end(),
-						resolved->mesh) == m_usedMeshes[frameIndex].end())
-						m_usedMeshes[frameIndex].push_back(resolved->mesh);
-					continue;
-				}
-				if (m_quadInstances.size() >= MAX_QUAD_INSTANCES)
-				{
-					LOG_ERROR("[ParticleEffect] Particle vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
-					return false;
-				}
-				m_quadInstances.push_back({ .origin = particle.position,
-					.geometryKind = gpuRotation ? QuadGeometryKind::RotatedBillboard : QuadGeometryKind::Billboard,
-					.rightOrEnd = gpuRotation ? particleRight : rotatedRight,
-					.frameBlend = particle.frameBlend, .upOrStartSide = gpuRotation ? particleUp : rotatedUp,
-					.endSide = gpuRotation ? Vector3(width, height, particle.rotation) : Vector3::Zero,
-					.uvOffset = particle.uvOffset, .color = particle.color,
-					.uvBounds = bounds, .nextUvBounds = nextBounds });
-				++m_batches.back().instanceCount;
+				++m_renderedRibbons;
 			}
 		}
 		catch (const std::bad_alloc&)
@@ -1220,7 +863,7 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Particle draw batches exceed the maximum capacity.");
 			return false;
 		}
-		if (m_quadInstances.empty() && m_meshInstances.empty() && m_gpuEmitterSubmissions.empty())
+		if (m_quadInstances.empty() && m_gpuEmitterSubmissions.empty())
 			return true;
 
 		const bool usesSoftParticles = std::any_of(m_batches.begin(), m_batches.end(),
@@ -1255,8 +898,7 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Refraction requires a valid scene color target.");
 			return false;
 		}
-		if ((!m_quadInstances.empty() && !ensureQuadInstanceCapacity(frameIndex, m_quadInstances.size()))
-			|| (!m_meshInstances.empty() && !ensureMeshInstanceCapacity(frameIndex, m_meshInstances.size())))
+		if (!m_quadInstances.empty() && !ensureQuadInstanceCapacity(frameIndex, m_quadInstances.size()))
 			return false;
 		std::size_t gpuUpdateCount = 0;
 		for (const auto& batch : m_gpuEmitterBatches)
@@ -1278,10 +920,8 @@ namespace Engine
 		DX12CommandList& commandList = m_commandLists[frameIndex];
 		DX12UploadBuffer& quadInstanceBuffer = m_quadInstanceBuffers[frameIndex];
 		const auto quadInstanceBytes = std::as_bytes(std::span<const QuadInstance>(m_quadInstances));
-		const auto meshInstanceBytes = std::as_bytes(std::span<const MeshInstance>(m_meshInstances));
 		if (!commandList.begin(*m_fence)
-			|| (!quadInstanceBytes.empty() && !quadInstanceBuffer.write(quadInstanceBytes))
-			|| (!meshInstanceBytes.empty() && !m_meshInstanceBuffers[frameIndex].write(meshInstanceBytes)))
+			|| (!quadInstanceBytes.empty() && !quadInstanceBuffer.write(quadInstanceBytes)))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to prepare particle draw resources.");
 			return false;
@@ -1296,7 +936,6 @@ namespace Engine
 		}
 		m_frameRetiredGpuBuffers[frameIndex].clear();
 		m_frameUsesQuadInstanceBuffer[frameIndex] = !quadInstanceBytes.empty();
-		m_frameUsesMeshInstanceBuffer[frameIndex] = !meshInstanceBytes.empty();
 		if (usesRefraction && !ensureSceneCopy(frameIndex, *sceneColor))
 			return false;
 		if (profiler != nullptr && !profiler->beginFrame(frameIndex, profileFrameId, commandList))
@@ -1548,12 +1187,8 @@ namespace Engine
 			for (const DrawBatch& batch : m_batches)
 			{
 				const std::size_t blendIndex = static_cast<std::size_t>(batch.blendMode);
-				const bool meshBatch = batch.mesh != nullptr;
-				const DX12GraphicsPipeline* const pipeline = meshBatch
-					? (targetFormat == DXGI_FORMAT_R16G16B16A16_FLOAT
-						? &m_deferredMeshPipelines[blendIndex] : &m_forwardMeshPipelines[blendIndex])
-					: (targetFormat == DXGI_FORMAT_R16G16B16A16_FLOAT
-						? &m_deferredPipelines[blendIndex] : &m_forwardPipelines[blendIndex]);
+				const DX12GraphicsPipeline* const pipeline = targetFormat == DXGI_FORMAT_R16G16B16A16_FLOAT
+					? &m_deferredPipelines[blendIndex] : &m_forwardPipelines[blendIndex];
 				if (pipeline != boundPipeline)
 				{
 					if (!pipeline->bind(commandList))
@@ -1573,30 +1208,10 @@ namespace Engine
 				native->SetGraphicsRoot32BitConstants(3, 1, &batch.softDistance, 0);
 				native->SetGraphicsRoot32BitConstants(4, 1, &batch.uvDistortion, 0);
 				native->SetGraphicsRoot32BitConstants(5, 1, &batch.refractionPixels, 0);
-				if (meshBatch)
-				{
-					if (!batch.mesh->vertexBuffer || batch.instanceCount == 0)
-					{
-						LOG_ERROR("[ParticleEffect] Mesh particle batch has no geometry or instances.");
-						return false;
-					}
-					const auto meshBytes = batch.mesh->vertices.size() * sizeof(MeshVertex);
-					const D3D12_VERTEX_BUFFER_VIEW meshViews[]{
-						{ batch.mesh->vertexBuffer->getGpuVirtualAddress(),
-							static_cast<UINT>(meshBytes), sizeof(MeshVertex) },
-						{ m_meshInstanceBuffers[frameIndex].getGpuVirtualAddress(),
-							static_cast<UINT>(meshInstanceBytes.size()), sizeof(MeshInstance) },
-					};
-					native->IASetVertexBuffers(0, 2, meshViews);
-					native->DrawInstanced(batch.vertexCount, batch.instanceCount, 0, batch.firstInstance);
-				}
-				else
-				{
-					const auto instanceAddress = quadInstanceBuffer.getGpuVirtualAddress()
-						+ static_cast<std::uint64_t>(batch.firstInstance) * sizeof(QuadInstance);
-					native->SetGraphicsRootShaderResourceView(6, instanceAddress);
-					native->DrawInstanced(QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0);
-				}
+				const auto instanceAddress = quadInstanceBuffer.getGpuVirtualAddress()
+					+ static_cast<std::uint64_t>(batch.firstInstance) * sizeof(QuadInstance);
+				native->SetGraphicsRootShaderResourceView(6, instanceAddress);
+				native->DrawInstanced(QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0);
 			}
 			if (enabled)
 			{
@@ -1684,8 +1299,6 @@ namespace Engine
 		bool succeeded = m_commandLists[frameIndex].markSubmitted(fenceValue);
 		if (m_frameUsesQuadInstanceBuffer[frameIndex])
 			succeeded = m_quadInstanceBuffers[frameIndex].markUsed(fenceValue) && succeeded;
-		if (m_frameUsesMeshInstanceBuffer[frameIndex])
-			succeeded = m_meshInstanceBuffers[frameIndex].markUsed(fenceValue) && succeeded;
 		if (m_frameUsesSort[frameIndex])
 			succeeded = m_sortedFrames[frameIndex].upload.markUsed(fenceValue) && succeeded;
 		if (!m_frameGpuEmitterIds[frameIndex].empty())
@@ -1745,10 +1358,9 @@ namespace Engine
 			for (const DrawBatch& batch : m_batches)
 			{
 				const auto ordinal = static_cast<std::uint32_t>(commands.size());
-				const auto geometry = batch.mesh ? batch.mesh->vertexBuffer->getGpuVirtualAddress()
-					: m_quadInstanceBuffers[frameIndex].getGpuVirtualAddress();
-				commands.push_back({ geometry, { batch.firstInstance, batch.mesh ? 1u : 0u, ordinal, 0 }, geometry,
-					{ batch.mesh ? batch.vertexCount : QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0 },
+				const auto geometry = m_quadInstanceBuffers[frameIndex].getGpuVirtualAddress();
+				commands.push_back({ geometry, { batch.firstInstance, 0u, ordinal, 0 }, geometry,
+					{ QUAD_VERTEX_COUNT, batch.instanceCount, 0, 0 },
 					batch.depth, ordinal });
 				materials.push_back(materialFor(batch));
 			}
@@ -1957,16 +1569,13 @@ namespace Engine
 		native.SetGraphicsRoot32BitConstants(0, 16, &viewProjection._11, 0);
 		native.SetGraphicsRootConstantBufferView(1, uploadAddress);
 		native.SetGraphicsRoot32BitConstants(2, 16, camera.data(), 0);
-		const auto meshAddress = m_meshInstances.empty() ? uploadAddress
-			: m_meshInstanceBuffers[frameIndex].getGpuVirtualAddress();
-		native.SetGraphicsRootShaderResourceView(5, meshAddress);
-		native.SetGraphicsRootShaderResourceView(6, uploadAddress + materialsOffset);
-		native.SetGraphicsRootShaderResourceView(7, emitterBytes.empty() ? uploadAddress : uploadAddress + emittersOffset);
-		native.SetGraphicsRootShaderResourceView(8, frameBytes.empty() ? uploadAddress : uploadAddress + framesOffset);
-		native.SetGraphicsRoot32BitConstant(9, pipeline == 0 ? 1u : 0u, 0);
+		native.SetGraphicsRootShaderResourceView(5, uploadAddress + materialsOffset);
+		native.SetGraphicsRootShaderResourceView(6, emitterBytes.empty() ? uploadAddress : uploadAddress + emittersOffset);
+		native.SetGraphicsRootShaderResourceView(7, frameBytes.empty() ? uploadAddress : uploadAddress + framesOffset);
+		native.SetGraphicsRoot32BitConstant(8, pipeline == 0 ? 1u : 0u, 0);
 		const std::array appearanceConstants{ 0u, m_particleSamplerIndex, white, depth,
 			white, white, white, scene };
-		native.SetGraphicsRoot32BitConstants(11, static_cast<UINT>(appearanceConstants.size()),
+		native.SetGraphicsRoot32BitConstants(10, static_cast<UINT>(appearanceConstants.size()),
 			appearanceConstants.data(), 0);
 		native.ExecuteIndirect(m_sortedSignatures[pipeline].Get(), capacity, frame.commands.get(), 0, frame.count.get(), 0);
 		m_frameUsesSort[frameIndex] = true;
@@ -2517,41 +2126,4 @@ namespace Engine
 		return true;
 	}
 
-	bool ParticleRenderer::ensureMeshInstanceCapacity(
-		const std::uint32_t frameIndex, const std::size_t instanceCount)
-	{
-		if (frameIndex >= FRAME_COUNT || instanceCount == 0
-			|| instanceCount > ParticleRenderSubmissionQueue::MAX_RENDER_PARTICLES
-			|| instanceCount > (std::numeric_limits<std::size_t>::max)() / sizeof(MeshInstance))
-		{
-			LOG_ERROR("[ParticleEffect] Invalid mesh particle instance buffer size.");
-			return false;
-		}
-		if (instanceCount <= m_meshInstanceCapacities[frameIndex])
-			return true;
-		if (m_device == nullptr || m_device->get() == nullptr || m_fence == nullptr)
-		{
-			LOG_ERROR("[ParticleEffect] Cannot allocate mesh instance data before renderer initialization.");
-			return false;
-		}
-
-		std::size_t capacity = 4096;
-		while (capacity < instanceCount)
-		{
-			if (capacity > (std::numeric_limits<std::size_t>::max)() / 2)
-			{
-				LOG_ERROR("[ParticleEffect] Mesh instance buffer capacity overflow.");
-				return false;
-			}
-			capacity *= 2;
-		}
-		if (!m_meshInstanceBuffers[frameIndex].finalize())
-			return false;
-		m_meshInstanceCapacities[frameIndex] = 0;
-		if (!m_meshInstanceBuffers[frameIndex].initialize(
-			*m_device->get(), *m_fence, capacity * sizeof(MeshInstance)))
-			return false;
-		m_meshInstanceCapacities[frameIndex] = capacity;
-		return true;
-	}
 }

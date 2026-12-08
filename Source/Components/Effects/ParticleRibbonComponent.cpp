@@ -302,8 +302,8 @@ namespace Engine
 			ParticleRenderRibbon ribbon;
 			ribbon.points = m_renderPoints;
 			ribbon.blendMode = m_settings.blendMode;
-			return ParticleRenderSubmissionQueue::instance().submit({},
-				{}, std::span<const ParticleRenderRibbon>(&ribbon, 1));
+			return ParticleRenderSubmissionQueue::instance().submitRibbons(
+				std::span<const ParticleRenderRibbon>(&ribbon, 1));
 		}
 		catch (const std::bad_alloc&)
 		{

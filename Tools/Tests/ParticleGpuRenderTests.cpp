@@ -1,4 +1,5 @@
 #include "Pch.h"
+#include "Assets\Model\ModelManager.h"
 #include "Components\Effects\ParticleEffectComponent.h"
 #include "Core\GameObject\GameObjectManager.h"
 #include "Core\Logging\Logger.h"
@@ -37,7 +38,7 @@ namespace
 		DX12Fence fence;
 		DX12ShaderVisibleDescriptorHeaps heaps;
 		ParticleRenderer renderer;
-		std::array<DX12Shader, 10> shaders;
+		std::array<DX12Shader, 9> shaders;
 		ComPtr<ID3D12DescriptorHeap> rtvHeap;
 		ComPtr<ID3D12DescriptorHeap> dsvHeap;
 		ComPtr<ID3D12Resource> color;
@@ -67,7 +68,6 @@ namespace
 			require(renderer.initialize(device, fence, heaps), "particle renderer initialization failed");
 			const std::array paths{
 				"Assets\\Shaders\\Compiled\\Particles_vsMain_vs.cso",
-				"Assets\\Shaders\\Compiled\\Particles_vsMesh_vs.cso",
 				"Assets\\Shaders\\Compiled\\Particles_psMain_ps.cso",
 				"Assets\\Shaders\\Compiled\\Particles_vsGpu_vs.cso",
 				"Assets\\Shaders\\Compiled\\Particles_psGpu_ps.cso",
@@ -80,7 +80,7 @@ namespace
 			for (std::size_t index = 0; index < shaders.size(); ++index)
 				require(shaders[index].load({ paths[index] }), "particle shader loading failed");
 			require(renderer.rebuildPipeline(shaders[0], shaders[1], shaders[2], shaders[3], shaders[4],
-				shaders[5], shaders[6], shaders[7], shaders[8], shaders[9]), "particle pipeline initialization failed");
+				shaders[5], shaders[6], shaders[7], shaders[8]), "particle pipeline initialization failed");
 
 			D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 			heapDesc.NumDescriptors = 1;
@@ -288,15 +288,93 @@ namespace
 		return steps;
 	}
 
+	void testRibbonRendering(RenderTest& test)
+	{
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		queue.clear();
+		ParticleRenderRibbon ribbon;
+		ribbon.points = {
+			{ Vector3(-0.7f, 0.0f, 0.25f), Vector4(0, 1, 0, 1), 0.15f },
+			{ Vector3(0.7f, 0.0f, 0.25f), Vector4(0, 1, 0, 1), 0.15f },
+		};
+		const auto submitRibbon = [&]()
+			{
+				require(queue.submitRibbons(std::span(&ribbon, 1)), "ribbon submission failed");
+			};
+		submitRibbon();
+		const auto ribbonImage = test.draw();
+		auto particle = makeSteps(9001, 0).front();
+		particle.settings.speedMin = particle.settings.speedMax = 0.0f;
+		require(queue.submitGpuEmitter(particle), "ribbon test GPU submission failed");
+		const auto particleImage = test.draw();
+		submitRibbon();
+		require(queue.submitGpuEmitter(particle), "mixed ribbon GPU submission failed");
+		const auto mixedImage = test.draw();
+		for (auto& point : ribbon.points)
+			point.position.z = 0.75f;
+		submitRibbon();
+		require(queue.submitGpuEmitter(particle), "rear ribbon GPU submission failed");
+		const auto rearImage = test.draw();
+		std::size_t overlap = 0;
+		std::size_t particleOnly = 0;
+		std::size_t rearOverlap = 0;
+		for (std::size_t index = 0; index < mixedImage.size(); index += 4)
+		{
+			if (ribbonImage[index + 1] > 200 && particleImage[index] > 20)
+			{
+				++overlap;
+				require(std::abs(static_cast<int>(mixedImage[index + 1]) - ribbonImage[index + 1]) <= 2
+					&& mixedImage[index] <= 2, "front ribbon was not sorted over GPU particles");
+			}
+			else if (ribbonImage[index + 1] == 0 && particleImage[index] > 20 && mixedImage[index] > 20)
+				++particleOnly;
+			if (ribbonImage[index + 1] > 200 && particleImage[index] > 250)
+			{
+				++rearOverlap;
+				require(rearImage[index] > 245 && rearImage[index + 1] < 10,
+					"rear ribbon was not sorted behind GPU particles");
+			}
+		}
+		require(overlap > 0 && particleOnly > 0 && rearOverlap > 0,
+			"ribbon and GPU particle image coverage was insufficient");
+		queue.removeGpuEmitter(particle.id);
+		queue.clear();
+	}
+
+	void testGpuMeshRendering(RenderTest& test)
+	{
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		queue.clear();
+		const std::filesystem::path path = L"particle-gpu-render-test.model";
+		ModelResource model;
+		MeshResource mesh;
+		mesh.vertices.resize(3);
+		mesh.vertices[0].position = Vector3(-0.5f, -0.5f, 0.0f);
+		mesh.vertices[1].position = Vector3(0.0f, 0.5f, 0.0f);
+		mesh.vertices[2].position = Vector3(0.5f, -0.5f, 0.0f);
+		mesh.indices = { 0, 1, 2 };
+		model.meshes.push_back(std::move(mesh));
+		const ModelHandle handle = ModelManager::instance().create(std::move(model), path);
+		require(handle.isValid(), "GPU mesh test model registration failed");
+		auto particle = makeSteps(9002, 0).front();
+		particle.settings.speedMin = particle.settings.speedMax = 0.0f;
+		particle.settings.meshPath = path;
+		require(queue.submitGpuEmitter(particle), "GPU mesh test submission failed");
+		const auto image = test.draw();
+		require(std::any_of(image.begin(), image.end(), [](const auto value) { return value != 0; }),
+			"GPU mesh particle image was empty");
+		queue.removeGpuEmitter(particle.id);
+		queue.clear();
+		ModelManager::instance().unload(handle);
+	}
+
 	std::vector<ParticleGpuEmitterBatch> consumeUpdates()
 	{
-		std::vector<ParticleRenderParticle> particles;
-		std::vector<ParticleRenderTrailSegment> trails;
 		std::vector<ParticleRenderRibbon> ribbons;
 		std::vector<ParticleGpuEmitterBatch> batches;
 		std::vector<std::uint64_t> removed;
-		ParticleRenderSubmissionQueue::instance().consume(particles, trails, ribbons, batches, removed);
-		require(particles.empty() && trails.empty() && ribbons.empty(), "unexpected CPU particle submission");
+		ParticleRenderSubmissionQueue::instance().consume(ribbons, batches, removed);
+		require(ribbons.empty(), "unexpected ribbon submission");
 		return batches;
 	}
 
@@ -490,11 +568,9 @@ namespace
 		const auto destroyedId = batches[0].updates.front().id;
 		effect->setEnabled(false);
 		manager.clear();
-		std::vector<ParticleRenderParticle> particles;
-		std::vector<ParticleRenderTrailSegment> trails;
 		std::vector<ParticleRenderRibbon> ribbons;
 		std::vector<std::uint64_t> removed;
-		queue.consume(particles, trails, ribbons, batches, removed);
+		queue.consume(ribbons, batches, removed);
 		require(std::find(removed.begin(), removed.end(), destroyedId) != removed.end(),
 			"disabled prewarm state was not released on destruction");
 		queue.clear();
@@ -853,6 +929,8 @@ int main()
 			require(queue.submitGpuEmitter(step), "mixed visible submission failed");
 		require(test.draw() == referenceImage, "hidden emitter affected visible rendering");
 	}
+	testRibbonRendering(test);
+	testGpuMeshRendering(test);
 	testGpuOnlyPlayback();
 	testPrewarm();
 	testPausedStep();

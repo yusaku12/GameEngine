@@ -473,7 +473,6 @@ namespace Engine
 		ShaderID m_debugShapeVertexShaderID = 0;                                                          //!< Debug Primitive形状頂点Shader ID
 		ShaderID m_debugPixelShaderID = 0;                                                                //!< Debug Primitive Pixel Shader ID
 		ShaderID m_particleVertexShaderID = 0;                                                            //!< Particle billboard vertex shader ID.
-		ShaderID m_particleMeshVertexShaderID = 0;                                                        //!< Instanced particle mesh vertex shader ID.
 		ShaderID m_particlePixelShaderID = 0;                                                             //!< Particle billboard pixel shader ID.
 		ShaderID m_particleGpuVertexShaderID = 0;
 		ShaderID m_particleGpuPixelShaderID = 0;

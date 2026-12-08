@@ -901,7 +901,6 @@ float4 psGpu(PixelInput input) : SV_TARGET
 PixelInput expandQuad(uint vertexId, QuadInstance instance)
 {
     static const uint ribbonBand = 2;
-    static const uint rotatedBillboard = 3;
     static const uint cornerIndices[6] = { 0, 1, 2, 2, 1, 3 };
     const uint corner = cornerIndices[vertexId];
     const bool positiveSide = (corner & 1u) != 0;
@@ -909,7 +908,7 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     const float sideSign = positiveSide ? 1.0f : -1.0f;
     PixelInput output;
     float3 position;
-    if (instance.geometryKind != 0 && instance.geometryKind != rotatedBillboard)
+    if (instance.geometryKind != 0)
     {
         const float3 center = upperOrEnd ? instance.rightOrEnd : instance.origin;
         float3 side = upperOrEnd ? instance.endSide : instance.upOrStartSide;
@@ -932,14 +931,6 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     {
         float3 right = instance.rightOrEnd;
         float3 up = instance.upOrStartSide;
-        if (instance.geometryKind == rotatedBillboard)
-        {
-            // CPU-simulated billboards use the band-only fields for size and rotation.
-            float sine, cosine;
-            sincos(instance.endSide.z, sine, cosine);
-            right = (instance.rightOrEnd * cosine + instance.upOrStartSide * sine) * instance.endSide.x;
-            up = (instance.upOrStartSide * cosine - instance.rightOrEnd * sine) * instance.endSide.y;
-        }
         position = instance.origin + right * sideSign
             + up * (upperOrEnd ? 1.0f : -1.0f);
         output.color = instance.color;
@@ -960,7 +951,7 @@ PixelInput vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     return expandQuad(vertexId, quadInstances[instanceId]);
 }
 
-PixelInput vsMesh(MeshVertexInput input)
+PixelInput transformParticleMesh(MeshVertexInput input)
 {
     PixelInput output;
     const float3 position = input.instancePosition
@@ -1093,20 +1084,6 @@ struct ParticleEmitterDraw
     uint4 mesh; // GPU vertex address, vertex count
 };
 
-struct ParticleMeshInstance
-{
-    float3 position;
-    float3 right;
-    float3 up;
-    float3 normal;
-    float4 color;
-    float4 uvBounds;
-    float2 uvOffset;
-    float4 nextUvBounds;
-    float blend;
-    float padding;
-};
-
 struct ParticleMeshVertex { float3 position; float2 uv; };
 struct ParticleFrame { uint cell; float duration; };
 
@@ -1120,7 +1097,6 @@ cbuffer ParticleCamera : register(b10)
 };
 cbuffer ParticleTarget : register(b12) { uint particleTargetUnorm; };
 ByteAddressBuffer particleGeometry : register(t9);
-StructuredBuffer<ParticleMeshInstance> particleMeshInstances : register(t10);
 StructuredBuffer<ParticleMaterial> particleMaterials : register(t11);
 StructuredBuffer<ParticleEmitterDraw> particleEmitters : register(t12);
 StructuredBuffer<ParticleFrame> particleFrames : register(t13);
@@ -1348,24 +1324,6 @@ PixelInput vsSorted(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     const uint index = particleSelection.x + instance;
     if (particleSelection.y == 0)
         return expandQuad(vertex, particleGeometry.Load<QuadInstance>(index * 128));
-    if (particleSelection.y == 1)
-    {
-        const ParticleMeshInstance mesh = particleMeshInstances[index];
-        const ParticleMeshVertex meshVertex = particleGeometry.Load<ParticleMeshVertex>(vertex * 20);
-        MeshVertexInput input;
-        input.position = meshVertex.position;
-        input.uv = meshVertex.uv;
-        input.instancePosition = mesh.position;
-        input.instanceRight = mesh.right;
-        input.instanceUp = mesh.up;
-        input.instanceNormal = mesh.normal;
-        input.color = mesh.color;
-        input.uvBounds = mesh.uvBounds;
-        input.uvOffset = mesh.uvOffset;
-        input.nextUvBounds = mesh.nextUvBounds;
-        input.frameBlend = mesh.blend;
-        return vsMesh(input);
-    }
     if (particleSelection.y == 3)
     {
         TrailSegment segment;
@@ -1457,7 +1415,7 @@ PixelInput vsSorted(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
         input.uvOffset = quad.uvOffset;
         input.nextUvBounds = quad.nextUvBounds;
         input.frameBlend = quad.frameBlend;
-        return vsMesh(input);
+        return transformParticleMesh(input);
     }
     return expandQuad(vertex, quad);
 }

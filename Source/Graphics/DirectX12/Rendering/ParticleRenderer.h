@@ -48,7 +48,7 @@ namespace Engine
 		/** @brief Waits for any particle draw to finish before releasing its resources. */
 		bool finalize();
 		/** @brief Rebuilds the forward and deferred transparent pipelines transactionally. */
-		bool rebuildPipeline(const DX12Shader& vertexShader, const DX12Shader& meshVertexShader,
+		bool rebuildPipeline(const DX12Shader& vertexShader,
 			const DX12Shader& pixelShader, const DX12Shader& gpuVertexShader,
 			const DX12Shader& gpuPixelShader, const DX12Shader& simulationShader,
 			const DX12Shader& compactionShader, const DX12Shader& sortShader,
@@ -70,12 +70,12 @@ namespace Engine
 		bool markSubmitted(std::uint32_t frameIndex, std::uint64_t fenceValue);
 
 	private:
-		enum class QuadGeometryKind : std::uint32_t { Billboard = 0, Band = 1, Ribbon = 2, RotatedBillboard = 3 };
+		enum class QuadGeometryKind : std::uint32_t { Ribbon = 2 };
 
 		struct QuadInstance
 		{
 			Vector3 origin;
-			QuadGeometryKind geometryKind = QuadGeometryKind::Billboard;
+			QuadGeometryKind geometryKind = QuadGeometryKind::Ribbon;
 			Vector3 rightOrEnd;
 			float frameBlend = 0.0f;
 			Vector3 upOrStartSide;
@@ -123,7 +123,6 @@ namespace Engine
 		};
 		struct DrawBatch
 		{
-			std::uint32_t vertexCount = 0;
 			std::uint32_t texture = 0;
 			ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
 			std::uint32_t appearance = 0;
@@ -132,17 +131,14 @@ namespace Engine
 			std::uint32_t textureFlags = 0;
 			float uvDistortion = 0.0f;
 			float refractionPixels = 0.0f;
-			const MeshData* mesh = nullptr;
 			std::uint32_t firstInstance = 0;
 			std::uint32_t instanceCount = 0;
 			float depth = 0.0f;
 		};
 		struct DrawItem
 		{
-			enum class Kind : std::uint8_t { Particle, Trail, Ribbon };
 			std::size_t index = 0;
 			float depth = 0;
-			Kind kind = Kind::Particle;
 		};
 		struct MeshVertex
 		{
@@ -156,38 +152,12 @@ namespace Engine
 			std::vector<MeshVertex> vertices;
 			std::unique_ptr<DX12UploadBuffer> vertexBuffer;
 		};
-		struct MeshInstance
-		{
-			Vector3 position;
-			Vector3 right;
-			Vector3 up;
-			Vector3 normal;
-			Vector4 color;
-			Vector4 uvBounds;
-			Vector2 uvOffset;
-			Vector4 nextUvBounds;
-			float frameBlend;
-			float padding;
-		};
-		struct ResolvedVisual
-		{
-			const ParticleRenderVisual* visual = nullptr;
-			std::uint32_t texture = 0;
-			std::uint32_t width = 1;
-			std::uint32_t height = 1;
-			bool textured = false;
-			bool valid = false;
-			std::array<std::uint32_t, 3> auxiliaryTextures{};
-			std::uint32_t textureFlags = 0;
-			const MeshData* mesh = nullptr;
-		};
 		static constexpr std::uint32_t FRAME_COUNT = 2;
 		static constexpr std::size_t MAX_RENDER_VERTICES = 1048576;
 		static constexpr std::uint32_t QUAD_VERTEX_COUNT = 6;
 		static constexpr std::size_t MAX_QUAD_INSTANCES = MAX_RENDER_VERTICES / QUAD_VERTEX_COUNT;
 
 		bool ensureQuadInstanceCapacity(std::uint32_t frameIndex, std::size_t instanceCount);
-		bool ensureMeshInstanceCapacity(std::uint32_t frameIndex, std::size_t instanceCount);
 		bool ensureSceneCopy(std::uint32_t frameIndex, const DX12Resource& source);
 		bool ensureGpuEmitterBuffers(GpuEmitterState& state, std::uint32_t capacity, std::uint32_t frameIndex);
 		bool ensureGpuTrailBuffer(GpuEmitterState& state);
@@ -258,8 +228,6 @@ namespace Engine
 		static constexpr std::size_t BLEND_MODE_COUNT = 5;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardPipelines;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredPipelines;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardMeshPipelines;
-		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredMeshPipelines;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_forwardGpuPipelines;
 		std::array<DX12GraphicsPipeline, BLEND_MODE_COUNT> m_deferredGpuPipelines;
 		DX12ComputePipeline m_gpuSimulationPipeline;
@@ -267,7 +235,6 @@ namespace Engine
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_gpuDrawSignature;
 		std::array<DX12CommandList, FRAME_COUNT> m_commandLists;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_quadInstanceBuffers;
-		std::array<DX12UploadBuffer, FRAME_COUNT> m_meshInstanceBuffers;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_gpuSimulationSettings;
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_gpuCurveSettings;
 		std::vector<std::uint32_t> m_curveBirthScratch;
@@ -283,16 +250,12 @@ namespace Engine
 		std::array<DX12Resource, FRAME_COUNT> m_sceneCopies;
 		std::array<std::optional<DX12DescriptorAllocation>, FRAME_COUNT> m_sceneCopyViews;
 		std::array<std::size_t, FRAME_COUNT> m_quadInstanceCapacities{};
-		std::array<std::size_t, FRAME_COUNT> m_meshInstanceCapacities{};
 		std::array<std::vector<const MeshData*>, FRAME_COUNT> m_usedMeshes;
 		std::array<bool, FRAME_COUNT> m_frameRecorded{};
 		std::array<bool, FRAME_COUNT> m_frameUsesQuadInstanceBuffer{};
-		std::array<bool, FRAME_COUNT> m_frameUsesMeshInstanceBuffer{};
 		std::array<std::vector<std::uint64_t>, FRAME_COUNT> m_frameGpuEmitterIds;
 		// Resized buffers may still be referenced by earlier dispatches in the same frame.
 		std::array<std::vector<RetiredGpuBuffer>, FRAME_COUNT> m_frameRetiredGpuBuffers;
-		std::vector<ParticleRenderParticle> m_particles;
-		std::vector<ParticleRenderTrailSegment> m_trails;
 		std::vector<ParticleRenderRibbon> m_ribbons;
 		std::vector<std::reference_wrapper<const ParticleGpuEmitterSubmission>> m_gpuEmitterSubmissions;
 		std::vector<std::reference_wrapper<const ParticleGpuEmitterSubmission>> m_visibleGpuEmitters;
@@ -300,9 +263,7 @@ namespace Engine
 		std::vector<std::uint64_t> m_removedGpuEmitters;
 		std::vector<DrawItem> m_drawItems;
 		std::vector<QuadInstance> m_quadInstances;
-		std::vector<MeshInstance> m_meshInstances;
 		std::vector<DrawBatch> m_batches;
-		std::vector<ResolvedVisual> m_resolvedVisuals;
 		std::unordered_map<std::filesystem::path, TextureHandle> m_textureCache;
 		std::unordered_map<std::filesystem::path, TextureHandle> m_linearTextureCache;
 		std::array<std::unordered_map<std::filesystem::path, std::uint64_t>, 2> m_failedTextures;

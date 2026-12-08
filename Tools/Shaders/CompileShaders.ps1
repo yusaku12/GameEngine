@@ -76,7 +76,6 @@ $jobs = @(
     @{ Source = Join-Path $ShaderRoot "DebugPrimitive.hlsl"; Entry = "vsShape"; Target = "vs_6_6"; Output = "DebugPrimitive_vsShape_vs.cso" },
     @{ Source = Join-Path $ShaderRoot "DebugPrimitive.hlsl"; Entry = "psMain"; Target = "ps_6_6"; Output = "DebugPrimitive_psMain_ps.cso" },
     @{ Source = Join-Path $ShaderRoot "Particles.hlsl"; Entry = "vsMain"; Target = "vs_6_6"; Output = "Particles_vsMain_vs.cso" },
-    @{ Source = Join-Path $ShaderRoot "Particles.hlsl"; Entry = "vsMesh"; Target = "vs_6_6"; Output = "Particles_vsMesh_vs.cso" },
     @{ Source = Join-Path $ShaderRoot "Particles.hlsl"; Entry = "vsGpu"; Target = "vs_6_6"; Output = "Particles_vsGpu_vs.cso" },
     @{ Source = Join-Path $ShaderRoot "Particles.hlsl"; Entry = "psMain"; Target = "ps_6_6"; Output = "Particles_psMain_ps.cso" },
     @{ Source = Join-Path $ShaderRoot "Particles.hlsl"; Entry = "psGpu"; Target = "ps_6_6"; Output = "Particles_psGpu_ps.cso" },

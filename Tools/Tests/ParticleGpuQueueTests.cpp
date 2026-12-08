@@ -28,11 +28,9 @@ namespace
 	std::vector<ParticleGpuEmitterBatch> consume(ParticleRenderSubmissionQueue& queue,
 		std::vector<std::uint64_t>& removed)
 	{
-		std::vector<ParticleRenderParticle> particles;
-		std::vector<ParticleRenderTrailSegment> trails;
 		std::vector<ParticleRenderRibbon> ribbons;
 		std::vector<ParticleGpuEmitterBatch> batches;
-		queue.consume(particles, trails, ribbons, batches, removed);
+		queue.consume(ribbons, batches, removed);
 		return batches;
 	}
 }
@@ -41,6 +39,22 @@ int main()
 {
 	auto& queue = ParticleRenderSubmissionQueue::instance();
 	queue.clear();
+	ParticleRenderRibbon ribbon;
+	ribbon.points = {
+		{ Vector3(0, 0, 0), Vector4::One, 0.1f },
+		{ Vector3(1, 0, 0), Vector4::One, 0.1f },
+	};
+	require(queue.submitRibbons(std::span(&ribbon, 1)), "ribbon submission failed");
+	ribbon.points.back().width = 0.0f;
+	require(!queue.submitRibbons(std::span(&ribbon, 1)), "invalid ribbon was accepted");
+	require(queue.submitGpuEmitter(makeUpdate(42, 42)), "mixed GPU submission failed");
+	std::vector<ParticleRenderRibbon> submittedRibbons;
+	std::vector<ParticleGpuEmitterBatch> mixedBatches;
+	std::vector<std::uint64_t> mixedRemoved;
+	queue.consume(submittedRibbons, mixedBatches, mixedRemoved);
+	require(submittedRibbons.size() == 1 && submittedRibbons.front().points.back().width == 0.1f
+		&& mixedBatches.size() == 1 && mixedBatches.front().updates.front().id == 42 && mixedRemoved.empty(),
+		"ribbon and GPU submissions were not retained independently");
 	auto first = makeUpdate(1, 10);
 	first.clear = true;
 	require(queue.submitGpuEmitter(first), "first update failed");

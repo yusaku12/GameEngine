@@ -43,74 +43,11 @@ namespace Engine
 		return queue;
 	}
 
-	bool ParticleRenderSubmissionQueue::submit(const std::span<const ParticleRenderParticle> particles,
-		const std::span<const ParticleRenderTrailSegment> trails,
-		const std::span<const ParticleRenderRibbon> ribbons)
+	bool ParticleRenderSubmissionQueue::submitRibbons(const std::span<const ParticleRenderRibbon> ribbons)
 	{
-		if (particles.empty() && trails.empty() && ribbons.empty())
+		if (ribbons.empty())
 			return true;
 
-		for (const ParticleRenderParticle& particle : particles)
-		{
-			if (!isFinite(particle.position) || !isFinite(particle.velocity) || !isFinite(particle.color)
-				|| particle.color.x < 0.0f || particle.color.y < 0.0f || particle.color.z < 0.0f
-				|| particle.color.x > 100.0f || particle.color.y > 100.0f || particle.color.z > 100.0f
-				|| particle.color.w < 0.0f || particle.color.w > 1.0f
-				|| !std::isfinite(particle.size) || particle.size <= 0.0f
-				|| !std::isfinite(particle.sizeScale.x) || particle.sizeScale.x <= 0.0f
-				|| !std::isfinite(particle.sizeScale.y) || particle.sizeScale.y <= 0.0f
-				|| !std::isfinite(particle.rotation)
-				|| !std::isfinite(particle.uvOffset.x) || !std::isfinite(particle.uvOffset.y)
-				|| !std::isfinite(particle.uvMin.x) || !std::isfinite(particle.uvMin.y)
-				|| !std::isfinite(particle.uvMax.x) || !std::isfinite(particle.uvMax.y)
-				|| !std::isfinite(particle.nextUvMin.x) || !std::isfinite(particle.nextUvMin.y)
-				|| !std::isfinite(particle.nextUvMax.x) || !std::isfinite(particle.nextUvMax.y)
-				|| !std::isfinite(particle.frameBlend) || particle.frameBlend < 0.0f || particle.frameBlend > 1.0f
-				|| particle.uvMin.x < 0.0f || particle.uvMin.y < 0.0f
-				|| particle.uvMax.x > 1.0f || particle.uvMax.y > 1.0f
-				|| particle.uvMin.x >= particle.uvMax.x || particle.uvMin.y >= particle.uvMax.y
-				|| particle.nextUvMin.x < 0.0f || particle.nextUvMin.y < 0.0f
-				|| particle.nextUvMax.x > 1.0f || particle.nextUvMax.y > 1.0f
-				|| particle.nextUvMin.x >= particle.nextUvMax.x
-				|| particle.nextUvMin.y >= particle.nextUvMax.y
-				|| (particle.visual
-					&& (!isParticleBlendModeValid(particle.visual->blendMode)
-						|| particle.visual->flipbookColumns == 0 || particle.visual->flipbookColumns > 64
-						|| particle.visual->flipbookRows == 0 || particle.visual->flipbookRows > 64
-						|| particle.visual->orientation > ParticleOrientation::Stretched
-						|| !isFinite(particle.visual->orientationDirection)
-						|| !std::isfinite(particle.visual->orientationDirection.LengthSquared())
-						|| particle.visual->orientationDirection.LengthSquared() < 1e-8f
-						|| !std::isfinite(particle.visual->stretchBySpeed)
-						|| particle.visual->stretchBySpeed < 0.0f || particle.visual->stretchBySpeed > 10000.0f
-						|| !std::isfinite(particle.visual->softDistance)
-						|| particle.visual->softDistance < 0.0f || particle.visual->softDistance > 10000.0f
-						|| !std::isfinite(particle.visual->uvDistortion)
-						|| std::abs(particle.visual->uvDistortion) > 10.0f
-						|| !std::isfinite(particle.visual->refractionPixels)
-						|| std::abs(particle.visual->refractionPixels) > 1024.0f
-						|| particle.visual->secondaryTexturePath.native().find(L'\0') != std::wstring::npos
-						|| particle.visual->maskTexturePath.native().find(L'\0') != std::wstring::npos
-						|| particle.visual->distortionTexturePath.native().find(L'\0') != std::wstring::npos
-						|| particle.visual->meshPath.native().find(L'\0') != std::wstring::npos
-						|| particle.visual->texturePath.native().find(L'\0') != std::wstring::npos)))
-			{
-				LOG_ERROR("[ParticleEffect] Render submission contains invalid particle data.");
-				return false;
-			}
-		}
-		for (const ParticleRenderTrailSegment& trail : trails)
-		{
-			if (!isFinite(trail.previous) || !isFinite(trail.start) || !isFinite(trail.end)
-				|| !isFinite(trail.next) || !validColor(trail.startColor) || !validColor(trail.endColor)
-				|| !std::isfinite(trail.startWidth) || trail.startWidth < 0.0f
-				|| !std::isfinite(trail.endWidth) || trail.endWidth < 0.0f
-				|| !isParticleBlendModeValid(trail.blendMode))
-			{
-				LOG_ERROR("[ParticleEffect] Render submission contains invalid trail data.");
-				return false;
-			}
-		}
 		std::size_t ribbonPointCount = 0;
 		for (const ParticleRenderRibbon& ribbon : ribbons)
 		{
@@ -148,17 +85,6 @@ namespace Engine
 		}
 
 		const std::scoped_lock lock(m_mutex);
-		if (particles.size() > MAX_RENDER_PARTICLES - std::min(m_pending.size(), MAX_RENDER_PARTICLES))
-		{
-			LOG_ERROR("[ParticleEffect] Render particle budget of {} was exceeded.", MAX_RENDER_PARTICLES);
-			return false;
-		}
-		if (trails.size() > MAX_RENDER_TRAIL_SEGMENTS
-			- std::min(m_pendingTrails.size(), MAX_RENDER_TRAIL_SEGMENTS))
-		{
-			LOG_ERROR("[ParticleEffect] Render trail segment budget of {} was exceeded.", MAX_RENDER_TRAIL_SEGMENTS);
-			return false;
-		}
 		if (ribbons.size() > MAX_RENDER_RIBBONS
 			- std::min(m_pendingRibbons.size(), MAX_RENDER_RIBBONS))
 		{
@@ -176,20 +102,10 @@ namespace Engine
 		}
 		try
 		{
-			const auto particleCount = m_pending.size() + particles.size();
-			const auto trailCount = m_pendingTrails.size() + trails.size();
 			const auto ribbonCount = m_pendingRibbons.size() + ribbons.size();
-			if (particleCount > m_pending.capacity())
-				m_pending.reserve(std::min(MAX_RENDER_PARTICLES,
-					std::max(particleCount, m_pending.capacity() * 2)));
-			if (trailCount > m_pendingTrails.capacity())
-				m_pendingTrails.reserve(std::min(MAX_RENDER_TRAIL_SEGMENTS,
-					std::max(trailCount, m_pendingTrails.capacity() * 2)));
 			if (ribbonCount > m_pendingRibbons.capacity())
 				m_pendingRibbons.reserve(std::min(MAX_RENDER_RIBBONS,
 					std::max(ribbonCount, m_pendingRibbons.capacity() * 2)));
-			m_pending.insert(m_pending.end(), particles.begin(), particles.end());
-			m_pendingTrails.insert(m_pendingTrails.end(), trails.begin(), trails.end());
 			m_pendingRibbons.insert(m_pendingRibbons.end(),
 				std::make_move_iterator(ribbonCopies.begin()), std::make_move_iterator(ribbonCopies.end()));
 		}
@@ -211,7 +127,7 @@ namespace Engine
 		const auto& window = emitter.emission;
 		const auto& settings = emitter.settings;
 		if (emitter.id == 0 || emitter.settings.maxParticles == 0
-			|| emitter.settings.maxParticles > ParticleRenderSubmissionQueue::MAX_RENDER_PARTICLES
+			|| emitter.settings.maxParticles > ParticleRenderSubmissionQueue::MAX_RENDER_GPU_PARTICLES
 			|| !std::isfinite(emitter.settings.emissionRate) || emitter.settings.emissionRate < 0.0f
 			|| emitter.settings.emissionRate > 10000.0f
 			|| !std::isfinite(emitter.deltaTime) || emitter.deltaTime < 0.0f
@@ -369,48 +285,11 @@ namespace Engine
 		}
 	}
 
-	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderParticle>& destination)
-	{
-		const std::scoped_lock lock(m_mutex);
-		destination.clear();
-		destination.swap(m_pending);
-		m_pendingTrails.clear();
-		m_pendingRibbons.clear();
-	}
-
-	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderParticle>& particles,
-		std::vector<ParticleRenderTrailSegment>& trails)
-	{
-		const std::scoped_lock lock(m_mutex);
-		particles.clear();
-		particles.swap(m_pending);
-		trails.clear();
-		trails.swap(m_pendingTrails);
-		m_pendingRibbons.clear();
-	}
-
-	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderParticle>& particles,
-		std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons)
-	{
-		const std::scoped_lock lock(m_mutex);
-		particles.clear();
-		particles.swap(m_pending);
-		trails.clear();
-		trails.swap(m_pendingTrails);
-		ribbons.clear();
-		ribbons.swap(m_pendingRibbons);
-	}
-
-	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderParticle>& particles,
-		std::vector<ParticleRenderTrailSegment>& trails, std::vector<ParticleRenderRibbon>& ribbons,
+	void ParticleRenderSubmissionQueue::consume(std::vector<ParticleRenderRibbon>& ribbons,
 		std::vector<ParticleGpuEmitterBatch>& gpuEmitters,
 		std::vector<std::uint64_t>& removedGpuEmitters)
 	{
 		const std::scoped_lock lock(m_mutex);
-		particles.clear();
-		particles.swap(m_pending);
-		trails.clear();
-		trails.swap(m_pendingTrails);
 		ribbons.clear();
 		ribbons.swap(m_pendingRibbons);
 		gpuEmitters.clear();
@@ -424,8 +303,6 @@ namespace Engine
 	void ParticleRenderSubmissionQueue::clear() noexcept
 	{
 		const std::scoped_lock lock(m_mutex);
-		m_pending.clear();
-		m_pendingTrails.clear();
 		m_pendingRibbons.clear();
 		m_pendingGpuEmitters.clear();
 		m_pendingGpuUpdateCount = 0;

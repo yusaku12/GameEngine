@@ -492,9 +492,6 @@ namespace Engine
 		particleShaderDesc.sourcePath = "Assets/Shaders/Particles.hlsl";
 		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_vsMain_vs.cso";
 		m_particleVertexShaderID = m_shaderManager.registerShader(particleShaderDesc);
-		particleShaderDesc.entryPoint = "vsMesh";
-		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_vsMesh_vs.cso";
-		m_particleMeshVertexShaderID = m_shaderManager.registerShader(particleShaderDesc);
 		particleShaderDesc.entryPoint = "vsGpu";
 		particleShaderDesc.outputPath = "Assets/Shaders/Compiled/Particles_vsGpu_vs.cso";
 		m_particleGpuVertexShaderID = m_shaderManager.registerShader(particleShaderDesc);
@@ -758,7 +755,6 @@ namespace Engine
 		m_debugShapeVertexShaderID = 0;
 		m_debugPixelShaderID = 0;
 		m_particleVertexShaderID = 0;
-		m_particleMeshVertexShaderID = 0;
 		m_particlePixelShaderID = 0;
 		m_particleGpuVertexShaderID = 0;
 		m_particleGpuPixelShaderID = 0;
@@ -2256,7 +2252,6 @@ namespace Engine
 		const auto debugShapeVertexShader = m_shaderManager.get(m_debugShapeVertexShaderID);
 		const auto debugPixelShader = m_shaderManager.get(m_debugPixelShaderID);
 		const auto particleVertexShader = m_shaderManager.get(m_particleVertexShaderID);
-		const auto particleMeshVertexShader = m_shaderManager.get(m_particleMeshVertexShaderID);
 		const auto particlePixelShader = m_shaderManager.get(m_particlePixelShaderID);
 		const auto particleGpuVertexShader = m_shaderManager.get(m_particleGpuVertexShaderID);
 		const auto particleGpuPixelShader = m_shaderManager.get(m_particleGpuPixelShaderID);
@@ -2272,7 +2267,7 @@ namespace Engine
 			|| !deferredLightingComputeShader || !sssrEnvironmentShader || !deferredDebugPixelShader
 			|| !postProcessVertexShader || !postProcessToneMappingShader || !postProcessOutputShader
 			|| !debugVertexShader || !debugShapeVertexShader || !debugPixelShader
-			|| !particleVertexShader || !particleMeshVertexShader || !particlePixelShader
+			|| !particleVertexShader || !particlePixelShader
 			|| !particleGpuVertexShader || !particleGpuPixelShader || !particleSimulationShader || !particleCompactionShader
 			|| !particleSortShader || !particleSortedVertexShader || !particleSortedPixelShader
 			|| !hizShader || !occlusionShader
@@ -2285,7 +2280,7 @@ namespace Engine
 			|| !postProcessVertexShader->isCompiled() || !postProcessToneMappingShader->isCompiled()
 			|| !postProcessOutputShader->isCompiled()
 			|| !debugVertexShader->isCompiled() || !debugShapeVertexShader->isCompiled() || !debugPixelShader->isCompiled()
-			|| !particleVertexShader->isCompiled() || !particleMeshVertexShader->isCompiled()
+			|| !particleVertexShader->isCompiled()
 			|| !particlePixelShader->isCompiled() || !particleGpuVertexShader->isCompiled()
 			|| !particleGpuPixelShader->isCompiled() || !particleSimulationShader->isCompiled()
 			|| !particleCompactionShader->isCompiled()
@@ -2445,7 +2440,7 @@ namespace Engine
 			|| !DebugPrimitive::instance().rebuildPipeline(*debugVertexShader, *debugShapeVertexShader, *debugPixelShader)
 			|| !m_materialGpuCache.rebuildAll()
 			|| !m_particleRenderer.rebuildPipeline(
-				*particleVertexShader, *particleMeshVertexShader, *particlePixelShader,
+				*particleVertexShader, *particlePixelShader,
 				*particleGpuVertexShader, *particleGpuPixelShader, *particleSimulationShader, *particleCompactionShader,
 				*particleSortShader, *particleSortedVertexShader, *particleSortedPixelShader)
 			|| !m_postProcess.rebuild(postProcessVertexShader, postProcessToneMappingShader, postProcessOutputShader,
