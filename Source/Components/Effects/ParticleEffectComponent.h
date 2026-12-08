@@ -46,7 +46,8 @@ namespace Engine
 		bool isAlive() const noexcept
 		{
 			return m_emitting || !m_particles.empty() || m_activeTrails != 0
-				|| (m_settings.simulationBackend == ParticleSimulationBackend::GPU && !m_previewActive
+				|| (m_settings.simulationBackend == ParticleSimulationBackend::GPU
+					&& (!m_previewActive || m_previewUsesGpu)
 					&& ParticleRenderSubmissionQueue::instance().gpuSimulationFallbackReason(m_settings) == nullptr
 					&& m_gpuLiveTimeRemaining > 0.0);
 		}
@@ -101,6 +102,8 @@ namespace Engine
 		static constexpr std::size_t TRAIL_POINT_CAPACITY = 16;
 		static constexpr std::uint32_t NO_TRAIL = UINT32_MAX;
 
+		enum class GpuSimulationMode { Frame, Prewarm, Preview, PreviewStationary };
+
 		struct TrailPoint
 		{
 			Vector3 position = Vector3::Zero;
@@ -147,9 +150,13 @@ namespace Engine
 		bool advanceGpuPrewarm(int maxSteps);
 		bool sampleEmitterMotion(float elapsed, const Matrix& worldMatrix);
 		void resetEmitterMotion() noexcept;
-		bool updateGpuSimulation(float deltaTime, const Matrix& worldMatrix, bool prewarming = false);
+		bool updateGpuSimulation(float deltaTime, const Matrix& worldMatrix,
+			GpuSimulationMode mode = GpuSimulationMode::Frame, Vector2 motionSpan = Vector2(0.0f, 1.0f));
 		bool submitGpuEmitter(float deltaTime, const Matrix& worldMatrix, bool visible);
-		void submitGpuRenderData(float deltaTime, const Matrix& worldMatrix);
+		bool submitGpuRenderData(float deltaTime, const Matrix& worldMatrix);
+		bool updateGpuPreviewStep(float deltaTime, const Matrix& worldMatrix,
+			GpuSimulationMode mode, Vector2 motionSpan = Vector2(0.0f, 1.0f));
+		bool failGpuPreview();
 		void emitByDistance(float simulationDelta, double initialDelay, double initialElapsed,
 			bool wasEmitting, const Matrix& worldMatrix);
 		bool buildRenderSnapshot(const Matrix& worldMatrix);
@@ -203,6 +210,7 @@ namespace Engine
 		bool m_deltaCappedReported = false;
 		bool m_trailBudgetReported = false;
 		bool m_previewActive = false;
+		bool m_previewUsesGpu = false;
 		bool m_gpuClearPending = false;
 		bool m_previewPaused = false;
 		float m_previewSpeed = 1.0f;

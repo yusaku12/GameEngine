@@ -465,6 +465,257 @@ namespace
 		scenes.shutdown();
 		queue.clear();
 	}
+
+	void testGpuPreview()
+	{
+		constexpr float step = 1.0f / 60.0f;
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		auto& session = GameSession::instance();
+		session.initialize(ExecutionMode::Editor);
+		queue.clear();
+		GameObjectManager manager;
+		auto* object = manager.create("GPU preview test");
+		require(object != nullptr, "preview object creation failed");
+		auto* effect = object->addComponent<ParticleEffectComponent>();
+		require(effect != nullptr, "preview component creation failed");
+		auto settings = effect->settings();
+		settings.simulationBackend = ParticleSimulationBackend::GPU;
+		settings.looping = true;
+		settings.duration = 0.5f;
+		settings.simulationSpeed = 0.5f;
+		settings.distancePerParticle = 0.1f;
+		settings.inheritVelocity = 1.0f;
+		settings.localSpace = false;
+		settings.playOnAwake = false;
+		require(effect->setSettings(settings) && effect->setPreviewSpeed(2.0f), "preview setup failed");
+		manager.update(0.0f);
+		require(effect->startPreview(), "preview start failed");
+		session.setParticlePreviewSelection(object->getGUID());
+		manager.submitRenderData(4 * step);
+		auto batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 5
+			&& batches[0].updates.front().clear && batches[0].updates.back().deltaTime == 0.0f,
+			"preview did not submit fixed GPU steps");
+		const auto emitterId = batches[0].updates.front().id;
+		object->getTransform()->setPosition(Vector3(1, 0, 0));
+		manager.submitRenderData(4 * step);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 5, "moving preview steps missing");
+		float distance = 0.0f;
+		for (std::size_t index = 0; index < 4; ++index)
+		{
+			const auto& update = batches[0].updates[index];
+			distance += update.motion.distance;
+			require(std::abs(update.motion.distance - 0.25f) < 1e-6f
+				&& std::abs(update.motion.segmentStartOffset.x - (-1.0f + 0.25f * index)) < 1e-6f
+				&& update.motion.simulationVelocity.x > 0.0f, "preview motion was not distributed across steps");
+		}
+		require(std::abs(distance - 1.0f) < 1e-6f, "preview lost emitter movement");
+		effect->setEnabled(false);
+		manager.submitRenderData(1.0f);
+		require(consumeUpdates().empty(), "disabled preview advanced");
+		effect->setEnabled(true);
+		manager.update(0.0f);
+		manager.submitRenderData(4 * step);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().id == emitterId
+			&& batches[0].updates.front().motion.distance == 0.0f,
+			"disabled preview lost its GPU state or retained stale motion");
+		session.setParticlePreviewSelection({});
+		manager.submitRenderData(1.0f);
+		require(consumeUpdates().empty(), "deselected preview advanced");
+		object->getTransform()->setPosition(Vector3(5, 0, 0));
+		session.setParticlePreviewSelection(object->getGUID());
+		manager.submitRenderData(4 * step);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().id == emitterId
+			&& batches[0].updates.front().motion.distance == 0.0f, "reselected preview did not resume safely");
+		require(effect->setPreviewPaused(true), "preview pause failed");
+		session.setParticlePreviewSelection({});
+		require(effect->stepPreview(), "unselected preview step failed");
+		batches = consumeUpdates();
+		require(batches.size() == 1 && !batches[0].updates.back().visible,
+			"unselected preview step was visible");
+		session.setParticlePreviewSelection(object->getGUID());
+		require(effect->stepPreview(), "preview step failed");
+		manager.submitRenderData(1.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 2
+			&& batches[0].updates.front().deltaTime == step && batches[0].updates.back().deltaTime == 0.0f,
+			"paused preview did not step exactly once");
+		require(effect->seekPreview(0.5f), "preview seek failed");
+		manager.submitRenderData(0.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 17
+			&& batches[0].updates.front().clear, "preview seek was not limited to 16 steps");
+		object->getTransform()->setPosition(Vector3(9, 0, 0));
+		manager.submitRenderData(0.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 15
+			&& batches[0].updates.front().worldMatrix.Translation() == Vector3(5, 0, 0)
+			&& batches[0].updates.front().motion.distance == 0.0f
+			&& batches[0].updates.back().worldMatrix.Translation() == Vector3(9, 0, 0),
+			"seek did not retain its fixed simulation transform");
+		require(effect->stepPreview(), "completed seek did not remain paused");
+		require(effect->seekPreview(0.0f), "zero-time seek failed");
+		effect->submitRenderData();
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 1
+			&& batches[0].updates.front().clear && batches[0].updates.front().deltaTime == 0.0f,
+			"zero-time seek did not clear the GPU preview");
+		effect->stopPreview();
+		require(consumeUpdates().empty(), "preview stop retained pending GPU steps");
+
+		require(effect->seekPreview(0.5f), "interrupted seek setup failed");
+		manager.submitRenderData(0.0f);
+		settings.emissionRate += 1.0f;
+		require(effect->setSettings(settings), "seek settings change failed");
+		require(effect->stepPreview(), "settings change did not stop seeking");
+		effect->stopPreview();
+		require(consumeUpdates().empty(), "interrupted seek retained pending steps after stop");
+
+		require(effect->startPreview(), "backend change setup failed");
+		manager.submitRenderData(4 * step);
+		settings.simulationBackend = ParticleSimulationBackend::CPU;
+		require(effect->setSettings(settings), "preview backend change failed");
+		require(consumeUpdates().empty(), "backend change retained GPU preview updates");
+		require(!effect->setPreviewPaused(true), "backend change did not stop the preview");
+		settings.simulationBackend = ParticleSimulationBackend::GPU;
+		settings.prewarm = true;
+		settings.startDelay = 0.1f;
+		require(effect->setSettings(settings) && effect->seekPreview(0.1f), "prewarmed seek setup failed");
+		manager.submitRenderData(0.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 16
+			&& !batches[0].updates.back().visible, "preview prewarm was not hidden");
+		manager.submitRenderData(0.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && !batches[0].updates.back().visible,
+			"preview prewarm delay was not hidden");
+		manager.submitRenderData(0.0f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().visible,
+			"preview seek did not finish its prewarm delay");
+		effect->stopPreview();
+		queue.clear();
+		settings.prewarm = false;
+		settings.startDelay = 0.0f;
+		settings.simulationSpeed = 4.0f;
+		require(effect->setSettings(settings) && effect->setPreviewSpeed(4.0f) && effect->startPreview(),
+			"maximum speed preview setup failed");
+		manager.submitRenderData(0.25f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.size() == 240,
+			"maximum preview speed did not submit all fixed steps");
+		effect->stopPreview();
+		settings.simulationSpeed = 0.0f;
+		require(effect->setSettings(settings) && effect->startPreview() && effect->setPreviewPaused(true)
+			&& effect->stepPreview(), "zero-speed preview step failed");
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.back().deltaTime == step,
+			"preview step was scaled by simulation speed");
+		effect->stopPreview();
+		settings.simulationSpeed = 1.0f;
+		settings.looping = false;
+		settings.duration = 0.02f;
+		settings.burstCount = 1;
+		settings.clearOnStop = false;
+		require(effect->setSettings(settings) && effect->setPreviewSpeed(1.0f) && effect->startPreview(),
+			"preview lifetime setup failed");
+		manager.submitRenderData(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && effect->isAlive() && !effect->isPlaying(),
+			"GPU preview did not retain conservative particle lifetime");
+		effect->stopPreview();
+		settings.looping = true;
+		settings.duration = 0.5f;
+		settings.simulationSpeed = 0.5f;
+		require(effect->setPreviewSpeed(2.0f), "preview speed reset failed");
+		require(effect->setSettings(settings) && effect->startPreview(), "preview failure setup failed");
+		ParticleGpuEmitterSubmission filler;
+		filler.id = UINT64_MAX;
+		filler.settings.simulationBackend = ParticleSimulationBackend::GPU;
+		for (std::size_t index = 0; index + 1 < ParticleRenderSubmissionQueue::MAX_PENDING_GPU_UPDATES; ++index)
+			require(queue.submitGpuEmitter(filler), "preview queue failure setup failed");
+		manager.submitRenderData(4 * step);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().id == UINT64_MAX && !effect->isAlive(),
+			"failed preview retained partial GPU updates");
+		queue.clear();
+		queue.setGpuSortingSupported(false);
+		settings.blendMode = ParticleBlendMode::Alpha;
+		require(queue.gpuSimulationFallbackReason(settings) != nullptr
+			&& effect->setSettings(settings) && effect->startPreview(), "CPU fallback preview setup failed");
+		manager.submitRenderData(4 * step);
+		std::vector<ParticleRenderParticle> cpuParticles;
+		std::vector<ParticleRenderTrailSegment> cpuTrails;
+		std::vector<ParticleRenderRibbon> cpuRibbons;
+		std::vector<std::uint64_t> removed;
+		queue.consume(cpuParticles, cpuTrails, cpuRibbons, batches, removed);
+		require(!cpuParticles.empty() && batches.empty(), "unsupported GPU preview did not use CPU fallback");
+		effect->stopPreview();
+		queue.setGpuSortingSupported(true);
+		manager.clear();
+		queue.clear();
+	}
+
+	void testGpuPreviewImage(RenderTest& test)
+	{
+		constexpr float step = 1.0f / 60.0f;
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		queue.clear();
+		GameObjectManager manager;
+		auto* object = manager.create("GPU preview image test");
+		require(object != nullptr, "preview image object creation failed");
+		auto* effect = object->addComponent<ParticleEffectComponent>();
+		require(effect != nullptr, "preview image component creation failed");
+		auto settings = makeSteps(1, 0).front().settings;
+		settings.looping = true;
+		settings.duration = 2.0f;
+		object->getTransform()->setPosition(Vector3(0, 0, 0.5f));
+		GameSession::instance().setParticlePreviewSelection(object->getGUID());
+		require(effect->setSettings(settings) && effect->startPreview(), "preview image setup failed");
+		std::vector<std::uint8_t> expected;
+		for (int index = 0; index < 4; ++index)
+		{
+			effect->updatePreview(step);
+			expected = test.draw();
+		}
+		require(std::any_of(expected.begin(), expected.end(), [](const auto value) { return value != 0; }),
+			"GPU preview image was empty");
+		require(effect->seekPreview(4 * step), "GPU preview image seek failed");
+		effect->updatePreview(0.0f);
+		require(test.draw() == expected, "GPU preview seek differs from fixed-step playback");
+		settings.duration = 4 * step;
+		settings.lifetimeMin = settings.lifetimeMax = 10.0f;
+		settings.speedMin = settings.speedMax = 0.0f;
+		require(effect->setSettings(settings) && effect->startPreview(), "prewarm image reference setup failed");
+		effect->updatePreview(4 * step);
+		const auto prewarmReference = test.draw();
+		require(std::any_of(prewarmReference.begin(), prewarmReference.end(), [](const auto value) { return value != 0; }),
+			"prewarm image reference was empty");
+		settings.prewarm = true;
+		settings.startDelay = 2 * step;
+		require(effect->setSettings(settings) && effect->startPreview(), "prewarm image setup failed");
+		effect->updatePreview(0.0f);
+		const auto delayedImage = test.draw();
+		require(std::none_of(delayedImage.begin(), delayedImage.end(), [](const auto value) { return value != 0; }),
+			"prewarm delay was visible");
+		effect->updatePreview(2 * step);
+		require(test.draw() == prewarmReference, "prewarm delay changed the GPU preview image");
+		settings.prewarm = false;
+		settings.startDelay = 0.0f;
+		settings.simulationSpeed = 4.0f;
+		require(effect->setSettings(settings) && effect->setPreviewSpeed(4.0f) && effect->startPreview(),
+			"high-speed GPU preview image setup failed");
+		effect->updatePreview(0.25f);
+		const auto fastImage = test.draw();
+		require(std::any_of(fastImage.begin(), fastImage.end(), [](const auto value) { return value != 0; }),
+			"high-speed GPU preview image was empty");
+		effect->stopPreview();
+		manager.clear();
+		queue.clear();
+	}
 }
 
 int main()
@@ -533,6 +784,8 @@ int main()
 	}
 	testPrewarm();
 	testPausedStep();
+	testGpuPreview();
+	testGpuPreviewImage(test);
 	test.finalize();
 	Logger::instance().finalize();
 	std::cout << "Particle GPU rendering tests passed.\n";
