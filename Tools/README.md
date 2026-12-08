@@ -558,15 +558,6 @@ Forward ではシーン描画中に
 Ribbon／Beam／Lightning のカメラ向きと接合部も頂点シェーダーで計算します。
 独立した Ribbon／Beam／Lightning の入力準備と、GPU エミッターがない場合の透明描画順の決定は CPU が担当します。
 
-更新キューと実 GPU のバッチ処理は、Visual Studio の C++ ビルド環境から次のコマンドで検証できます。
-Debug ビルド後にキューの順序・削除・上限・並行提出、プレビュー操作とシーク、事前再生後の遅延、
-複数更新の一括描画と個別描画、プレビューとシーク、Mesh 粒子と独立 Ribbon の実 GPU 描画を検証します。
-D3D12 デバッグレイヤーが利用可能な環境では GPU 検証も有効にします。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tools\Tests\RunParticleGpuTests.ps1
-```
-
 粒子数はコンポーネントごとに最大4,096、シーン全体で最大65,536です。プレビューと事前再生は
 最大1/60秒の刻みで進み、通常再生の1フレームのシミュレーション時間は最大0.25秒に制限されます。コンポーネント設定は
 Scene／Prefab に保存されますが、再生中の粒子状態は保存されません。

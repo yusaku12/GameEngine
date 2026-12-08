@@ -734,8 +734,8 @@ namespace Engine
 			const QuadInstance& instance)
 			{
 				constexpr std::uint32_t bandAppearance = 2;
-				if (m_batches.empty() || m_batches.back().appearance != bandAppearance
-					|| m_batches.back().blendMode != blendMode || (sorted && m_batches.back().depth != depth))
+				if (m_batches.empty() || m_batches.back().blendMode != blendMode
+					|| (sorted && m_batches.back().depth != depth))
 				{
 					m_batches.push_back({ .texture = texture, .blendMode = blendMode,
 						.appearance = bandAppearance, .firstInstance = static_cast<std::uint32_t>(m_quadInstances.size()),
@@ -804,14 +804,10 @@ namespace Engine
 		if (m_quadInstances.empty() && m_gpuEmitterSubmissions.empty())
 			return true;
 
-		const bool usesSoftParticles = std::any_of(m_batches.begin(), m_batches.end(),
-			[](const DrawBatch& batch) { return batch.softDistance > 0.0f; })
-			|| (sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
-				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.softDistance > 0.0f; }));
-		const bool usesRefraction = std::any_of(m_batches.begin(), m_batches.end(),
-			[](const DrawBatch& batch) { return batch.refractionPixels != 0.0f; })
-			|| (sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
-				[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.refractionPixels != 0.0f; }));
+		const bool usesSoftParticles = sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
+			[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.softDistance > 0.0f; });
+		const bool usesRefraction = sorted && std::any_of(m_visibleGpuEmitters.begin(), m_visibleGpuEmitters.end(),
+			[](const ParticleGpuEmitterSubmission& emitter) { return emitter.settings.refractionPixels != 0.0f; });
 		if (usesSoftParticles && (!sceneDepth || !sceneDepth->resource || !sceneDepth->resource->get()
 			|| sceneDepth->resource->getCurrentState() != D3D12_RESOURCE_STATE_DEPTH_WRITE
 			|| sceneDepth->readOnlyDsv.ptr == 0
