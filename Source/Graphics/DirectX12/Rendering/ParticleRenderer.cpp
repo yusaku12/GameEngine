@@ -971,7 +971,8 @@ namespace Engine
 				auto& particles = state.buffers->particles;
 				auto& trails = state.buffers->trails;
 				auto& scheduler = state.scheduler;
-				if (!particles.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+				if (!particles.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+					|| !scheduler.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 					return false;
 				const auto& window = emitter.emission;
 				const auto phase = splitEmissionTime(window.phase);
@@ -1370,8 +1371,7 @@ namespace Engine
 				description.SampleDesc.Count = 1;
 				description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 				description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-				return buffer.initialize(device, { .description = description,
-					.initialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS });
+				return buffer.initialize(device, { .description = description });
 			};
 		if (!initializeUav(frame.commands, static_cast<std::uint64_t>(capacity) * sizeof(ParticleCommand))
 			|| !initializeUav(frame.count, sizeof(std::uint32_t))
@@ -1724,24 +1724,19 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Failed to allocate GPU particle buffer wrappers.");
 			return false;
 		}
-		if (!replacement->particles.initialize(*m_device->get(), {
-			.description = description,
-			.initialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS }))
+		if (!replacement->particles.initialize(*m_device->get(), { .description = description }))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to allocate the GPU particle state buffer.");
 			return false;
 		}
 		description.Width = sizeof(D3D12_DRAW_ARGUMENTS) + static_cast<std::uint64_t>(capacity) * sizeof(std::uint32_t);
-		if (!replacement->drawData.initialize(*m_device->get(), {
-			.description = description,
-			.initialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS }))
+		if (!replacement->drawData.initialize(*m_device->get(), { .description = description }))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to allocate the GPU particle indirect draw data buffer.");
 			return false;
 		}
 		description.Width = GPU_SCHEDULER_WORDS * sizeof(std::uint32_t);
-		if (!state.scheduler.get() && !state.scheduler.initialize(*m_device->get(), {
-			.description = description, .initialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS }))
+		if (!state.scheduler.get() && !state.scheduler.initialize(*m_device->get(), { .description = description }))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to allocate the GPU emission scheduler.");
 			return false;
@@ -1778,8 +1773,7 @@ namespace Engine
 		auto description = state.buffers->particles.getDescription();
 		description.Width = static_cast<std::uint64_t>(state.capacity) * (GPU_TRAIL_STRIDE + sizeof(std::uint32_t))
 			+ 2 * sizeof(std::uint32_t);
-		if (!trails.initialize(*m_device->get(), { .description = description,
-			.initialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS }))
+		if (!trails.initialize(*m_device->get(), { .description = description }))
 		{
 			LOG_ERROR("[ParticleEffect] Failed to allocate GPU trail history.");
 			return false;
