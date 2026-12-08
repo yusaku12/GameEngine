@@ -4,6 +4,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Scene\SceneManager.h"
 #include "Core\System\GameSession.h"
+#include "Generated\FlatBuffers\ParticleEffectComponent_generated.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Command\Queue.h"
 #include "Graphics\DirectX12\Device\Device.h"
@@ -233,7 +234,6 @@ namespace
 	{
 		ParticleGpuEmitterSubmission step;
 		step.id = id;
-		step.settings.simulationBackend = ParticleSimulationBackend::GPU;
 		step.settings.maxParticles = 4;
 		step.settings.emissionRate = 0;
 		step.settings.burstCount = 1;
@@ -300,6 +300,88 @@ namespace
 		return batches;
 	}
 
+	void testGpuOnlyPlayback()
+	{
+		auto& queue = ParticleRenderSubmissionQueue::instance();
+		auto& session = GameSession::instance();
+		queue.clear();
+		session.initialize(ExecutionMode::Runtime);
+		GameObjectManager manager;
+		auto* object = manager.create("GPU-only particle test");
+		require(object != nullptr, "GPU-only object creation failed");
+		auto* effect = object->addComponent<ParticleEffectComponent>();
+		require(effect != nullptr, "GPU-only component creation failed");
+		auto settings = effect->settings();
+		settings.playOnAwake = false;
+		settings.seed = 12345;
+		settings.looping = true;
+		require(effect->setSettings(settings), "GPU-only settings rejected");
+		std::vector<std::uint8_t> payload;
+		require(effect->serializePayload(payload), "particle payload serialization failed");
+		require(Serialization::GetParticleEffectComponentPayload(payload.data())->simulation_backend() == 1,
+			"particle payload did not save the GPU backend");
+		auto* table = flatbuffers::GetMutableRoot<flatbuffers::Table>(payload.data());
+		queue.setGpuSortingSupported(false);
+		for (const std::uint8_t backend : { std::uint8_t{0}, std::uint8_t{1} })
+		{
+			require(table->SetField<std::uint8_t>(
+				Serialization::ParticleEffectComponentPayload::VT_SIMULATION_BACKEND, backend),
+				"could not modify legacy backend field");
+			require(effect->deserializePayload(effect->getPayloadVersion(), payload)
+				&& effect->settings().seed == settings.seed,
+				"legacy particle payload failed to load before renderer initialization");
+		}
+		require(table->SetField<std::uint8_t>(
+			Serialization::ParticleEffectComponentPayload::VT_SIMULATION_BACKEND, 2),
+			"could not modify invalid backend field");
+		require(!effect->deserializePayload(effect->getPayloadVersion(), payload)
+			&& effect->settings().seed == settings.seed, "invalid legacy backend was accepted");
+		require(table->SetField<std::uint8_t>(
+			Serialization::ParticleEffectComponentPayload::VT_SIMULATION_BACKEND, 0)
+			&& effect->deserializePayload(effect->getPayloadVersion(), payload),
+			"legacy CPU settings could not be restored");
+		const auto vtableOffset = static_cast<std::size_t>(table->GetVTable() - payload.data());
+		flatbuffers::WriteScalar<flatbuffers::voffset_t>(payload.data() + vtableOffset
+			+ Serialization::ParticleEffectComponentPayload::VT_SIMULATION_BACKEND, 0);
+		require(!table->CheckField(Serialization::ParticleEffectComponentPayload::VT_SIMULATION_BACKEND)
+			&& effect->deserializePayload(effect->getPayloadVersion(), payload)
+			&& effect->settings().seed == settings.seed,
+			"legacy payload with omitted CPU backend failed to load");
+		manager.update(0.0f);
+		require(!effect->play(), "GPU-unavailable playback unexpectedly started");
+		require(consumeUpdates().empty(), "GPU-unavailable playback submitted particles");
+		queue.setGpuSortingSupported(true);
+		require(effect->play(), "legacy CPU settings did not start GPU playback");
+		manager.lateUpdate(0.1f);
+		auto batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().settings.seed == settings.seed,
+			"legacy CPU settings did not submit to GPU");
+		queue.setGpuSortingSupported(false);
+		manager.lateUpdate(0.1f);
+		require(!effect->isAlive() && consumeUpdates().empty(), "GPU loss did not stop playback");
+		queue.setGpuSortingSupported(true);
+		require(effect->play(), "GPU playback did not recover");
+		ParticleGpuEmitterSubmission filler;
+		filler.id = UINT64_MAX;
+		for (std::size_t index = 0; index + 1 < ParticleRenderSubmissionQueue::MAX_PENDING_GPU_UPDATES; ++index)
+			require(queue.submitGpuEmitter(filler), "playback queue failure setup failed");
+		manager.lateUpdate(0.1f);
+		manager.lateUpdate(0.1f);
+		batches = consumeUpdates();
+		require(batches.size() == 1 && batches[0].updates.front().id == UINT64_MAX && !effect->isAlive(),
+			"failed GPU playback retained pending updates");
+		manager.lateUpdate(0.1f);
+		require(consumeUpdates().empty(), "failed playback restarted without an explicit play");
+		session.initialize(ExecutionMode::Editor);
+		session.setParticlePreviewSelection(object->getGUID());
+		require(effect->startPreview(), "legacy CPU settings did not start GPU preview");
+		manager.submitRenderData(0.1f);
+		require(!consumeUpdates().empty(), "legacy CPU settings did not submit GPU preview updates");
+		effect->stopPreview();
+		manager.clear();
+		queue.clear();
+	}
+
 	void testPrewarm()
 	{
 		auto& queue = ParticleRenderSubmissionQueue::instance();
@@ -311,7 +393,6 @@ namespace
 		auto* effect = object->addComponent<ParticleEffectComponent>();
 		require(effect != nullptr, "particle component creation failed");
 		auto settings = effect->settings();
-		settings.simulationBackend = ParticleSimulationBackend::GPU;
 		settings.prewarm = true;
 		settings.looping = true;
 		settings.duration = 0.5f;
@@ -321,7 +402,6 @@ namespace
 		settings.localSpace = false;
 		settings.playOnAwake = false;
 		require(effect->setSettings(settings), "prewarm settings rejected");
-		require(queue.gpuSimulationFallbackReason(settings) == nullptr, "prewarm fell back to CPU");
 		object->getTransform()->setPosition(Vector3(1, 0, 0));
 		manager.update(0.0f);
 		require(effect->play(), "prewarm playback failed");
@@ -396,7 +476,6 @@ namespace
 		require(effect->play(), "prewarm failure setup failed");
 		ParticleGpuEmitterSubmission filler;
 		filler.id = UINT64_MAX;
-		filler.settings.simulationBackend = ParticleSimulationBackend::GPU;
 		for (std::size_t index = 0; index + 1 < ParticleRenderSubmissionQueue::MAX_PENDING_GPU_UPDATES; ++index)
 			require(queue.submitGpuEmitter(filler), "prewarm queue failure setup failed");
 		manager.lateUpdate(0.1f);
@@ -436,7 +515,6 @@ namespace
 		auto* effect = object->addComponent<ParticleEffectComponent>();
 		require(effect != nullptr, "step test component creation failed");
 		auto settings = effect->settings();
-		settings.simulationBackend = ParticleSimulationBackend::GPU;
 		settings.prewarm = true;
 		settings.looping = true;
 		settings.duration = 0.5f;
@@ -479,7 +557,6 @@ namespace
 		auto* effect = object->addComponent<ParticleEffectComponent>();
 		require(effect != nullptr, "preview component creation failed");
 		auto settings = effect->settings();
-		settings.simulationBackend = ParticleSimulationBackend::GPU;
 		settings.looping = true;
 		settings.duration = 0.5f;
 		settings.simulationSpeed = 0.5f;
@@ -574,13 +651,6 @@ namespace
 		effect->stopPreview();
 		require(consumeUpdates().empty(), "interrupted seek retained pending steps after stop");
 
-		require(effect->startPreview(), "backend change setup failed");
-		manager.submitRenderData(4 * step);
-		settings.simulationBackend = ParticleSimulationBackend::CPU;
-		require(effect->setSettings(settings), "preview backend change failed");
-		require(consumeUpdates().empty(), "backend change retained GPU preview updates");
-		require(!effect->setPreviewPaused(true), "backend change did not stop the preview");
-		settings.simulationBackend = ParticleSimulationBackend::GPU;
 		settings.prewarm = true;
 		settings.startDelay = 0.1f;
 		require(effect->setSettings(settings) && effect->seekPreview(0.1f), "prewarmed seek setup failed");
@@ -634,7 +704,6 @@ namespace
 		require(effect->setSettings(settings) && effect->startPreview(), "preview failure setup failed");
 		ParticleGpuEmitterSubmission filler;
 		filler.id = UINT64_MAX;
-		filler.settings.simulationBackend = ParticleSimulationBackend::GPU;
 		for (std::size_t index = 0; index + 1 < ParticleRenderSubmissionQueue::MAX_PENDING_GPU_UPDATES; ++index)
 			require(queue.submitGpuEmitter(filler), "preview queue failure setup failed");
 		manager.submitRenderData(4 * step);
@@ -644,16 +713,18 @@ namespace
 		queue.clear();
 		queue.setGpuSortingSupported(false);
 		settings.blendMode = ParticleBlendMode::Alpha;
-		require(queue.gpuSimulationFallbackReason(settings) != nullptr
-			&& effect->setSettings(settings) && effect->startPreview(), "CPU fallback preview setup failed");
+		require(effect->setSettings(settings) && !effect->startPreview() && !effect->play(),
+			"unavailable GPU playback unexpectedly started");
 		manager.submitRenderData(4 * step);
-		std::vector<ParticleRenderParticle> cpuParticles;
-		std::vector<ParticleRenderTrailSegment> cpuTrails;
-		std::vector<ParticleRenderRibbon> cpuRibbons;
-		std::vector<std::uint64_t> removed;
-		queue.consume(cpuParticles, cpuTrails, cpuRibbons, batches, removed);
-		require(!cpuParticles.empty() && batches.empty(), "unsupported GPU preview did not use CPU fallback");
-		effect->stopPreview();
+		require(consumeUpdates().empty() && !effect->isAlive(), "unavailable GPU produced particle updates");
+		queue.setGpuSortingSupported(true);
+		require(effect->startPreview(), "preview did not recover after GPU became available");
+		manager.submitRenderData(4 * step);
+		require(!consumeUpdates().empty(), "recovered preview produced no GPU updates");
+		queue.setGpuSortingSupported(false);
+		manager.submitRenderData(4 * step);
+		require(consumeUpdates().empty() && !effect->isAlive() && !effect->setPreviewPaused(true),
+			"preview continued after GPU became unavailable");
 		queue.setGpuSortingSupported(true);
 		manager.clear();
 		queue.clear();
@@ -782,6 +853,7 @@ int main()
 			require(queue.submitGpuEmitter(step), "mixed visible submission failed");
 		require(test.draw() == referenceImage, "hidden emitter affected visible rendering");
 	}
+	testGpuOnlyPlayback();
 	testPrewarm();
 	testPausedStep();
 	testGpuPreview();

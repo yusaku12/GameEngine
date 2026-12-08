@@ -131,6 +131,7 @@ table ParticleEffectComponentPayload {
     flipbook_random_start_frame:bool = false;
     flipbook_frame_blending:bool = false;
     flipbook_frames:[ParticleFlipbookFrame];
+    // Legacy values 0 (CPU) and 1 (GPU) both load as GPU; keep the original default.
     simulation_backend:ubyte = 0;
 }
 

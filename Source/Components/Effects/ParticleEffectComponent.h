@@ -10,7 +10,7 @@
 namespace Engine
 {
 	/**
-	 * @brief GameObjectに付ける、CPU/GPUシミュレーション式のParticle Effect。
+	 * @brief GameObjectに付けるGPUシミュレーション式のParticle Effect。
 	 * @details 設定はScene/Prefabに保存し、粒子の再生状態は保存しない。
 	 * @thread_safety Main thread only. Rendering receives copied particle snapshots.
 	 */
@@ -30,7 +30,7 @@ namespace Engine
 		/** @brief Returns the assigned shared asset handle. */
 		ParticleEffectAssetHandle asset() const noexcept { return m_asset; }
 
-		/** @brief Starts from the beginning with the authored seed. */
+		/** @brief Starts from the beginning with the authored seed; fails if GPU playback is unavailable. */
 		bool play();
 		/** @brief Stops emission and either clears or retains live particles according to settings. */
 		void stop() noexcept;
@@ -45,11 +45,7 @@ namespace Engine
 		 */
 		bool isAlive() const noexcept
 		{
-			return m_emitting || !m_particles.empty() || m_activeTrails != 0
-				|| (m_settings.simulationBackend == ParticleSimulationBackend::GPU
-					&& (!m_previewActive || m_previewUsesGpu)
-					&& ParticleRenderSubmissionQueue::instance().gpuSimulationFallbackReason(m_settings) == nullptr
-					&& m_gpuLiveTimeRemaining > 0.0);
+			return m_emitting || m_gpuLiveTimeRemaining > 0.0;
 		}
 		/** @brief Submits the current particles and trails without advancing simulation. */
 		void submitRenderData();
@@ -157,6 +153,7 @@ namespace Engine
 		bool updateGpuPreviewStep(float deltaTime, const Matrix& worldMatrix,
 			GpuSimulationMode mode, Vector2 motionSpan = Vector2(0.0f, 1.0f));
 		bool failGpuPreview();
+		void failGpuPlayback();
 		void emitByDistance(float simulationDelta, double initialDelay, double initialElapsed,
 			bool wasEmitting, const Matrix& worldMatrix);
 		bool buildRenderSnapshot(const Matrix& worldMatrix);
@@ -210,7 +207,6 @@ namespace Engine
 		bool m_deltaCappedReported = false;
 		bool m_trailBudgetReported = false;
 		bool m_previewActive = false;
-		bool m_previewUsesGpu = false;
 		bool m_gpuClearPending = false;
 		bool m_previewPaused = false;
 		float m_previewSpeed = 1.0f;
@@ -227,7 +223,6 @@ namespace Engine
 		bool m_statusWasDiscard = false;
 		std::uint64_t m_droppedParticles = 0;
 		std::uint64_t m_droppedTrails = 0;
-		double m_cpuMilliseconds = 0.0;
 		bool m_submissionFailed = false;
 	};
 }

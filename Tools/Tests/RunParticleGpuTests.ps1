@@ -34,7 +34,7 @@ try {
     $lines = @($link) + $tlog[2..($tlog.Count - 1)] + ('"' + $work + '\ParticleGpuRenderTests.obj"')
     [System.IO.File]::WriteAllLines($response, $lines, [System.Text.Encoding]::Unicode)
 
-    $includes = '/I"Source" /I"Library" /I"Library\spdlog\include" ' +
+    $includes = '/I"." /I"Source" /I"Library" /I"Library\flatbuffers\include" /I"Library\spdlog\include" ' +
         '/I"Library\DirectXTex-main\Common" /I"Library\DirectXTex-main\DirectXTex"'
     $flags = '/nologo /EHsc /std:c++20 /utf-8 /MTd /D_DEBUG /W4 /WX'
     $objects = 'Build\GameEngine\x64\Debug'

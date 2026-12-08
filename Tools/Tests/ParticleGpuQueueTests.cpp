@@ -20,7 +20,6 @@ namespace
 	{
 		ParticleGpuEmitterSubmission update;
 		update.id = id;
-		update.settings.simulationBackend = ParticleSimulationBackend::GPU;
 		update.deltaTime = 0.1f;
 		update.spawnSeed = seed;
 		return update;

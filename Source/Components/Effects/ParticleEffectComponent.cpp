@@ -25,6 +25,7 @@ namespace Engine
 		constexpr float MAX_PARTICLE_LIFETIME = 3600.0f;
 		constexpr float MAX_TRAIL_LIFETIME = 60.0f;
 		constexpr std::uint32_t MAX_PARTICLES = 4096;
+		constexpr std::uint8_t LEGACY_GPU_BACKEND = 1;
 		constexpr std::size_t MAX_BURSTS = 32;
 		constexpr std::size_t MAX_CURVE_KEYS = 32;
 		constexpr std::size_t MAX_FLIPBOOK_FRAMES = 256;
@@ -54,11 +55,6 @@ namespace Engine
 			};
 			return std::all_of(elements.begin(), elements.end(),
 				[](const float element) { return std::isfinite(element); });
-		}
-
-		const char* gpuSimulationFallbackReason(const ParticleEffectSettings& settings) noexcept
-		{
-			return ParticleRenderSubmissionQueue::instance().gpuSimulationFallbackReason(settings);
 		}
 
 		template<typename Key>
@@ -603,8 +599,7 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Invalid particle effect settings.");
 			return false;
 		}
-		if (settings.simulationBackend > ParticleSimulationBackend::GPU
-			|| !isParticleBlendModeValid(settings.blendMode)
+		if (!isParticleBlendModeValid(settings.blendMode)
 			|| settings.flipbookColumns == 0 || settings.flipbookColumns > 64
 			|| settings.flipbookRows == 0 || settings.flipbookRows > 64
 			|| settings.flipbookPlayback > ParticleFlipbookPlayback::Custom
@@ -739,86 +734,24 @@ namespace Engine
 		}
 
 		ParticleEffectSettings newSettings;
-		auto newVisual = m_renderVisual;
-		std::shared_ptr<const ParticleLifetimeCurves> newCurves;
-		std::vector<std::shared_ptr<const ParticleLifetimeCurves>> newVariants;
 		try
 		{
 			newSettings = settings;
-			newCurves = std::make_shared<const ParticleLifetimeCurves>(settings.curves);
-			newVariants.reserve(settings.curveVariants.size());
-			for (const auto& variant : settings.curveVariants)
-				newVariants.push_back(std::make_shared<const ParticleLifetimeCurves>(variant));
-			m_particles.reserve(settings.maxParticles);
-			m_renderParticles.reserve(settings.maxParticles);
-			if (settings.trailEnabled)
-			{
-				m_trails.reserve(settings.maxParticles);
-				m_freeTrails.reserve(settings.maxParticles);
-				m_renderTrails.reserve(static_cast<std::size_t>(settings.maxParticles) * TRAIL_POINT_CAPACITY);
-			}
-			if (!m_renderVisual || m_renderVisual->texturePath != settings.texturePath
-				|| m_renderVisual->blendMode != settings.blendMode
-				|| m_renderVisual->flipbookColumns != settings.flipbookColumns
-				|| m_renderVisual->flipbookRows != settings.flipbookRows
-				|| m_renderVisual->orientation != settings.orientation
-				|| m_renderVisual->orientationDirection != settings.orientationDirection
-				|| m_renderVisual->stretchBySpeed != settings.stretchBySpeed
-				|| m_renderVisual->softDistance != settings.softDistance
-				|| m_renderVisual->secondaryTexturePath != settings.secondaryTexturePath
-				|| m_renderVisual->maskTexturePath != settings.maskTexturePath
-				|| m_renderVisual->distortionTexturePath != settings.distortionTexturePath
-				|| m_renderVisual->uvDistortion != settings.uvDistortion
-				|| m_renderVisual->refractionPixels != settings.refractionPixels
-				|| m_renderVisual->meshPath != settings.meshPath)
-				newVisual = std::make_shared<const ParticleRenderVisual>(
-					ParticleRenderVisual{ settings.texturePath, settings.blendMode,
-						settings.flipbookColumns, settings.flipbookRows, settings.orientation,
-						settings.orientationDirection, settings.stretchBySpeed, settings.softDistance,
-						settings.secondaryTexturePath, settings.maskTexturePath, settings.distortionTexturePath,
-						settings.uvDistortion, settings.refractionPixels, settings.meshPath });
 		}
 		catch (const std::bad_alloc&)
 		{
-			LOG_ERROR("[ParticleEffect] Failed to reserve particle storage.");
+			LOG_ERROR("[ParticleEffect] Failed to copy particle settings.");
 			return false;
 		}
 		catch (const std::length_error&)
 		{
-			LOG_ERROR("[ParticleEffect] Particle storage exceeds its maximum capacity.");
+			LOG_ERROR("[ParticleEffect] Particle settings exceed maximum capacity.");
 			return false;
 		}
 
-		if (m_particles.size() > settings.maxParticles)
-		{
-			for (std::size_t index = settings.maxParticles; index < m_particles.size(); ++index)
-				if (m_particles[index].trailIndex != NO_TRAIL)
-					detachTrail(m_trails[m_particles[index].trailIndex]);
-			m_particles.resize(settings.maxParticles);
-		}
 		const bool motionChanged = settings.distancePerParticle != m_settings.distancePerParticle
 			|| settings.inheritVelocity != m_settings.inheritVelocity || settings.localSpace != m_settings.localSpace;
-		const bool previewBackendChanged = m_previewActive
-			&& (settings.simulationBackend == ParticleSimulationBackend::GPU
-				&& gpuSimulationFallbackReason(settings) == nullptr) != m_previewUsesGpu;
-		if (settings.simulationBackend != m_settings.simulationBackend)
-		{
-			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
-			m_gpuEmitterId = 0;
-			m_gpuClearPending = settings.simulationBackend == ParticleSimulationBackend::GPU;
-			m_gpuPendingEmission = {};
-			m_gpuPendingMotion = {};
-			m_gpuPendingDeltaTime = 0.0f;
-			m_gpuLiveTimeRemaining = 0.0;
-			m_particles.clear();
-			m_renderParticles.clear();
-			clearTrails();
-			resetEmitterMotion();
-		}
 		m_settings = std::move(newSettings);
-		m_renderVisual = std::move(newVisual);
-		m_lifetimeCurves = std::move(newCurves);
-		m_curveVariants = std::move(newVariants);
 		if (motionChanged)
 		{
 			resetEmitterMotion();
@@ -837,15 +770,6 @@ namespace Engine
 			m_previewSeeking = false;
 			m_previewSeekFailed = true;
 			LOG_WARNING("[ParticleEffect] Preview seek was interrupted by a settings change.");
-		}
-		if (previewBackendChanged)
-		{
-			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
-			m_gpuEmitterId = 0;
-			clear();
-			m_previewActive = false;
-			m_previewUsesGpu = false;
-			LOG_WARNING("[ParticleEffect] Preview backend changed; restart the preview.");
 		}
 		return true;
 	}
@@ -903,31 +827,22 @@ namespace Engine
 	{
 		if (!GameSession::instance().isPlaying() && !synchronizeAsset())
 			return false;
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
+		{
+			LOG_ERROR("[ParticleEffect] Cannot start: GPU particle simulation and sorting are unavailable.");
+			if (m_previewActive)
+				static_cast<void>(failGpuPreview());
+			else if (m_emitting || m_gpuLiveTimeRemaining > 0.0 || m_gpuEmitterId != 0)
+				failGpuPlayback();
+			else
+				m_submissionFailed = true;
+			return false;
+		}
 		if (m_settings.prewarm && getGameObject() == nullptr)
 		{
 			LOG_ERROR("[ParticleEffect] Prewarm requires an attached GameObject.");
 			return false;
 		}
-		if (m_particles.capacity() < m_settings.maxParticles
-			|| m_renderParticles.capacity() < m_settings.maxParticles)
-		{
-			try
-			{
-				m_particles.reserve(m_settings.maxParticles);
-				m_renderParticles.reserve(m_settings.maxParticles);
-			}
-			catch (const std::bad_alloc&)
-			{
-				LOG_ERROR("[ParticleEffect] Failed to reserve particle storage for playback.");
-				return false;
-			}
-			catch (const std::length_error&)
-			{
-				LOG_ERROR("[ParticleEffect] Particle playback exceeds the maximum capacity.");
-				return false;
-			}
-		}
-
 		m_particles.clear();
 		m_renderParticles.clear();
 		clearTrails();
@@ -981,8 +896,7 @@ namespace Engine
 
 	void ParticleEffectComponent::onDisable()
 	{
-		if (m_prewarmRemaining <= 0.0 && !m_gpuPrewarmDelay
-			&& (!m_previewActive || !m_previewUsesGpu))
+		if (m_prewarmRemaining <= 0.0 && !m_gpuPrewarmDelay && !m_previewActive)
 		{
 			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 			m_gpuEmitterId = 0;
@@ -1212,7 +1126,7 @@ namespace Engine
 			emissionRateVector, static_cast<std::uint8_t>(m_settings.flipbookPlayback),
 			m_settings.flipbookFramesPerSecond, m_settings.flipbookLoopCount,
 			m_settings.flipbookRandomStartFrame, m_settings.flipbookFrameBlending, flipbookFrameVector,
-			static_cast<std::uint8_t>(m_settings.simulationBackend));
+			LEGACY_GPU_BACKEND);
 		Serialization::FinishParticleEffectComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -1230,6 +1144,11 @@ namespace Engine
 		}
 
 		const auto* const source = Serialization::GetParticleEffectComponentPayload(payload.data());
+		if (source->simulation_backend() > LEGACY_GPU_BACKEND)
+		{
+			LOG_ERROR("[ParticleEffect] Invalid legacy simulation backend value.");
+			return false;
+		}
 		if (source->direction() == nullptr || source->gravity() == nullptr
 			|| source->start_color() == nullptr || source->end_color() == nullptr)
 		{
@@ -1544,7 +1463,6 @@ namespace Engine
 		if (flipbookFrames)
 			for (const auto* frame : *flipbookFrames)
 				settings.flipbookFrames.push_back({ frame->frame(), frame->duration() });
-		settings.simulationBackend = static_cast<ParticleSimulationBackend>(source->simulation_backend());
 		if (handle.isValid())
 			return setAsset(handle);
 		if (!setSettings(settings))
@@ -1585,64 +1503,27 @@ namespace Engine
 
 	void ParticleEffectComponent::onLateUpdate(const float deltaTime)
 	{
-		const auto started = std::chrono::steady_clock::now();
 		const GameObject* const gameObject = getGameObject();
 		if (gameObject == nullptr)
 			return;
 
-		if (m_settings.simulationBackend == ParticleSimulationBackend::GPU
-			&& gpuSimulationFallbackReason(m_settings) == nullptr
-			&& GameSession::instance().state() != PlayState::Editing)
+		if (GameSession::instance().state() == PlayState::Editing)
+			return;
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
 		{
-			if (m_prewarmRemaining > 0.0)
-			{
-				resetEmitterMotion();
-				if (!m_paused)
-					static_cast<void>(advanceGpuPrewarm(16));
-				m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
-					std::chrono::steady_clock::now() - started).count();
-				return;
-			}
-			else
-				static_cast<void>(updateGpuSimulation(deltaTime, gameObject->getWorldMatrix()));
-			static_cast<void>(submitGpuRenderData(m_gpuPendingDeltaTime, gameObject->getWorldMatrix()));
-			m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
-				std::chrono::steady_clock::now() - started).count();
+			if (m_emitting || m_gpuLiveTimeRemaining > 0.0 || m_gpuEmitterId != 0)
+				failGpuPlayback();
 			return;
 		}
-
-		if (!m_paused)
+		if (m_prewarmRemaining > 0.0)
 		{
-			if (m_prewarmRemaining > 0.0)
-			{
-				resetEmitterMotion();
-				advancePrewarm(16);
-			}
-			else
-			{
-				const Matrix world = gameObject->getWorldMatrix();
-				const float scaledDelta = deltaTime * m_settings.simulationSpeed;
-				const double delay = m_delayRemaining;
-				const double elapsed = m_emissionElapsed;
-				const bool emitting = m_emitting;
-				if (!std::isfinite(scaledDelta) || scaledDelta < 0.0f)
-				{
-					resetEmitterMotion();
-					simulate(scaledDelta, world);
-				}
-				else if (scaledDelta > 0.0f)
-				{
-					static_cast<void>(sampleEmitterMotion(deltaTime, world));
-					simulate(scaledDelta, world);
-					emitByDistance(std::min(scaledDelta, MAX_SIMULATION_DELTA), delay, elapsed, emitting, world);
-				}
-				else
-					resetEmitterMotion();
-			}
+			resetEmitterMotion();
+			if (!m_paused)
+				static_cast<void>(advanceGpuPrewarm(16));
 		}
-		submitRenderData();
-		m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
-			std::chrono::steady_clock::now() - started).count();
+		else if (!updateGpuSimulation(deltaTime, gameObject->getWorldMatrix())
+			|| !submitGpuRenderData(m_gpuPendingDeltaTime, gameObject->getWorldMatrix()))
+			failGpuPlayback();
 	}
 
 	bool ParticleEffectComponent::updateGpuSimulation(const float deltaTime, const Matrix& worldMatrix,
@@ -1828,7 +1709,7 @@ namespace Engine
 		submission.motion.resetDistance = m_gpuResetDistancePending;
 		submission.spawnSeed = m_gpuPendingSeed;
 		submission.clear = m_gpuClearPending;
-		submission.visible = visible && (!m_previewActive || !m_previewUsesGpu
+		submission.visible = visible && (!m_previewActive
 			|| GameSession::instance().state() != PlayState::Editing
 			|| (getGameObject()->getGUID() == GameSession::instance().particlePreviewSelection()
 				&& getGameObject()->isActiveInHierarchy() && !getGameObject()->isDestroyRequested() && isEnabled()));
@@ -1869,33 +1750,26 @@ namespace Engine
 		const GameObject* const gameObject = getGameObject();
 		if (gameObject == nullptr)
 			return;
-		if (m_previewActive && m_previewUsesGpu && GameSession::instance().state() == PlayState::Editing)
-		{
-			if (!submitGpuRenderData(0.0f, gameObject->getWorldMatrix()))
-				static_cast<void>(failGpuPreview());
+		if (GameSession::instance().state() == PlayState::Editing && !m_previewActive)
 			return;
-		}
-		if (m_settings.simulationBackend == ParticleSimulationBackend::GPU
-			&& gpuSimulationFallbackReason(m_settings) == nullptr
-			&& GameSession::instance().state() != PlayState::Editing)
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
 		{
-			if (GameSession::instance().state() == PlayState::Paused)
-				resetEmitterMotion();
-			const float delta = GameSession::instance().state() == PlayState::Paused ? 0.0f : m_gpuPendingDeltaTime;
-			static_cast<void>(submitGpuRenderData(delta, gameObject->getWorldMatrix()));
+			if (m_previewActive)
+				static_cast<void>(failGpuPreview());
+			else if (m_emitting || m_gpuLiveTimeRemaining > 0.0 || m_gpuEmitterId != 0)
+				failGpuPlayback();
 			return;
 		}
 		if (GameSession::instance().state() == PlayState::Paused)
 			resetEmitterMotion();
-		if (m_prewarmRemaining > 0.0 || m_delayRemaining > 0.0)
-			return;
-		if (!buildRenderSnapshot(gameObject->getWorldMatrix()))
+		const float delta = GameSession::instance().state() == PlayState::Playing ? m_gpuPendingDeltaTime : 0.0f;
+		if (!submitGpuRenderData(delta, gameObject->getWorldMatrix()))
 		{
-			m_submissionFailed = true;
-			return;
+			if (m_previewActive && GameSession::instance().state() == PlayState::Editing)
+				static_cast<void>(failGpuPreview());
+			else
+				failGpuPlayback();
 		}
-		m_submissionFailed = (!m_renderParticles.empty() || !m_renderTrails.empty())
-			&& !ParticleRenderSubmissionQueue::instance().submit(m_renderParticles, m_renderTrails);
 	}
 
 	bool ParticleEffectComponent::startPreview()
@@ -1907,14 +1781,12 @@ namespace Engine
 		}
 		if (!play())
 			return false;
-		if (m_previewUsesGpu)
+		if (m_previewActive)
 		{
 			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 			m_gpuEmitterId = 0;
 		}
 		m_previewActive = true;
-		m_previewUsesGpu = m_settings.simulationBackend == ParticleSimulationBackend::GPU
-			&& gpuSimulationFallbackReason(m_settings) == nullptr;
 		m_previewPaused = false;
 		m_previewElapsed = 0.0;
 		m_previewRemainder = 0.0;
@@ -1926,14 +1798,13 @@ namespace Engine
 
 	void ParticleEffectComponent::stopPreview() noexcept
 	{
-		if (m_previewUsesGpu)
+		if (m_previewActive)
 		{
 			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 			m_gpuEmitterId = 0;
 		}
 		clear();
 		m_previewActive = false;
-		m_previewUsesGpu = false;
 		m_previewPaused = false;
 		m_previewElapsed = 0.0;
 		m_previewRemainder = 0.0;
@@ -1942,7 +1813,6 @@ namespace Engine
 
 	void ParticleEffectComponent::updatePreview(const float deltaTime)
 	{
-		const auto started = std::chrono::steady_clock::now();
 		if (!m_previewActive || getGameObject() == nullptr)
 			return;
 		const auto revision = GameSession::instance().particlePreviewSelectionRevision();
@@ -1956,21 +1826,19 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Invalid preview delta time.");
 			return;
 		}
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
+		{
+			static_cast<void>(failGpuPreview());
+			return;
+		}
 		if (m_prewarmRemaining > 0.0)
 		{
 			resetEmitterMotion();
 			if (!m_previewPaused || m_previewSeeking)
 			{
-				if (m_previewUsesGpu)
-				{
-					if (!advanceGpuPrewarm(16))
-						static_cast<void>(failGpuPreview());
-				}
-				else
-					advancePrewarm(16);
+				if (!advanceGpuPrewarm(16))
+					static_cast<void>(failGpuPreview());
 			}
-			m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
-				std::chrono::steady_clock::now() - started).count();
 			return;
 		}
 		if (m_previewSeeking)
@@ -1981,13 +1849,8 @@ namespace Engine
 			{
 				const float delta = static_cast<float>(std::min(m_previewSeekRemaining,
 					static_cast<double>(SIMULATION_STEP)));
-				if (m_previewUsesGpu)
-				{
-					if (!updateGpuPreviewStep(delta, m_previewSeekWorld, GpuSimulationMode::PreviewStationary))
-						return;
-				}
-				else
-					simulate(delta, m_previewSeekWorld);
+				if (!updateGpuPreviewStep(delta, m_previewSeekWorld, GpuSimulationMode::PreviewStationary))
+					return;
 				m_previewSeekRemaining -= delta;
 				m_previewElapsed += delta;
 			}
@@ -2003,52 +1866,27 @@ namespace Engine
 			else
 				m_motionElapsed += deltaTime;
 			const Matrix world = getGameObject()->getWorldMatrix();
-			const double delay = m_delayRemaining;
-			const double elapsed = m_emissionElapsed;
-			const bool emitting = m_emitting;
-			double simulated = 0.0;
 			if (m_previewRemainder >= SIMULATION_STEP)
 			{
 				static_cast<void>(sampleEmitterMotion(static_cast<float>(m_motionElapsed), world));
 				m_motionElapsed = 0.0;
 			}
-			if (m_previewUsesGpu)
+			const auto steps = static_cast<std::size_t>(m_previewRemainder / SIMULATION_STEP);
+			for (std::size_t step = 0; step < steps; ++step)
 			{
-				const auto steps = static_cast<std::size_t>(m_previewRemainder / SIMULATION_STEP);
-				for (std::size_t step = 0; step < steps; ++step)
-				{
-					const Vector2 span(static_cast<float>(static_cast<double>(step) / steps),
-						static_cast<float>(static_cast<double>(step + 1) / steps));
-					if (!updateGpuPreviewStep(SIMULATION_STEP, world, GpuSimulationMode::Preview, span))
-						return;
-					m_previewRemainder -= SIMULATION_STEP;
-					m_previewElapsed += SIMULATION_STEP;
-				}
-			}
-			else
-			{
-				while (m_previewRemainder >= SIMULATION_STEP)
-				{
-					simulate(SIMULATION_STEP, world);
-					m_previewRemainder -= SIMULATION_STEP;
-					m_previewElapsed += SIMULATION_STEP;
-					simulated += SIMULATION_STEP;
-				}
-				emitByDistance(static_cast<float>(simulated), delay, elapsed, emitting, world);
+				const Vector2 span(static_cast<float>(static_cast<double>(step) / steps),
+					static_cast<float>(static_cast<double>(step + 1) / steps));
+				if (!updateGpuPreviewStep(SIMULATION_STEP, world, GpuSimulationMode::Preview, span))
+					return;
+				m_previewRemainder -= SIMULATION_STEP;
+				m_previewElapsed += SIMULATION_STEP;
 			}
 		}
-		if (m_previewUsesGpu)
+		if (!submitGpuRenderData(0.0f, getGameObject()->getWorldMatrix()))
 		{
-			if (!submitGpuRenderData(0.0f, getGameObject()->getWorldMatrix()))
-			{
-				static_cast<void>(failGpuPreview());
-				return;
-			}
+			static_cast<void>(failGpuPreview());
+			return;
 		}
-		else
-			submitRenderData();
-		m_cpuMilliseconds = std::chrono::duration<double, std::milli>(
-			std::chrono::steady_clock::now() - started).count();
 	}
 
 	bool ParticleEffectComponent::setPreviewPaused(const bool paused)
@@ -2071,26 +1909,18 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Preview step requires a paused editor preview.");
 			return false;
 		}
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
+			return failGpuPreview();
 		if (m_prewarmRemaining > 0.0)
 		{
-			if (m_previewUsesGpu)
-			{
-				if (!advanceGpuPrewarm(1))
-					return failGpuPreview();
-			}
-			else
-				advancePrewarm(1);
+			if (!advanceGpuPrewarm(1))
+				return failGpuPreview();
 		}
 		else
 		{
-			if (m_previewUsesGpu)
-			{
-				if (!updateGpuPreviewStep(SIMULATION_STEP, getGameObject()->getWorldMatrix(),
-					GpuSimulationMode::PreviewStationary))
-					return false;
-			}
-			else
-				simulate(SIMULATION_STEP, getGameObject()->getWorldMatrix());
+			if (!updateGpuPreviewStep(SIMULATION_STEP, getGameObject()->getWorldMatrix(),
+				GpuSimulationMode::PreviewStationary))
+				return false;
 			m_previewElapsed += SIMULATION_STEP;
 		}
 		return true;
@@ -2118,7 +1948,7 @@ namespace Engine
 		}
 		if (!play())
 			return false;
-		if (m_previewUsesGpu)
+		if (m_previewActive)
 		{
 			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 			m_gpuEmitterId = 0;
@@ -2128,8 +1958,6 @@ namespace Engine
 		m_previewSeeking = seconds > 0.0f || m_prewarmRemaining > 0.0;
 		m_previewSeekFailed = false;
 		m_previewActive = true;
-		m_previewUsesGpu = m_settings.simulationBackend == ParticleSimulationBackend::GPU
-			&& gpuSimulationFallbackReason(m_settings) == nullptr;
 		m_previewPaused = true;
 		m_previewElapsed = 0.0;
 		m_previewRemainder = 0.0;
@@ -2153,12 +1981,22 @@ namespace Engine
 		ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 		m_gpuEmitterId = 0;
 		clear();
+		m_gpuClearPending = false;
 		m_previewActive = false;
-		m_previewUsesGpu = false;
 		m_previewSeeking = false;
 		m_previewSeekFailed = wasSeeking;
 		m_submissionFailed = true;
 		return false;
+	}
+
+	void ParticleEffectComponent::failGpuPlayback()
+	{
+		LOG_ERROR("[ParticleEffect] GPU playback failed; restart the effect.");
+		ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+		m_gpuEmitterId = 0;
+		clear();
+		m_gpuClearPending = false;
+		m_submissionFailed = true;
 	}
 
 	void ParticleEffectComponent::onImGui()
@@ -2410,20 +2248,8 @@ namespace Engine
 		if (!value.looping)
 			value.prewarm = false;
 		changed |= ImGui::Checkbox("Local Space", &value.localSpace);
-		const char* backendLabels[] = { "CPU", "GPU" };
-		int backend = static_cast<int>(value.simulationBackend);
-		if (ImGui::Combo("Simulation Backend", &backend, backendLabels, 2))
-		{
-			value.simulationBackend = static_cast<ParticleSimulationBackend>(backend);
-			changed = true;
-		}
-		if (value.simulationBackend == ParticleSimulationBackend::GPU)
-		{
-			if (const char* reason = gpuSimulationFallbackReason(value))
-				ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.2f, 1.0f), "CPU fallback: %s", reason);
-			else
-				ImGui::TextDisabled("GPU simulation is enabled for supported settings.");
-		}
+		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
+			ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "GPU particle simulation is unavailable.");
 		changed |= ImGui::SliderFloat("Simulation Speed", &value.simulationSpeed, 0.0f, 4.0f, "%.2fx");
 		changed |= ImGui::Checkbox("Clear On Stop", &value.clearOnStop);
 		int maxParticles = static_cast<int>(value.maxParticles);
@@ -2822,17 +2648,7 @@ namespace Engine
 		}
 		ImGui::EndDisabled();
 
-		if (m_settings.simulationBackend == ParticleSimulationBackend::GPU
-			&& gpuSimulationFallbackReason(m_settings) == nullptr && (playing || m_previewUsesGpu))
-			ImGui::TextDisabled("GPU particle, trail and drop counts are not read back.");
-		else
-		{
-			ImGui::Text("Live Particles: %u", static_cast<unsigned>(m_particles.size()));
-			ImGui::Text("Live Trails: %zu | Submitted Segments: %zu", m_activeTrails, m_renderTrails.size());
-			ImGui::Text("Dropped Particles: %llu | Dropped Trails: %llu",
-				static_cast<unsigned long long>(m_droppedParticles), static_cast<unsigned long long>(m_droppedTrails));
-		}
-		ImGui::Text("Effect CPU last update + snapshot: %.3f ms", m_cpuMilliseconds);
+		ImGui::TextDisabled("GPU particle, trail and drop counts are not read back.");
 		if (m_prewarmRemaining > 0.0)
 			ImGui::TextDisabled("Prewarming: %.2f seconds remaining.", m_prewarmRemaining);
 		if (m_prewarmFailed)
@@ -2842,15 +2658,12 @@ namespace Engine
 		{
 			ImGui::Text("All particles GPU: %.3f ms | Draw submissions: %zu (frame %llu)",
 				gpuStats.milliseconds, gpuStats.drawCalls, static_cast<unsigned long long>(gpuStats.frameId));
-			ImGui::Text("CPU-simulated particle instances: %zu | Trail segments: %zu | Independent ribbons: %zu",
-				gpuStats.cpuParticles, gpuStats.trailSegments, gpuStats.ribbons);
+			ImGui::Text("Independent ribbons: %zu", gpuStats.ribbons);
 		}
 		else
 			ImGui::TextDisabled("All particles GPU: no completed measurement.");
 		if (m_submissionFailed)
 			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Particle render submission failed; see the engine log.");
-		if (m_trailBudgetReported)
-			ImGui::TextColored(ImVec4(1, 0.7f, 0.2f, 1), "Trail capacity exhausted; some particles have no trail.");
 		const auto reportResource = [](const char* label, const std::filesystem::path& path, const ParticleResourceKind kind)
 			{
 				if (path.empty())
@@ -3229,6 +3042,7 @@ namespace Engine
 				ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
 				m_gpuEmitterId = 0;
 				clear();
+				m_gpuClearPending = false;
 				m_prewarmFailed = true;
 				m_submissionFailed = true;
 				return false;

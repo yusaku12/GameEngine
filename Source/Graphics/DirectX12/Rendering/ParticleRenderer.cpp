@@ -671,6 +671,17 @@ namespace Engine
 		auto& submissions = ParticleRenderSubmissionQueue::instance();
 		submissions.consume(m_particles, m_trails, m_ribbons,
 			m_gpuEmitterBatches, m_removedGpuEmitters);
+		for (const std::uint64_t id : m_removedGpuEmitters)
+		{
+			const auto state = m_gpuEmitterStates.find(id);
+			if (state != m_gpuEmitterStates.end())
+				state->second->retired = true;
+		}
+		if (!m_gpuEmitterBatches.empty() && m_sortedSignatures[0] == nullptr)
+		{
+			LOG_ERROR("[ParticleEffect] GPU particle sorting is unavailable.");
+			return false;
+		}
 		m_gpuEmitterSubmissions.clear();
 		m_visibleGpuEmitters.clear();
 		try
@@ -681,8 +692,7 @@ namespace Engine
 			{
 				for (const auto& update : batch.updates)
 				{
-					if (submissions.gpuSimulationFallbackReason(update.settings) != nullptr
-						|| update.settings.maxParticles > MAX_GPU_PARTICLES)
+					if (update.settings.maxParticles > MAX_GPU_PARTICLES)
 					{
 						LOG_ERROR("[ParticleEffect] Unsupported settings reached the GPU particle renderer.");
 						return false;
@@ -705,12 +715,6 @@ namespace Engine
 		}
 		const bool supportsSorting = m_sortedSignatures[0] != nullptr;
 		const bool sorted = enabled && supportsSorting && !m_visibleGpuEmitters.empty();
-		for (const std::uint64_t id : m_removedGpuEmitters)
-		{
-			const auto state = m_gpuEmitterStates.find(id);
-			if (state != m_gpuEmitterStates.end())
-				state->second->retired = true;
-		}
 		for (const ParticleGpuEmitterSubmission& emitter : m_gpuEmitterSubmissions)
 		{
 			auto state = m_gpuEmitterStates.find(emitter.id);

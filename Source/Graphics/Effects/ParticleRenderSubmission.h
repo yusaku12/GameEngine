@@ -170,9 +170,6 @@ namespace Engine
 		void setGpuSortingSupported(bool supported) noexcept { m_gpuSortingSupported.store(supported); }
 		/** @brief Returns the GPU particle sorting capability available to simulation. */
 		bool gpuSortingSupported() const noexcept { return m_gpuSortingSupported.load(); }
-		/** @brief Returns why the emitter cannot use GPU simulation, or nullptr if supported. */
-		const char* gpuSimulationFallbackReason(const ParticleEffectSettings& settings) const noexcept;
-
 		GE_DISABLE_COPY_AND_MOVE(ParticleRenderSubmissionQueue);
 
 		/** @brief Atomically appends validated particle and trail snapshots. */

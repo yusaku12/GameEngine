@@ -25,9 +25,6 @@ namespace Engine
 	/** @brief Flipbook frame scheduling strategy. */
 	enum class ParticleFlipbookPlayback : std::uint8_t { Lifetime, FramesPerSecond, Custom };
 
-	/** @brief Particle-state simulation backend. */
-	enum class ParticleSimulationBackend : std::uint8_t { CPU, GPU };
-
 	/** @brief An additional burst at a time in the emitter's cycle, in seconds. */
 	struct ParticleBurst
 	{
@@ -161,7 +158,6 @@ namespace Engine
 		float refractionPixels = 0.0f; //!< Scene background displacement in pixels; zero disables refraction.
 		std::filesystem::path meshPath; //!< Static model geometry; empty selects billboard rendering.
 		std::vector<ParticleScalarKey> emissionRateKeys; //!< Absolute particles/second over normalized emitter-cycle time.
-		ParticleSimulationBackend simulationBackend = ParticleSimulationBackend::CPU;
 	};
 
 	/** @brief Immutable particle effect configuration and persistent identity. */

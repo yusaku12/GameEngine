@@ -206,26 +206,11 @@ namespace Engine
 		return true;
 	}
 
-	const char* ParticleRenderSubmissionQueue::gpuSimulationFallbackReason(const ParticleEffectSettings& settings) const noexcept
-	{
-		if (!gpuSortingSupported() && (!settings.meshPath.empty() || settings.trailEnabled
-			|| settings.blendMode != ParticleBlendMode::Additive
-			|| settings.orientation != ParticleOrientation::Camera
-			|| settings.softDistance > 0.0f || settings.refractionPixels != 0.0f
-			|| !settings.secondaryTexturePath.empty() || !settings.maskTexturePath.empty()
-			|| !settings.distortionTexturePath.empty() || settings.uvDistortion != 0.0f
-			|| settings.uvScroll != Vector2::Zero || settings.flipbookPlayback != ParticleFlipbookPlayback::Lifetime
-			|| settings.flipbookLoopCount != 1 || settings.flipbookRandomStartFrame || settings.flipbookFrameBlending))
-			return "Advanced GPU particle rendering requires Direct3D 12 Resource Binding Tier 2.";
-		return nullptr;
-	}
-
 	bool ParticleRenderSubmissionQueue::submitGpuEmitter(const ParticleGpuEmitterSubmission& emitter)
 	{
 		const auto& window = emitter.emission;
 		const auto& settings = emitter.settings;
-		if (emitter.id == 0 || emitter.settings.simulationBackend != ParticleSimulationBackend::GPU
-			|| emitter.settings.maxParticles == 0
+		if (emitter.id == 0 || emitter.settings.maxParticles == 0
 			|| emitter.settings.maxParticles > ParticleRenderSubmissionQueue::MAX_RENDER_PARTICLES
 			|| !std::isfinite(emitter.settings.emissionRate) || emitter.settings.emissionRate < 0.0f
 			|| emitter.settings.emissionRate > 10000.0f
