@@ -2910,7 +2910,10 @@ namespace Engine
 			m_cameraPosition, m_cameraForward, particleTarget, state.depthTarget,
 			state.viewport, state.scissor, particleTargetFormat, particleRenderingEnabled,
 			&m_particleGpuProfiler, FrameProfiler::instance().currentFrameId(), &particleDepth, particleSceneColor))
+		{
+			ParticleRenderSubmissionQueue::instance().reportGpuFailure();
 			return false;
+		}
 		m_particleFrameStatistics[frameIndex] = {};
 		if (m_particleRenderer.getForExecution(frameIndex) != nullptr)
 		{

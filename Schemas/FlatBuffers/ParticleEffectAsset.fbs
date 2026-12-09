@@ -1,10 +1,20 @@
 include "Common.fbs";
 namespace Engine.Serialization;
 
+table ParticleEmitterTrack {
+    name:string;
+    settings:[ubyte];
+    start_time:float;
+    end_time:float;
+    node_x:float;
+    node_y:float;
+}
+
 table ParticleEffectAssetFile {
     version:uint = 1;
     guid:AssetGuid;
     settings:[ubyte];
+    emitters:[ParticleEmitterTrack];
 }
 
 root_type ParticleEffectAssetFile;

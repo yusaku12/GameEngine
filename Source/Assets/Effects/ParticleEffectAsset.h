@@ -3,6 +3,7 @@
 #include "Core\Math\MathTypes.h"
 #include "Core\Object\ObjectGUID.h"
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace Engine
@@ -165,11 +166,22 @@ namespace Engine
 		std::vector<ParticleScalarKey> emissionRateKeys; //!< Absolute particles/second over normalized emitter-cycle time.
 	};
 
+	/** @brief One independent emitter and its active interval in a composite effect. */
+	struct ParticleEmitterTrack
+	{
+		std::string name; //!< Display name, limited to 128 bytes.
+		ParticleEffectSettings settings; //!< Independent GPU emitter configuration.
+		float startTime = 0.0f; //!< Emission start, in effect seconds.
+		float endTime = 1.0f; //!< Emission stop, in effect seconds; live particles remain.
+		Vector2 nodePosition = Vector2::Zero; //!< Editor canvas position.
+	};
+
 	/** @brief Immutable particle effect configuration and persistent identity. */
 	struct ParticleEffectAsset
 	{
 		ObjectGUID guid;
 		ParticleEffectSettings settings;
+		std::vector<ParticleEmitterTrack> emitters; //!< Empty for a legacy single-emitter asset.
 	};
 
 	/** @brief Generation-checked reference to a registered particle effect asset. */

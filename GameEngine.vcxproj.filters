@@ -178,6 +178,9 @@
     <Filter Include="Source\Editor\ImGui">
       <UniqueIdentifier>{8F07F22A-21E9-4D0B-BBA1-010C983F9D79}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source\Editor\Effects">
+      <UniqueIdentifier>{2B8017E1-F7FC-4B65-B0CD-DBA3179E2512}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source\Editor\PostProcess">
       <UniqueIdentifier>{93A01B7D-1F86-410A-96BE-864453EBF6C3}</UniqueIdentifier>
     </Filter>
@@ -602,6 +605,9 @@
     </ClCompile>
     <ClCompile Include="Source\Editor\StateMachine\StateMachineGraphEditor.cpp">
       <Filter>Source\Editor\StateMachine</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Editor\Effects\ParticleCompositeEditor.cpp">
+      <Filter>Source\Editor\Effects</Filter>
     </ClCompile>
     <ClCompile Include="Source\Editor\ImGui\ImGuiSystem.cpp">
       <Filter>Source\Editor\ImGui</Filter>
@@ -1294,6 +1300,9 @@
     </ClInclude>
     <ClInclude Include="Source\Editor\StateMachine\StateMachineGraphEditor.h">
       <Filter>Source\Editor\StateMachine</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h">
+      <Filter>Source\Editor\Effects</Filter>
     </ClInclude>
     <ClInclude Include="Source\Editor\ImGui\ImGuiSystem.h">
       <Filter>Source\Editor\ImGui</Filter>

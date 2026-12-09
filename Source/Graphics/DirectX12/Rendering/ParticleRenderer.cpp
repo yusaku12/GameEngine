@@ -1396,6 +1396,11 @@ namespace Engine
 					valid = resolveTexture(*paths[index], index == 0 ? TextureColorSpace::SRGB : TextureColorSpace::Linear,
 						batch.auxiliaryTextures[index]) && valid;
 				}
+				if (!valid && emitter.composite)
+				{
+					LOG_ERROR("[ParticleEffect] Composite emitter render resources are unavailable.");
+					return false;
+				}
 				batch.uvDistortion = settings.uvDistortion;
 				batch.refractionPixels = settings.refractionPixels;
 				const Matrix world = settings.localSpace ? emitter.worldMatrix : Matrix::Identity;

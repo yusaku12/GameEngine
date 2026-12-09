@@ -255,6 +255,7 @@
     <ClInclude Include="Source\Core\System\Window.h" />
     <ClInclude Include="Source\Core\System\Dialog.h" />
     <ClInclude Include="Source\Editor\ImGui\EditorUi.h" />
+    <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h" />
     <ClInclude Include="Source\Editor\StateMachine\StateMachineGraphEditor.h" />
     <ClInclude Include="Source\Editor\ImGui\ImGuiSystem.h" />
     <ClInclude Include="Source\Editor\Components\Camera\FreeCameraController.h" />
@@ -424,6 +425,7 @@
     <ClCompile Include="Source\Core\System\Window.cpp" />
     <ClCompile Include="Source\Core\System\Dialog.cpp" />
     <ClCompile Include="Source\Editor\ImGui\EditorUi.cpp" />
+    <ClCompile Include="Source\Editor\Effects\ParticleCompositeEditor.cpp" />
     <ClCompile Include="Source\Editor\StateMachine\StateMachineGraphEditor.cpp" />
     <ClCompile Include="Source\Editor\ImGui\ImGuiSystem.cpp" />
     <ClCompile Include="Source\Editor\Components\Camera\FreeCameraController.cpp" />

@@ -269,6 +269,14 @@ namespace Engine
 		if (id == 0)
 			return;
 		const std::scoped_lock lock(m_mutex);
+		const auto pending = std::find_if(m_pendingGpuEmitters.begin(), m_pendingGpuEmitters.end(),
+			[id](const ParticleGpuEmitterBatch& batch) { return batch.updates.front().id == id; });
+		if (pending != m_pendingGpuEmitters.end())
+		{
+			m_pendingGpuUpdateCount -= pending->updates.size();
+			m_pendingGpuParticleCapacity -= pending->peakParticleCount;
+			m_pendingGpuEmitters.erase(pending);
+		}
 		if (std::find(m_removedGpuEmitters.begin(), m_removedGpuEmitters.end(), id) == m_removedGpuEmitters.end())
 		{
 			try
@@ -278,21 +286,15 @@ namespace Engine
 			catch (const std::bad_alloc&)
 			{
 				LOG_ERROR("[ParticleEffect] Failed to queue GPU emitter removal.");
+				reportGpuFailure();
 				return;
 			}
 			catch (const std::length_error&)
 			{
 				LOG_ERROR("[ParticleEffect] GPU emitter removal queue exceeds vector capacity.");
+				reportGpuFailure();
 				return;
 			}
-		}
-		const auto pending = std::find_if(m_pendingGpuEmitters.begin(), m_pendingGpuEmitters.end(),
-			[id](const ParticleGpuEmitterBatch& batch) { return batch.updates.front().id == id; });
-		if (pending != m_pendingGpuEmitters.end())
-		{
-			m_pendingGpuUpdateCount -= pending->updates.size();
-			m_pendingGpuParticleCapacity -= pending->peakParticleCount;
-			m_pendingGpuEmitters.erase(pending);
 		}
 	}
 

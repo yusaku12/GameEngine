@@ -83,6 +83,7 @@ namespace Engine
 		std::uint32_t spawnSeed = 1;
 		bool clear = false;
 		bool visible = true; //!< Simulate this update, but draw only if the last update is visible.
+		bool composite = false; //!< A resource failure must reject the entire particle pass.
 	};
 
 	/** @brief Ordered, nonempty simulation updates for a single persistent GPU emitter. */
@@ -119,6 +120,10 @@ namespace Engine
 		void setGpuSortingSupported(bool supported) noexcept { m_gpuSortingSupported.store(supported); }
 		/** @brief Returns the GPU particle sorting capability available to simulation. */
 		bool gpuSortingSupported() const noexcept { return m_gpuSortingSupported.load(); }
+		/** @brief Records a render-thread particle pass failure for active composite effects. */
+		void reportGpuFailure() noexcept { m_gpuFailureEpoch.fetch_add(1, std::memory_order_relaxed); }
+		/** @brief Returns the particle pass failure generation. */
+		std::uint64_t gpuFailureEpoch() const noexcept { return m_gpuFailureEpoch.load(std::memory_order_relaxed); }
 		GE_DISABLE_COPY_AND_MOVE(ParticleRenderSubmissionQueue);
 
 		/** @brief Atomically appends validated independent ribbon snapshots. */
@@ -150,6 +155,7 @@ namespace Engine
 
 		std::mutex m_mutex;
 		std::atomic<bool> m_gpuSortingSupported{ false };
+		std::atomic<std::uint64_t> m_gpuFailureEpoch{ 0 };
 		std::vector<ParticleRenderRibbon> m_pendingRibbons;
 		std::vector<ParticleGpuEmitterBatch> m_pendingGpuEmitters;
 		std::size_t m_pendingGpuUpdateCount = 0;

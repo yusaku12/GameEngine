@@ -8,7 +8,7 @@ namespace Engine::Serialization
 	inline constexpr std::uint32_t CURRENT_POST_PROCESS_OCIO_ASSET_VERSION = 2;
 	inline constexpr std::uint32_t CURRENT_POST_PROCESS_PROFILE_VERSION = 6;
 	inline constexpr std::uint32_t CURRENT_POST_PROCESS_EFFECT_ASSET_VERSION = 1;
-	inline constexpr std::uint32_t CURRENT_PARTICLE_EFFECT_ASSET_VERSION = 15;
+	inline constexpr std::uint32_t CURRENT_PARTICLE_EFFECT_ASSET_VERSION = 16;
 	inline constexpr std::uint32_t CURRENT_SCHEMA_VERSION = 1;                             //!< 現在のスキーマバージョン
 	inline constexpr std::uint32_t CURRENT_MODEL_VERSION = 3;                              //!< 現在のモデルバージョン
 	inline constexpr std::uint32_t CURRENT_SKELETON_VERSION = 1;                           //!< 現在のSkeletonバージョン

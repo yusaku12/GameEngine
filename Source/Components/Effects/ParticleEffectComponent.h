@@ -1,10 +1,13 @@
 #pragma once
 
+#include <memory>
 #include <span>
+#include <vector>
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include "Assets\Model\ModelTypes.h"
 #include "Core\GameObject\Component.h"
 #include "Core\Serialization\SerializationVersions.h"
+#include "Editor\Effects\ParticleCompositeEditor.h"
 #include "Graphics\Effects\ParticleRenderSubmission.h"
 
 namespace Engine
@@ -30,7 +33,11 @@ namespace Engine
 		/** @brief Returns the assigned shared asset handle. */
 		ParticleEffectAssetHandle asset() const noexcept { return m_asset; }
 
-		/** @brief Starts from the beginning with the authored seed; fails if GPU playback is unavailable. */
+		/**
+		 * @brief Starts from the beginning with the authored seed.
+		 * @details Composite playback currently rejects prewarm and mesh-based emission.
+		 * @return False if validation or preparation fails. A later GPU failure stops all tracks.
+		 */
 		bool play();
 		/** @brief Stops emission and either clears or retains live particles according to settings. */
 		void stop() noexcept;
@@ -74,7 +81,11 @@ namespace Engine
 		 * @return True if the multiplier was accepted.
 		 */
 		bool setPreviewSpeed(float speed);
-		/** @brief Replays the preview from its seed to the specified time at the current transform. */
+		/**
+		 * @brief Replays an active preview using recorded emitter motion within its recorded time range.
+		 * @param seconds Preview simulation time in seconds.
+		 * @return True if the seek was accepted.
+		 */
 		bool seekPreview(float seconds);
 		/** @brief Returns the persisted component payload version. */
 		std::uint32_t getPayloadVersion() const noexcept override
@@ -97,8 +108,35 @@ namespace Engine
 	private:
 		enum class GpuSimulationMode { Frame, Prewarm, Preview, PreviewStationary };
 
+		struct PreviewMotionSample
+		{
+			double startTime = 0.0;
+			float deltaTime = 0.0f;
+			Matrix worldMatrix = Matrix::Identity;
+			Vector3 motionStart = Vector3::Zero;
+			Vector3 motionEnd = Vector3::Zero;
+			Vector3 emitterVelocity = Vector3::Zero;
+			Matrix motionInverse = Matrix::Identity;
+			Vector2 motionSpan = Vector2(0.0f, 1.0f);
+			bool motionValid = false;
+			bool stationary = false;
+		};
+
+		struct CompositeEmitter
+		{
+			std::unique_ptr<ParticleEffectComponent> emitter;
+			float startTime = 0.0f;
+			float endTime = 0.0f;
+			bool started = false;
+		};
+
 		std::uint32_t nextRandom() noexcept;
 		bool advanceGpuPrewarm(int maxSteps);
+		void beginPreviewMotionHistory() noexcept;
+		void recordPreviewMotion(const Matrix& worldMatrix, float deltaTime, Vector2 motionSpan,
+			bool stationary) noexcept;
+		void truncatePreviewMotionHistory(double time) noexcept;
+		void invalidatePreviewMotionHistory() noexcept;
 		bool sampleEmitterMotion(float elapsed, const Matrix& worldMatrix);
 		void resetEmitterMotion() noexcept;
 		bool updateGpuSimulation(float deltaTime, const Matrix& worldMatrix,
@@ -110,10 +148,23 @@ namespace Engine
 		bool failGpuPreview();
 		void failGpuPlayback();
 		bool synchronizeAsset();
+		void stopForCompositeChange() noexcept;
+		bool prepareComposite();
+		bool updateComposite(float deltaTime, const Matrix& worldMatrix, GpuSimulationMode mode,
+			Vector2 motionSpan = Vector2(0.0f, 1.0f));
+		bool sampleCompositeMotion(float elapsed, const Matrix& worldMatrix);
 
 		ParticleEffectSettings m_settings;
 		ParticleEffectAssetHandle m_asset;
 		std::shared_ptr<const ParticleEffectAsset> m_assetSnapshot;
+		ParticleCompositeEditor m_compositeEditor;
+		std::vector<CompositeEmitter> m_compositeEmitters;
+		double m_compositeTime = 0.0;
+		bool m_compositeStopped = false;
+		bool m_compositeNeedsMotion = false;
+		bool m_compositeNeedsLocalMotion = false;
+		std::uint64_t m_compositeGpuFailureEpoch = 0;
+		bool m_isCompositeEmitter = false;
 		ModelHandle m_emissionModelHandle;
 		double m_emissionElapsed = 0;
 		double m_delayRemaining = 0;
@@ -150,13 +201,22 @@ namespace Engine
 		double m_previewElapsed = 0.0;
 		double m_previewRemainder = 0.0;
 		double m_previewSeekRemaining = 0.0;
+		double m_previewHistoryEnd = 0.0;
+		std::size_t m_previewSeekSampleIndex = 0;
 		Matrix m_previewSeekWorld = Matrix::Identity;
+		Matrix m_previewRecordedPrewarmWorld = Matrix::Identity;
+		Matrix m_previewRecordedStartWorld = Matrix::Identity;
+		std::vector<PreviewMotionSample> m_previewMotionHistory;
 		bool m_previewSeeking = false;
 		bool m_previewSeekFailed = false;
+		bool m_previewHistoryReady = false;
+		bool m_previewHistoryValid = false;
+		bool m_previewSeekResultValid = false;
 		int m_curveEditIndex = 0;
 		bool m_applyStatusVisible = false;
 		bool m_applySucceeded = false;
 		bool m_statusWasDiscard = false;
 		bool m_submissionFailed = false;
+		bool m_trackSettingsFailed = false;
 	};
 }

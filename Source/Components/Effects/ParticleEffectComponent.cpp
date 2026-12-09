@@ -25,6 +25,7 @@ namespace Engine
 	{
 		constexpr float MAX_SIMULATION_DELTA = 0.25f;
 		constexpr float SIMULATION_STEP = 1.0f / 60.0f;
+		constexpr double MAX_PREVIEW_SEEK_SECONDS = 60.0;
 		constexpr float MAX_PARTICLE_LIFETIME = 3600.0f;
 		constexpr float MAX_TRAIL_LIFETIME = 60.0f;
 		constexpr std::uint32_t MAX_PARTICLES = 8192;
@@ -388,9 +389,13 @@ namespace Engine
 		}
 
 		void requestTexture(const ObjectGUID sceneGuid, const ObjectGUID objectGuid, const HWND owner,
-			std::filesystem::path ParticleEffectSettings::* const field, const bool model = false)
+			std::filesystem::path ParticleEffectSettings::* const field, const bool model,
+			const ParticleEffectAssetHandle trackAsset = {},
+			const std::shared_ptr<const ParticleEffectAsset> trackSnapshot = {},
+			const std::optional<std::size_t> trackIndex = {})
 		{
-			MainThreadDispatcher::instance().post([sceneGuid, objectGuid, owner, field, model]
+			MainThreadDispatcher::instance().post([sceneGuid, objectGuid, owner, field, model,
+				trackAsset, trackSnapshot, trackIndex]
 				{
 					std::vector<std::filesystem::path> paths;
 					const std::span<const FileDialogFilter> filters = model ? std::span(MODEL_FILTERS) : std::span(TEXTURE_FILTERS);
@@ -413,6 +418,22 @@ namespace Engine
 					if (component == nullptr)
 					{
 						LOG_ERROR("[ParticleEffect] Texture owner changed while the dialog was active.");
+						return;
+					}
+					if (trackIndex)
+					{
+						auto& manager = ParticleEffectAssetManager::instance();
+						if (GameSession::instance().isPlaying() || component->asset() != trackAsset
+							|| manager.get(trackAsset) != trackSnapshot || !trackSnapshot
+							|| *trackIndex >= trackSnapshot->emitters.size())
+						{
+							LOG_ERROR("[ParticleEffect] Emitter changed while the selection dialog was active.");
+							return;
+						}
+						auto tracks = trackSnapshot->emitters;
+						tracks[*trackIndex].settings.*field = paths.front();
+						if (!manager.updateEmitters(trackAsset, tracks))
+							LOG_ERROR("[ParticleEffect] Could not publish the emitter resource selection.");
 						return;
 					}
 					const auto previous = component->settings();
@@ -615,6 +636,8 @@ namespace Engine
 
 		const bool motionChanged = settings.distancePerParticle != m_settings.distancePerParticle
 			|| settings.inheritVelocity != m_settings.inheritVelocity || settings.localSpace != m_settings.localSpace;
+		const bool interruptedPreview = m_previewActive
+			&& (m_previewSeeking || m_prewarmRemaining > 0.0);
 		const bool emissionModelChanged = settings.emissionMeshPath != m_settings.emissionMeshPath;
 		m_settings = std::move(newSettings);
 		if (emissionModelChanged)
@@ -637,6 +660,15 @@ namespace Engine
 			m_previewSeekFailed = true;
 			LOG_WARNING("[ParticleEffect] Preview seek was interrupted by a settings change.");
 		}
+		if (m_previewActive)
+		{
+			invalidatePreviewMotionHistory();
+			m_previewSeekResultValid = false;
+			m_previewSeekFailed = true;
+			LOG_WARNING("[ParticleEffect] Recorded preview motion was invalidated by a settings change.");
+		}
+		if (interruptedPreview)
+			stopPreview();
 		return true;
 	}
 
@@ -661,6 +693,10 @@ namespace Engine
 		}
 		m_asset = handle;
 		m_assetSnapshot = std::move(snapshot);
+		if (m_assetSnapshot && !m_assetSnapshot->emitters.empty())
+			stopForCompositeChange();
+		else if (!m_compositeEmitters.empty())
+			stopForCompositeChange();
 		return true;
 	}
 
@@ -678,8 +714,89 @@ namespace Engine
 		{
 			if (!setSettings(snapshot->settings))
 				return false;
+			const bool hadComposite = m_assetSnapshot && !m_assetSnapshot->emitters.empty();
 			m_assetSnapshot = snapshot;
+			if (hadComposite || !snapshot->emitters.empty())
+				stopForCompositeChange();
 		}
+		return true;
+	}
+
+	void ParticleEffectComponent::stopForCompositeChange() noexcept
+	{
+		if (m_previewActive)
+		{
+			stopPreview();
+			m_gpuClearPending = false;
+		}
+		else if (m_emitting || m_gpuLiveTimeRemaining > 0.0 || m_gpuEmitterId != 0
+			|| !m_compositeEmitters.empty())
+		{
+			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+			m_gpuEmitterId = 0;
+			clear();
+		}
+		m_gpuClearPending = false;
+	}
+
+	bool ParticleEffectComponent::prepareComposite()
+	{
+		const auto& tracks = m_assetSnapshot->emitters;
+		std::size_t capacity = 0;
+		bool needsMotion = false;
+		bool needsLocalMotion = false;
+		for (const auto& track : tracks)
+		{
+			const auto& settings = track.settings;
+			if (settings.prewarm
+				|| settings.shape == ParticleEmissionShape::MeshSurface
+				|| settings.shape == ParticleEmissionShape::MeshVertex
+				|| settings.shape == ParticleEmissionShape::SkinnedSurface
+				|| settings.shape == ParticleEmissionShape::SkinnedVertex)
+			{
+				LOG_ERROR("[ParticleEffect] Composite playback does not support prewarm or mesh-based emission.");
+				return false;
+			}
+			const bool trackNeedsMotion = settings.distancePerParticle > 0.0f || settings.inheritVelocity > 0.0f;
+			needsMotion |= trackNeedsMotion;
+			needsLocalMotion |= trackNeedsMotion && settings.localSpace;
+			capacity += settings.maxParticles;
+			if (capacity > ParticleRenderSubmissionQueue::MAX_RENDER_GPU_PARTICLES)
+			{
+				LOG_ERROR("[ParticleEffect] Composite exceeds the GPU particle slot budget.");
+				return false;
+			}
+		}
+		std::vector<CompositeEmitter> emitters;
+		try
+		{
+			emitters.reserve(tracks.size());
+			for (const auto& track : tracks)
+			{
+				auto emitter = std::make_unique<ParticleEffectComponent>();
+				emitter->setGameObject(getGameObject());
+				emitter->m_isCompositeEmitter = true;
+				if (!emitter->setSettings(track.settings))
+					return false;
+				emitters.push_back({ std::move(emitter), track.startTime, track.endTime, false });
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[ParticleEffect] Composite emitter allocation failed.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[ParticleEffect] Composite emitter allocation exceeded capacity.");
+			return false;
+		}
+		m_compositeEmitters = std::move(emitters);
+		m_compositeTime = 0.0;
+		m_compositeStopped = false;
+		m_compositeNeedsMotion = needsMotion;
+		m_compositeNeedsLocalMotion = needsLocalMotion;
+		m_compositeGpuFailureEpoch = ParticleRenderSubmissionQueue::instance().gpuFailureEpoch();
 		return true;
 	}
 
@@ -704,6 +821,17 @@ namespace Engine
 				m_submissionFailed = true;
 			return false;
 		}
+		if (m_assetSnapshot && !m_assetSnapshot->emitters.empty())
+		{
+			if (!prepareComposite())
+			{
+				stopForCompositeChange();
+				m_submissionFailed = true;
+				return false;
+			}
+		}
+		else
+			m_compositeEmitters.clear();
 		if (m_settings.prewarm && getGameObject() == nullptr)
 		{
 			LOG_ERROR("[ParticleEffect] Prewarm requires an attached GameObject.");
@@ -737,6 +865,15 @@ namespace Engine
 
 	void ParticleEffectComponent::stop() noexcept
 	{
+		if (!m_compositeEmitters.empty())
+		{
+			m_compositeStopped = true;
+			m_emitting = false;
+			for (auto& track : m_compositeEmitters)
+				if (track.started)
+					track.emitter->stop();
+			return;
+		}
 		if (m_settings.clearOnStop || m_prewarmRemaining > 0.0 || m_delayRemaining > 0.0)
 			clear();
 		else
@@ -755,6 +892,8 @@ namespace Engine
 
 	void ParticleEffectComponent::onDisable()
 	{
+		for (auto& track : m_compositeEmitters)
+			track.emitter->onDisable();
 		if (m_prewarmRemaining <= 0.0 && !m_gpuPrewarmDelay && !m_previewActive)
 		{
 			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
@@ -773,6 +912,11 @@ namespace Engine
 
 	void ParticleEffectComponent::clear() noexcept
 	{
+		m_compositeEmitters.clear();
+		m_compositeTime = 0.0;
+		m_compositeStopped = false;
+		m_compositeNeedsMotion = false;
+		m_compositeNeedsLocalMotion = false;
 		m_emitting = false;
 		m_burstPending = false;
 		m_emissionElapsed = 0.0f;
@@ -1377,6 +1521,27 @@ namespace Engine
 				failGpuPlayback();
 			return;
 		}
+		if (m_assetSnapshot && !m_assetSnapshot->emitters.empty())
+		{
+			if (!m_compositeEmitters.empty()
+				&& m_compositeGpuFailureEpoch != ParticleRenderSubmissionQueue::instance().gpuFailureEpoch())
+			{
+				LOG_ERROR("[ParticleEffect] Particle rendering failed; stopping the complete composite.");
+				failGpuPlayback();
+				return;
+			}
+			if (!m_paused && deltaTime > 0.0f
+				&& !sampleCompositeMotion(deltaTime, gameObject->getWorldMatrix()))
+			{
+				failGpuPlayback();
+				return;
+			}
+			if (!m_paused && !updateComposite(deltaTime, gameObject->getWorldMatrix(), GpuSimulationMode::Frame))
+				failGpuPlayback();
+			else if (m_paused && !submitGpuRenderData(0.0f, gameObject->getWorldMatrix()))
+				failGpuPlayback();
+			return;
+		}
 		if (m_prewarmRemaining > 0.0)
 		{
 			resetEmitterMotion();
@@ -1386,6 +1551,102 @@ namespace Engine
 		else if (!updateGpuSimulation(deltaTime, gameObject->getWorldMatrix())
 			|| !submitGpuRenderData(m_gpuPendingDeltaTime, gameObject->getWorldMatrix()))
 			failGpuPlayback();
+	}
+
+	bool ParticleEffectComponent::updateComposite(const float deltaTime, const Matrix& worldMatrix,
+		const GpuSimulationMode mode, const Vector2 motionSpan)
+	{
+		if (!std::isfinite(deltaTime) || deltaTime < 0.0f || !isFinite(worldMatrix))
+		{
+			LOG_ERROR("[ParticleEffect] Composite received invalid frame data.");
+			return false;
+		}
+		const float delta = mode == GpuSimulationMode::Frame
+			? (std::min)(deltaTime, MAX_SIMULATION_DELTA) : deltaTime;
+		if (mode == GpuSimulationMode::Frame)
+		{
+			if (deltaTime > MAX_SIMULATION_DELTA && !m_deltaCappedReported)
+				LOG_WARNING("[ParticleEffect] Composite simulation delta was capped at {} seconds.",
+					MAX_SIMULATION_DELTA);
+			m_deltaCappedReported = deltaTime > MAX_SIMULATION_DELTA;
+		}
+		const double oldTime = m_compositeTime;
+		const double newTime = oldTime + delta;
+		if (!std::isfinite(newTime))
+			return false;
+		bool scheduled = false;
+		double liveTime = 0.0;
+		for (auto& track : m_compositeEmitters)
+		{
+			auto& emitter = *track.emitter;
+			emitter.m_previewActive = m_previewActive;
+			if (!m_compositeStopped && !track.started && newTime > track.startTime
+				&& oldTime < track.endTime)
+			{
+				if (!emitter.play())
+					return false;
+				track.started = true;
+			}
+			if (!m_compositeStopped && newTime < track.endTime)
+				scheduled = true;
+			if (!track.started)
+				continue;
+
+			const auto advance = [&](const double begin, const double end)
+				{
+					const double seconds = end - begin;
+					if (seconds <= 0.0 || emitter.m_settings.simulationSpeed == 0.0f)
+						return true;
+					const double simulationSeconds = seconds * emitter.m_settings.simulationSpeed;
+					double consumed = 0.0;
+					while (consumed < simulationSeconds)
+					{
+						const double part = (std::min)(simulationSeconds - consumed,
+							static_cast<double>(MAX_SIMULATION_DELTA));
+						const double beginFraction = (begin - oldTime + seconds * consumed / simulationSeconds) / delta;
+						const double endFraction = (begin - oldTime + seconds * (consumed + part) / simulationSeconds) / delta;
+						const float spanWidth = motionSpan.y - motionSpan.x;
+						const Vector2 span(motionSpan.x + spanWidth * static_cast<float>(beginFraction),
+							motionSpan.x + spanWidth * static_cast<float>(endFraction));
+						emitter.m_motionValid = mode != GpuSimulationMode::PreviewStationary && m_motionValid;
+						emitter.m_motionStart = m_motionStart;
+						emitter.m_motionEnd = m_motionEnd;
+						emitter.m_motionInverse = m_motionInverse;
+						emitter.m_emitterVelocity = emitter.m_settings.localSpace
+							? Vector3::TransformNormal(m_emitterVelocity, m_motionInverse) : m_emitterVelocity;
+						if (!isFinite(emitter.m_emitterVelocity * emitter.m_settings.inheritVelocity))
+							return false;
+						if (!emitter.updateGpuSimulation(static_cast<float>(part), worldMatrix,
+							GpuSimulationMode::Preview, span)
+							|| !emitter.submitGpuRenderData(emitter.m_gpuPendingDeltaTime, worldMatrix))
+							return false;
+						consumed += part;
+					}
+					return true;
+				};
+			if (!m_compositeStopped)
+			{
+				const double activeStart = (std::max)(oldTime, static_cast<double>(track.startTime));
+				const double activeEnd = (std::min)(newTime, static_cast<double>(track.endTime));
+				if (activeEnd > activeStart && !advance(activeStart, activeEnd))
+					return false;
+				if (newTime >= track.endTime)
+				{
+					emitter.m_emitting = false;
+					emitter.m_burstPending = false;
+					emitter.m_delayRemaining = 0.0;
+				}
+			}
+			const double tailStart = m_compositeStopped ? oldTime
+				: (std::max)(oldTime, static_cast<double>(track.endTime));
+			if (newTime > tailStart && !advance(tailStart, newTime))
+				return false;
+			liveTime = (std::max)(liveTime, emitter.m_gpuLiveTimeRemaining);
+		}
+		m_compositeTime = newTime;
+		m_emitting = scheduled;
+		m_gpuLiveTimeRemaining = liveTime;
+		return true;
 	}
 
 	bool ParticleEffectComponent::updateGpuSimulation(const float deltaTime, const Matrix& worldMatrix,
@@ -1547,6 +1808,7 @@ namespace Engine
 
 		ParticleGpuEmitterSubmission submission;
 		submission.id = m_gpuEmitterId;
+		submission.composite = m_isCompositeEmitter;
 		try
 		{
 			submission.settings = m_settings;
@@ -1637,6 +1899,16 @@ namespace Engine
 
 	bool ParticleEffectComponent::submitGpuRenderData(const float deltaTime, const Matrix& worldMatrix)
 	{
+		if (m_assetSnapshot && !m_assetSnapshot->emitters.empty())
+		{
+			for (auto& track : m_compositeEmitters)
+			{
+				track.emitter->m_previewActive = m_previewActive;
+				if (track.started && !track.emitter->submitGpuRenderData(0.0f, worldMatrix))
+					return false;
+			}
+			return true;
+		}
 		if (!m_emitting && m_gpuLiveTimeRemaining <= 0.0 && !m_gpuClearPending
 			&& !m_gpuPendingEmission.initial && m_gpuPendingEmission.activeTime == 0.0f
 			&& m_gpuPendingMotion.distance == 0.0f)
@@ -1656,6 +1928,16 @@ namespace Engine
 		const GameObject* const gameObject = getGameObject();
 		if (gameObject == nullptr)
 			return;
+		if (!m_compositeEmitters.empty()
+			&& m_compositeGpuFailureEpoch != ParticleRenderSubmissionQueue::instance().gpuFailureEpoch())
+		{
+			LOG_ERROR("[ParticleEffect] Particle rendering failed; stopping the complete composite.");
+			if (m_previewActive)
+				static_cast<void>(failGpuPreview());
+			else
+				failGpuPlayback();
+			return;
+		}
 		if (GameSession::instance().state() == PlayState::Editing && !m_previewActive)
 			return;
 		if (!ParticleRenderSubmissionQueue::instance().gpuSortingSupported())
@@ -1699,6 +1981,14 @@ namespace Engine
 		m_previewSeekTime = 0.0f;
 		m_previewSeeking = false;
 		m_previewSeekFailed = false;
+		m_previewSeekResultValid = false;
+		m_previewMotionHistory.clear();
+		m_previewHistoryReady = false;
+		m_previewHistoryValid = false;
+		m_previewHistoryEnd = 0.0;
+		m_previewRecordedPrewarmWorld = m_settings.prewarm ? m_prewarmWorld : Matrix::Identity;
+		if (m_prewarmRemaining <= 0.0)
+			beginPreviewMotionHistory();
 		return true;
 	}
 
@@ -1715,11 +2005,27 @@ namespace Engine
 		m_previewElapsed = 0.0;
 		m_previewRemainder = 0.0;
 		m_previewSeeking = false;
+		m_previewSeekResultValid = false;
+		invalidatePreviewMotionHistory();
 	}
 
 	void ParticleEffectComponent::updatePreview(const float deltaTime)
 	{
 		if (!m_previewActive || getGameObject() == nullptr)
+			return;
+		if (!m_compositeEmitters.empty()
+			&& m_compositeGpuFailureEpoch != ParticleRenderSubmissionQueue::instance().gpuFailureEpoch())
+		{
+			LOG_ERROR("[ParticleEffect] Particle rendering failed; cancelling the composite preview.");
+			static_cast<void>(failGpuPreview());
+			return;
+		}
+		if (!synchronizeAsset())
+		{
+			static_cast<void>(failGpuPreview());
+			return;
+		}
+		if (!m_previewActive)
 			return;
 		const auto revision = GameSession::instance().particlePreviewSelectionRevision();
 		if (m_previewSelectionRevision != revision)
@@ -1743,38 +2049,97 @@ namespace Engine
 			if (!m_previewPaused || m_previewSeeking)
 			{
 				if (!advanceGpuPrewarm(16))
+				{
 					static_cast<void>(failGpuPreview());
+					return;
+				}
 			}
+			if (m_prewarmRemaining <= 0.0 && !m_previewSeeking && !m_previewHistoryReady)
+				beginPreviewMotionHistory();
 			return;
 		}
 		if (m_previewSeeking)
 		{
-			resetEmitterMotion();
 			constexpr int maxStepsPerFrame = 16;
 			for (int step = 0; step < maxStepsPerFrame && m_previewSeekRemaining > 0.0; ++step)
 			{
-				const float delta = static_cast<float>(std::min(m_previewSeekRemaining,
-					static_cast<double>(SIMULATION_STEP)));
-				if (!updateGpuPreviewStep(delta, m_previewSeekWorld, GpuSimulationMode::PreviewStationary))
+				if (m_previewSeekSampleIndex >= m_previewMotionHistory.size())
+				{
+					LOG_ERROR("[ParticleEffect] Recorded preview motion ended before the requested seek time.");
+					static_cast<void>(failGpuPreview());
 					return;
-				m_previewSeekRemaining -= delta;
-				m_previewElapsed += delta;
+				}
+				const auto& sample = m_previewMotionHistory[m_previewSeekSampleIndex];
+				const double sampleStart = sample.startTime;
+				const double sampleEnd = sampleStart + sample.deltaTime;
+				if (m_previewElapsed < sampleStart - 1e-6 || m_previewElapsed >= sampleEnd)
+				{
+					LOG_ERROR("[ParticleEffect] Recorded preview motion is not continuous at the seek position.");
+					static_cast<void>(failGpuPreview());
+					return;
+				}
+				const double available = sampleEnd - m_previewElapsed;
+				const bool consumeWholeSample = m_previewSeekRemaining >= available - 1e-7;
+				const float delta = consumeWholeSample ? sample.deltaTime
+					: static_cast<float>(m_previewSeekRemaining);
+				if (delta <= 0.0f)
+				{
+					LOG_ERROR("[ParticleEffect] Preview seek made no progress through recorded motion.");
+					static_cast<void>(failGpuPreview());
+					return;
+				}
+				const float sampleFraction = delta / sample.deltaTime;
+				const Vector2 motionSpan(sample.motionSpan.x,
+					sample.motionSpan.x + (sample.motionSpan.y - sample.motionSpan.x) * sampleFraction);
+				m_motionValid = sample.motionValid;
+				m_motionStart = sample.motionStart;
+				m_motionEnd = sample.motionEnd;
+				m_emitterVelocity = sample.emitterVelocity;
+				m_motionInverse = sample.motionInverse;
+				if (!updateGpuPreviewStep(delta, sample.worldMatrix,
+					sample.stationary ? GpuSimulationMode::PreviewStationary : GpuSimulationMode::Preview,
+					motionSpan))
+					return;
+				if (consumeWholeSample)
+				{
+					m_previewElapsed = sampleEnd;
+					++m_previewSeekSampleIndex;
+				}
+				else
+					m_previewElapsed += delta;
+				m_previewSeekRemaining = std::max(0.0, m_previewSeekTime - m_previewElapsed);
+				m_previewSeekWorld = sample.worldMatrix;
 			}
-			if (m_previewSeekRemaining <= 0.0)
+			if (m_previewSeekRemaining <= 1e-7)
+			{
+				m_previewSeekRemaining = 0.0;
 				m_previewSeeking = false;
+				m_previewSeekResultValid = true;
+			}
 		}
 		else if (!m_previewPaused)
 		{
+			const bool composite = m_assetSnapshot && !m_assetSnapshot->emitters.empty();
+			const float simulationSpeed = composite ? 1.0f : m_settings.simulationSpeed;
 			m_previewRemainder += std::min(deltaTime, MAX_SIMULATION_DELTA) * m_previewSpeed
-				* m_settings.simulationSpeed;
-			if (m_previewSpeed == 0.0f || m_settings.simulationSpeed == 0.0f)
+				* simulationSpeed;
+			if (m_previewSpeed == 0.0f || simulationSpeed == 0.0f)
 				resetEmitterMotion();
 			else
 				m_motionElapsed += deltaTime;
 			const Matrix world = getGameObject()->getWorldMatrix();
 			if (m_previewRemainder >= SIMULATION_STEP)
 			{
-				static_cast<void>(sampleEmitterMotion(static_cast<float>(m_motionElapsed), world));
+				if (composite)
+				{
+					if (!sampleCompositeMotion(static_cast<float>(m_motionElapsed), world))
+					{
+						static_cast<void>(failGpuPreview());
+						return;
+					}
+				}
+				else
+					static_cast<void>(sampleEmitterMotion(static_cast<float>(m_motionElapsed), world));
 				m_motionElapsed = 0.0;
 			}
 			const auto steps = static_cast<std::size_t>(m_previewRemainder / SIMULATION_STEP);
@@ -1784,11 +2149,14 @@ namespace Engine
 					static_cast<float>(static_cast<double>(step + 1) / steps));
 				if (!updateGpuPreviewStep(SIMULATION_STEP, world, GpuSimulationMode::Preview, span))
 					return;
+				recordPreviewMotion(world, SIMULATION_STEP, span, false);
 				m_previewRemainder -= SIMULATION_STEP;
 				m_previewElapsed += SIMULATION_STEP;
 			}
 		}
-		if (!submitGpuRenderData(0.0f, getGameObject()->getWorldMatrix()))
+		const Matrix renderWorld = m_previewPaused && (m_previewSeeking || m_previewSeekResultValid)
+			? m_previewSeekWorld : getGameObject()->getWorldMatrix();
+		if (!submitGpuRenderData(0.0f, renderWorld))
 		{
 			static_cast<void>(failGpuPreview());
 			return;
@@ -1801,6 +2169,11 @@ namespace Engine
 		{
 			LOG_ERROR("[ParticleEffect] Preview cannot be paused or resumed in its current state.");
 			return false;
+		}
+		if (!paused && m_previewSeekResultValid)
+		{
+			truncatePreviewMotionHistory(m_previewElapsed);
+			m_previewSeekResultValid = false;
 		}
 		m_previewPaused = paused;
 		resetEmitterMotion();
@@ -1821,12 +2194,21 @@ namespace Engine
 		{
 			if (!advanceGpuPrewarm(1))
 				return failGpuPreview();
+			if (m_prewarmRemaining <= 0.0 && !m_previewHistoryReady)
+				beginPreviewMotionHistory();
 		}
 		else
 		{
-			if (!updateGpuPreviewStep(SIMULATION_STEP, getGameObject()->getWorldMatrix(),
+			const Matrix world = getGameObject()->getWorldMatrix();
+			if (m_previewSeekResultValid)
+			{
+				truncatePreviewMotionHistory(m_previewElapsed);
+				m_previewSeekResultValid = false;
+			}
+			if (!updateGpuPreviewStep(SIMULATION_STEP, world,
 				GpuSimulationMode::PreviewStationary))
 				return false;
+			recordPreviewMotion(world, SIMULATION_STEP, Vector2(0.0f, 1.0f), true);
 			m_previewElapsed += SIMULATION_STEP;
 		}
 		return true;
@@ -1845,35 +2227,67 @@ namespace Engine
 
 	bool ParticleEffectComponent::seekPreview(const float seconds)
 	{
-		constexpr float maxSeekSeconds = 60.0f;
-		if (!std::isfinite(seconds) || seconds < 0.0f || seconds > maxSeekSeconds
-			|| GameSession::instance().state() != PlayState::Editing || getGameObject() == nullptr)
+		if (m_previewActive && !m_compositeEmitters.empty()
+			&& m_compositeGpuFailureEpoch != ParticleRenderSubmissionQueue::instance().gpuFailureEpoch())
 		{
-			LOG_ERROR("[ParticleEffect] Preview seek requires an editor object and a time in [0, 60].");
+			LOG_ERROR("[ParticleEffect] Particle rendering failed; composite seek is unavailable.");
+			return failGpuPreview();
+		}
+		if (m_previewActive && !synchronizeAsset())
+		{
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview seek could not synchronize its assigned asset.");
+			return false;
+		}
+		if (!std::isfinite(seconds) || seconds < 0.0f
+			|| GameSession::instance().state() != PlayState::Editing || getGameObject() == nullptr
+			|| !m_previewActive || !m_previewHistoryReady || !m_previewHistoryValid)
+		{
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview seek requires an active preview with valid recorded motion.");
+			return false;
+		}
+		if (seconds > m_previewHistoryEnd + 1e-6)
+		{
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview seek time {} s is outside the recorded range [0, {}] s.",
+				seconds, m_previewHistoryEnd);
+			return false;
+		}
+		if (m_previewSeeking)
+		{
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] A preview seek is already in progress.");
 			return false;
 		}
 		if (!play())
 			return false;
-		if (m_previewActive)
-		{
-			ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
-			m_gpuEmitterId = 0;
-		}
-		m_previewSeekWorld = getGameObject()->getWorldMatrix();
-		m_previewSeekRemaining = seconds;
-		m_previewSeeking = seconds > 0.0f || m_prewarmRemaining > 0.0;
+		ParticleRenderSubmissionQueue::instance().removeGpuEmitter(m_gpuEmitterId);
+		m_gpuEmitterId = 0;
+		m_prewarmWorld = m_previewRecordedPrewarmWorld;
+		m_previewSeekWorld = m_previewRecordedStartWorld;
+		m_previewSeekTime = static_cast<float>(std::min(static_cast<double>(seconds), m_previewHistoryEnd));
+		m_previewSeekRemaining = m_previewSeekTime;
+		m_previewSeeking = m_previewSeekRemaining > 0.0 || m_prewarmRemaining > 0.0;
 		m_previewSeekFailed = false;
+		m_previewSeekResultValid = !m_previewSeeking;
+		m_previewSeekSampleIndex = 0;
 		m_previewActive = true;
 		m_previewPaused = true;
 		m_previewElapsed = 0.0;
 		m_previewRemainder = 0.0;
-		m_previewSeekTime = seconds;
 		return true;
 	}
 
 	bool ParticleEffectComponent::updateGpuPreviewStep(const float deltaTime, const Matrix& worldMatrix,
 		const GpuSimulationMode mode, const Vector2 motionSpan)
 	{
+		if (m_assetSnapshot && !m_assetSnapshot->emitters.empty())
+		{
+			if (!updateComposite(deltaTime, worldMatrix, mode, motionSpan))
+				return failGpuPreview();
+			return true;
+		}
 		if (!updateGpuSimulation(deltaTime, worldMatrix, mode, motionSpan)
 			|| !submitGpuEmitter(m_gpuPendingDeltaTime, worldMatrix, m_delayRemaining <= 0.0))
 			return failGpuPreview();
@@ -1891,6 +2305,8 @@ namespace Engine
 		m_previewActive = false;
 		m_previewSeeking = false;
 		m_previewSeekFailed = wasSeeking;
+		m_previewSeekResultValid = false;
+		invalidatePreviewMotionHistory();
 		m_submissionFailed = true;
 		return false;
 	}
@@ -1983,16 +2399,44 @@ namespace Engine
 			ImGui::SameLine();
 			if (ImGui::Button("Make Unique"))
 			{
+				const auto source = manager.get(m_asset);
 				const auto created = manager.create(m_settings);
-				if (created.isValid())
-					static_cast<void>(setAsset(created));
+				if (created.isValid() && source && (source->emitters.empty()
+					|| manager.updateEmitters(created, source->emitters)) && setAsset(created))
+					m_trackSettingsFailed = false;
+				else
+				{
+					m_trackSettingsFailed = true;
+					LOG_ERROR("[ParticleEffect] Could not copy the complete asset.");
+				}
 			}
 			ImGui::TextDisabled("Edits affect all components sharing this asset.");
+			if (ImGui::CollapsingHeader("Composite emitter editor"))
+			{
+				m_compositeEditor.draw(m_asset);
+				if (!synchronizeAsset())
+					m_trackSettingsFailed = true;
+			}
 		}
 		ImGui::EndDisabled();
 		if (playing && m_asset.isValid())
 			ImGui::TextDisabled("Play Mode edits are local and discarded on Stop.");
-		ParticleEffectSettings value = m_settings;
+		const auto editSnapshot = manager.get(m_asset);
+		const bool composite = editSnapshot && !editSnapshot->emitters.empty();
+		const auto selectedTrack = composite && m_compositeEditor.asset() == m_asset
+			? m_compositeEditor.selectedIndex() : std::nullopt;
+		const bool validTrack = selectedTrack && *selectedTrack < editSnapshot->emitters.size();
+		if (composite)
+		{
+			ImGui::TextDisabled("Composite playback currently rejects prewarm and mesh-based emission.");
+			if (!validTrack)
+				ImGui::TextDisabled("Select an emitter in the composite editor to edit its settings.");
+		}
+		if (m_trackSettingsFailed)
+			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1),
+				"Emitter settings or asset copy failed; see the engine log.");
+		ImGui::BeginDisabled(composite && (!validTrack || playing));
+		ParticleEffectSettings value = validTrack ? editSnapshot->emitters[*selectedTrack].settings : m_settings;
 		bool changed = false;
 		const auto textureLabel = value.texturePath.empty()
 			? String("<Procedural circle>") : String::fromWide(value.texturePath.c_str());
@@ -2009,7 +2453,9 @@ namespace Engine
 					});
 			if (object && sceneGuid.isValid())
 				requestTexture(sceneGuid, object->getGUID(),
-					static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw), &ParticleEffectSettings::texturePath);
+					static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw),
+					&ParticleEffectSettings::texturePath, false,
+					composite ? m_asset : ParticleEffectAssetHandle{}, composite ? editSnapshot : nullptr, selectedTrack);
 			else
 				LOG_ERROR("[ParticleEffect] Cannot select a texture without a managed scene owner.");
 		}
@@ -2038,7 +2484,9 @@ namespace Engine
 							});
 					if (object && sceneGuid.isValid())
 						requestTexture(sceneGuid, object->getGUID(),
-							static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw), field, model);
+							static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw), field, model,
+							composite ? m_asset : ParticleEffectAssetHandle{},
+							composite ? editSnapshot : nullptr, selectedTrack);
 					else
 						LOG_ERROR("[ParticleEffect] Cannot select a texture without a managed scene owner.");
 				}
@@ -2551,13 +2999,22 @@ namespace Engine
 		changed |= ImGui::InputScalar("Seed", ImGuiDataType_U32, &value.seed);
 
 		const ParticleEffectSettings previous = m_settings;
-		if (changed && setSettings(value) && m_asset.isValid() && !playing)
+		if (changed && composite && validTrack && !playing)
+		{
+			auto tracks = editSnapshot->emitters;
+			tracks[*selectedTrack].settings = value;
+			m_trackSettingsFailed = !manager.updateEmitters(m_asset, tracks);
+			if (!m_trackSettingsFailed && !synchronizeAsset())
+				m_trackSettingsFailed = true;
+		}
+		else if (changed && !composite && setSettings(value) && m_asset.isValid() && !playing)
 		{
 			if (manager.update(m_asset, value))
 				m_assetSnapshot = manager.get(m_asset);
 			else if (!setSettings(previous))
 				LOG_ERROR("[ParticleEffect] Failed to restore settings after an asset update failure.");
 		}
+		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 
 		ImGui::TextDisabled("GPU particle, trail and drop counts are not read back.");
@@ -2575,7 +3032,7 @@ namespace Engine
 		else
 			ImGui::TextDisabled("All particles GPU: no completed measurement.");
 		if (m_submissionFailed)
-			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Particle render submission failed; see the engine log.");
+			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Particle playback or submission failed; see the engine log.");
 		const auto reportResource = [](const char* label, const std::filesystem::path& path, const ParticleResourceKind kind)
 			{
 				if (path.empty())
@@ -2585,14 +3042,14 @@ namespace Engine
 				if (error || !exists || ParticleRenderSubmissionQueue::instance().resourceFailed(path, kind))
 					ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s unavailable; see the engine log.", label);
 			};
-		reportResource("Particle texture", m_settings.texturePath, ParticleResourceKind::ColorTexture);
-		reportResource("Secondary texture", m_settings.secondaryTexturePath, ParticleResourceKind::ColorTexture);
-		reportResource("Mask texture", m_settings.maskTexturePath, ParticleResourceKind::LinearTexture);
-		reportResource("Distortion texture", m_settings.distortionTexturePath, ParticleResourceKind::LinearTexture);
-		reportResource("Mesh model", m_settings.meshPath, ParticleResourceKind::Mesh);
-		if (m_settings.shape == ParticleEmissionShape::MeshSurface
-			|| m_settings.shape == ParticleEmissionShape::MeshVertex)
-			reportResource("Emission model", m_settings.emissionMeshPath, ParticleResourceKind::EmissionMesh);
+		reportResource("Particle texture", value.texturePath, ParticleResourceKind::ColorTexture);
+		reportResource("Secondary texture", value.secondaryTexturePath, ParticleResourceKind::ColorTexture);
+		reportResource("Mask texture", value.maskTexturePath, ParticleResourceKind::LinearTexture);
+		reportResource("Distortion texture", value.distortionTexturePath, ParticleResourceKind::LinearTexture);
+		reportResource("Mesh model", value.meshPath, ParticleResourceKind::Mesh);
+		if (value.shape == ParticleEmissionShape::MeshSurface
+			|| value.shape == ParticleEmissionShape::MeshVertex)
+			reportResource("Emission model", value.emissionMeshPath, ParticleResourceKind::EmissionMesh);
 		if (!playing)
 		{
 			if (ImGui::Button("Preview Play"))
@@ -2617,14 +3074,20 @@ namespace Engine
 			ImGui::Text("Preview Time: %.3f s", m_previewElapsed);
 			if (m_previewSeeking)
 				ImGui::TextDisabled("Seeking...");
+			ImGui::BeginDisabled(m_previewSeeking);
 			ImGui::SetNextItemWidth(120.0f);
 			ImGui::InputFloat("Seek (seconds)", &m_previewSeekTime, 0.1f, 1.0f, "%.3f");
 			ImGui::SameLine();
 			if (ImGui::Button("Seek"))
 				m_previewSeekFailed = !seekPreview(m_previewSeekTime);
+			ImGui::EndDisabled();
 			if (m_previewSeekFailed)
 				ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Seek failed or was interrupted; see the engine log.");
-			ImGui::TextDisabled("Seek replays at the current transform; range 0-60 s.");
+			if (m_previewHistoryReady && m_previewHistoryValid)
+				ImGui::TextDisabled("Recorded motion: 0-%.3f s (maximum 60 s). Seek is limited to this range.",
+					m_previewHistoryEnd);
+			else
+				ImGui::TextDisabled("Play the preview to record motion. Settings changes require a new preview.");
 		}
 		else
 		{
@@ -2702,6 +3165,165 @@ namespace Engine
 			if (!submitGpuEmitter(0.0f, getGameObject()->getWorldMatrix(), m_delayRemaining <= 0.0))
 				return fail();
 		}
+		return true;
+	}
+
+	void ParticleEffectComponent::beginPreviewMotionHistory() noexcept
+	{
+		invalidatePreviewMotionHistory();
+		if (getGameObject() == nullptr || !isFinite(m_previewRecordedPrewarmWorld))
+		{
+			LOG_ERROR("[ParticleEffect] Cannot begin preview motion recording with an invalid transform.");
+			return;
+		}
+		m_previewRecordedStartWorld = getGameObject()->getWorldMatrix();
+		if (!isFinite(m_previewRecordedStartWorld))
+		{
+			LOG_ERROR("[ParticleEffect] Cannot record an invalid preview start transform.");
+			return;
+		}
+		m_previewHistoryReady = true;
+		m_previewHistoryValid = true;
+	}
+
+	void ParticleEffectComponent::recordPreviewMotion(const Matrix& worldMatrix, const float deltaTime,
+		const Vector2 motionSpan, const bool stationary) noexcept
+	{
+		if (!m_previewHistoryReady || !m_previewHistoryValid)
+			return;
+		if (!std::isfinite(deltaTime) || deltaTime <= 0.0f || !isFinite(worldMatrix))
+		{
+			invalidatePreviewMotionHistory();
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Invalid transform sample; preview motion recording was stopped.");
+			return;
+		}
+		const double endTime = m_previewHistoryEnd + deltaTime;
+		if (!std::isfinite(endTime))
+		{
+			invalidatePreviewMotionHistory();
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview motion recording exceeded its valid time range.");
+			return;
+		}
+		if (endTime > MAX_PREVIEW_SEEK_SECONDS)
+			return;
+
+		PreviewMotionSample sample;
+		sample.startTime = m_previewHistoryEnd;
+		sample.deltaTime = deltaTime;
+		sample.worldMatrix = worldMatrix;
+		sample.motionValid = !stationary && m_motionValid;
+		sample.motionStart = m_motionStart;
+		sample.motionEnd = m_motionEnd;
+		sample.emitterVelocity = sample.motionValid ? m_emitterVelocity : Vector3::Zero;
+		sample.motionInverse = m_motionInverse;
+		sample.motionSpan = motionSpan;
+		sample.stationary = stationary;
+		try
+		{
+			m_previewMotionHistory.push_back(sample);
+		}
+		catch (const std::bad_alloc&)
+		{
+			invalidatePreviewMotionHistory();
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview motion history allocation failed; seeking is unavailable.");
+			return;
+		}
+		catch (const std::length_error&)
+		{
+			invalidatePreviewMotionHistory();
+			m_previewSeekFailed = true;
+			LOG_ERROR("[ParticleEffect] Preview motion history reached its capacity; seeking is unavailable.");
+			return;
+		}
+		m_previewHistoryEnd = endTime;
+	}
+
+	void ParticleEffectComponent::truncatePreviewMotionHistory(const double time) noexcept
+	{
+		if (!m_previewHistoryValid || !std::isfinite(time))
+			return;
+		const double seekTime = std::clamp(time, 0.0, m_previewHistoryEnd);
+		auto sample = std::find_if(m_previewMotionHistory.begin(), m_previewMotionHistory.end(),
+			[seekTime](const PreviewMotionSample& entry)
+			{
+				return entry.startTime < seekTime
+					&& entry.startTime + entry.deltaTime > seekTime;
+			});
+		if (sample != m_previewMotionHistory.end())
+		{
+			const float fraction = static_cast<float>((seekTime - sample->startTime) / sample->deltaTime);
+			sample->deltaTime = static_cast<float>(seekTime - sample->startTime);
+			sample->motionSpan.y = sample->motionSpan.x
+				+ (sample->motionSpan.y - sample->motionSpan.x) * fraction;
+			m_previewMotionHistory.erase(sample + 1, m_previewMotionHistory.end());
+		}
+		else
+		{
+			const auto firstAfter = std::find_if(m_previewMotionHistory.begin(), m_previewMotionHistory.end(),
+				[seekTime](const PreviewMotionSample& entry) { return entry.startTime >= seekTime; });
+			m_previewMotionHistory.erase(firstAfter, m_previewMotionHistory.end());
+		}
+		m_previewHistoryEnd = seekTime;
+	}
+
+	void ParticleEffectComponent::invalidatePreviewMotionHistory() noexcept
+	{
+		m_previewMotionHistory.clear();
+		m_previewHistoryEnd = 0.0;
+		m_previewHistoryReady = false;
+		m_previewHistoryValid = false;
+	}
+
+	bool ParticleEffectComponent::sampleCompositeMotion(const float elapsed, const Matrix& worldMatrix)
+	{
+		m_motionValid = false;
+		m_emitterVelocity = Vector3::Zero;
+		if (!m_compositeNeedsMotion)
+			return true;
+		const Vector3 position = worldMatrix.Translation();
+		if (!isFinite(position) || !isFinite(worldMatrix) || !std::isfinite(elapsed) || elapsed <= 0.0f)
+		{
+			resetEmitterMotion();
+			LOG_ERROR("[ParticleEffect] Cannot sample invalid composite emitter motion.");
+			return false;
+		}
+		if (m_compositeNeedsLocalMotion)
+		{
+			const float determinant = worldMatrix.Determinant();
+			if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f)
+			{
+				resetEmitterMotion();
+				LOG_ERROR("[ParticleEffect] Composite local motion requires an invertible transform.");
+				return false;
+			}
+			m_motionInverse = worldMatrix.Invert();
+			if (!isFinite(m_motionInverse))
+			{
+				resetEmitterMotion();
+				LOG_ERROR("[ParticleEffect] Composite motion inverse is invalid.");
+				return false;
+			}
+		}
+		if (!m_hasEmitterPosition)
+		{
+			m_previousEmitterPosition = position;
+			m_hasEmitterPosition = true;
+			return true;
+		}
+		m_motionStart = m_previousEmitterPosition;
+		m_motionEnd = position;
+		m_previousEmitterPosition = position;
+		m_emitterVelocity = (m_motionEnd - m_motionStart) / elapsed;
+		if (!isFinite(m_emitterVelocity))
+		{
+			resetEmitterMotion();
+			LOG_ERROR("[ParticleEffect] Composite emitter velocity is invalid.");
+			return false;
+		}
+		m_motionValid = true;
 		return true;
 	}
 

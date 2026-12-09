@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 
 namespace Engine
@@ -26,6 +27,13 @@ namespace Engine
 		ParticleEffectAssetHandle load(const std::filesystem::path& path, ObjectGUID expectedGuid = {});
 		/** @brief Replaces a published configuration. Existing snapshots remain unchanged. */
 		bool update(ParticleEffectAssetHandle handle, const ParticleEffectSettings& settings);
+		/**
+		 * @brief Replaces a composite effect's parallel emitter tracks.
+		 * @param handle Asset to update.
+		 * @param emitters Tracks to store, or an empty span to return to a single emitter.
+		 * @return True if all tracks are valid and were published.
+		 */
+		bool updateEmitters(ParticleEffectAssetHandle handle, std::span<const ParticleEmitterTrack> emitters);
 		/** @brief Saves atomically to the registered path, or assigns a path to an unsaved asset. */
 		bool save(ParticleEffectAssetHandle handle, const std::filesystem::path& path = {});
 		/** @brief Reloads the registered file without changing identity. */
