@@ -1,8 +1,15 @@
 #include "Pch.h"
 #include "Components\Effects\ParticleRibbonComponent.h"
+#include "Assets\Effects\ParticleBandAppearanceSerialization.h"
+#include "Core\Containers\String.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
 #include "Core\Logging\Logger.h"
+#include "Core\Scene\Scene.h"
+#include "Core\Scene\SceneManager.h"
+#include "Core\System\Dialog.h"
+#include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Effects\ParticleCurveEditor.h"
 #include "Generated\FlatBuffers\ParticleRibbonComponent_generated.h"
 #include <flatbuffers/flatbuffers.h>
 #include <imgui.h>
@@ -12,6 +19,9 @@ namespace Engine
 	namespace
 	{
 		constexpr float RIBBON_PI = 3.14159265358979323846f;
+		constexpr std::array TEXTURE_FILTERS{
+			FileDialogFilter{ L"Texture", L"*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.dds;*.tga" }
+		};
 
 		const auto particleRibbonType =
 			ComponentRegistry::instance().registerType<ParticleRibbonComponent>(
@@ -58,7 +68,8 @@ namespace Engine
 			|| settings.lightningAmplitude > 10000.0f
 			|| !std::isfinite(settings.updateInterval) || settings.updateInterval < 0.01f
 			|| settings.updateInterval > 10.0f || settings.seed == 0
-			|| !isParticleBlendModeValid(settings.blendMode))
+			|| !isParticleBlendModeValid(settings.blendMode)
+			|| !ParticleBandAppearanceData::isValid(settings.appearance))
 		{
 			LOG_ERROR("[ParticleRibbon] Invalid mode, point count, or lightning settings.");
 			return false;
@@ -143,20 +154,28 @@ namespace Engine
 
 	void ParticleRibbonComponent::onStart()
 	{
+		m_playbackTime = 0.0;
 		if (m_settings.mode == ParticleRibbonMode::Lightning)
 			regenerateLightning();
 	}
 
 	void ParticleRibbonComponent::onLateUpdate(const float deltaTime)
 	{
-		if (m_settings.mode != ParticleRibbonMode::Lightning)
-			return;
 		if (!std::isfinite(deltaTime) || deltaTime < 0.0f)
 		{
 			LOG_ERROR("[ParticleRibbon] Lightning delta time must be finite and non-negative.");
 			return;
 		}
 		if (deltaTime == 0.0f)
+			return;
+		const double playbackTime = m_playbackTime + static_cast<double>(deltaTime);
+		if (!std::isfinite(playbackTime))
+		{
+			LOG_ERROR("[ParticleRibbon] Playback time is not finite.");
+			return;
+		}
+		m_playbackTime = playbackTime;
+		if (m_settings.mode != ParticleRibbonMode::Lightning)
 			return;
 		m_lightningRemainder += deltaTime;
 		if (m_lightningRemainder < m_settings.updateInterval)
@@ -302,6 +321,8 @@ namespace Engine
 			ParticleRenderRibbon ribbon;
 			ribbon.points = m_renderPoints;
 			ribbon.blendMode = m_settings.blendMode;
+			ribbon.appearance = m_settings.appearance;
+			ribbon.playbackTime = m_playbackTime;
 			return ParticleRenderSubmissionQueue::instance().submitRibbons(
 				std::span<const ParticleRenderRibbon>(&ribbon, 1));
 		}
@@ -329,10 +350,13 @@ namespace Engine
 			controlPoints.emplace_back(position, color, point.width);
 		}
 		const auto points = builder.CreateVectorOfStructs(controlPoints);
+		flatbuffers::Offset<Serialization::ParticleBandAppearance> appearance;
+		if (!ParticleBandAppearanceData::write(builder, m_settings.appearance, appearance))
+			return false;
 		const auto root = Serialization::CreateParticleRibbonComponentPayload(builder,
 			static_cast<std::uint8_t>(m_settings.mode), m_settings.localSpace, points,
 			m_settings.lightningSegments, m_settings.lightningAmplitude, m_settings.updateInterval,
-			m_settings.seed, static_cast<std::uint8_t>(m_settings.blendMode));
+			m_settings.seed, static_cast<std::uint8_t>(m_settings.blendMode), appearance);
 		Serialization::FinishParticleRibbonComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -342,7 +366,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if (version != Serialization::CURRENT_PARTICLE_RIBBON_COMPONENT_VERSION || payload.size() < 8
+		if ((version != 1 && version != Serialization::CURRENT_PARTICLE_RIBBON_COMPONENT_VERSION) || payload.size() < 8
 			|| !Serialization::VerifyParticleRibbonComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[ParticleRibbon] Invalid ribbon component payload.");
@@ -363,6 +387,8 @@ namespace Engine
 		settings.updateInterval = source->update_interval();
 		settings.seed = source->seed();
 		settings.blendMode = static_cast<ParticleBlendMode>(source->blend_mode());
+		if (!ParticleBandAppearanceData::read(source->appearance(), settings.appearance))
+			return false;
 		settings.controlPoints.clear();
 		settings.controlPoints.reserve(sourcePoints->size());
 		for (const auto* point : *sourcePoints)
@@ -406,6 +432,114 @@ namespace Engine
 		{
 			value.blendMode = static_cast<ParticleBlendMode>(blend);
 			changed = true;
+		}
+		const auto texture = value.appearance.texturePath.empty()
+			? String("<None>") : String::fromWide(value.appearance.texturePath.c_str());
+		ImGui::TextWrapped("Texture: %s", texture.c_str());
+		if (ImGui::Button("Select Texture..."))
+		{
+			const GameObject* const object = getGameObject();
+			ObjectGUID sceneGuid;
+			if (object)
+				SceneManager::instance().forEachScene([&](Scene& scene)
+					{
+						if (scene.find(object->getGUID()) == object)
+							sceneGuid = scene.getGUID();
+					});
+			if (object && sceneGuid.isValid())
+			{
+				const auto objectGuid = object->getGUID();
+				const HWND owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+				MainThreadDispatcher::instance().post([sceneGuid, objectGuid, owner]
+					{
+						std::vector<std::filesystem::path> paths;
+						const auto result = Dialog::openFile(paths, L"Select Ribbon Texture", L"Assets",
+							TEXTURE_FILTERS, false, owner);
+						if (result == DialogResult::Cancel)
+							return;
+						if (result != DialogResult::Ok || paths.empty())
+						{
+							LOG_ERROR("[ParticleRibbon] Texture selection dialog failed.");
+							return;
+						}
+						GameObject* object = nullptr;
+						SceneManager::instance().forEachScene([&](Scene& scene)
+							{
+								if (scene.getGUID() == sceneGuid)
+									object = scene.find(objectGuid);
+							});
+						auto* const component = object ? object->getComponent<ParticleRibbonComponent>() : nullptr;
+						if (!component)
+						{
+							LOG_ERROR("[ParticleRibbon] Texture owner changed while the dialog was active.");
+							return;
+						}
+						auto settings = component->settings();
+						settings.appearance.texturePath = paths.front();
+						static_cast<void>(component->setSettings(settings));
+					});
+			}
+			else
+				LOG_ERROR("[ParticleRibbon] Cannot select a texture without a managed scene owner.");
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Clear Texture"))
+		{
+			value.appearance.texturePath.clear();
+			changed = true;
+		}
+		changed |= ImGui::DragFloat2("UV Scroll (cycles/sec)", &value.appearance.uvScroll.x, 0.01f, -10000.0f, 10000.0f);
+		if (ImGui::TreeNode("Width Along Length"))
+		{
+			auto& keys = value.appearance.width;
+			for (std::size_t index = 0; index < keys.size(); ++index)
+			{
+				ImGui::PushID(static_cast<int>(index));
+				changed |= ParticleCurveEditor::editCurveTime(keys, index);
+				changed |= ImGui::DragFloat("Multiplier", &keys[index].value, 0.01f, 0.0f, 100.0f);
+				const bool remove = ImGui::Button("Remove");
+				ImGui::PopID();
+				if (remove)
+				{
+					keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(index));
+					changed = true;
+					break;
+				}
+			}
+			ImGui::BeginDisabled(keys.size() >= ParticleBandAppearanceData::MAX_KEYS);
+			if (ImGui::Button("Add Width Key"))
+			{
+				ParticleCurveEditor::addCurveKey(keys, 1.0f);
+				changed = true;
+			}
+			ImGui::EndDisabled();
+			ImGui::TreePop();
+		}
+		if (ImGui::TreeNode("Color Along Length"))
+		{
+			auto& keys = value.appearance.color;
+			for (std::size_t index = 0; index < keys.size(); ++index)
+			{
+				ImGui::PushID(static_cast<int>(index));
+				changed |= ParticleCurveEditor::editCurveTime(keys, index);
+				changed |= ImGui::ColorEdit4("Multiplier", &keys[index].value.x, ImGuiColorEditFlags_HDR);
+				const bool remove = ImGui::Button("Remove");
+				ImGui::PopID();
+				if (remove)
+				{
+					keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(index));
+					changed = true;
+					break;
+				}
+			}
+			ImGui::BeginDisabled(keys.size() >= ParticleBandAppearanceData::MAX_KEYS);
+			if (ImGui::Button("Add Color Key"))
+			{
+				ParticleCurveEditor::addCurveKey(keys, Vector4::One);
+				changed = true;
+			}
+			ImGui::EndDisabled();
+			ImGui::TreePop();
 		}
 		if (value.mode == ParticleRibbonMode::Lightning)
 		{

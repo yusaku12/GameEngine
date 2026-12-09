@@ -38,6 +38,7 @@
     <ClInclude Include="Source\Components\Effects\ParticleEffectComponent.h" />
     <ClInclude Include="Source\Components\Effects\ParticleRibbonComponent.h" />
     <ClInclude Include="Source\Assets\Effects\ParticleEffectAsset.h" />
+    <ClInclude Include="Source\Assets\Effects\ParticleBandAppearanceSerialization.h" />
     <ClInclude Include="Source\Assets\Effects\ParticleEffectAssetManager.h" />
     <ClInclude Include="Generated\FlatBuffers\ParticleEffectAsset_generated.h" />
     <ClInclude Include="Source\Graphics\Lighting\LightingFrame.h" />
@@ -52,6 +53,7 @@
     <ClInclude Include="Generated\FlatBuffers\ImageBasedLightComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\VolumetricFogComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\ParticleEffectComponent_generated.h" />
+    <ClInclude Include="Generated\FlatBuffers\ParticleBandAppearance_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\ParticleRibbonComponent_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\RuntimeUI_generated.h" />
     <ClInclude Include="Generated\FlatBuffers\AudioComponent_generated.h" />
@@ -256,6 +258,7 @@
     <ClInclude Include="Source\Core\System\Dialog.h" />
     <ClInclude Include="Source\Editor\ImGui\EditorUi.h" />
     <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h" />
+    <ClInclude Include="Source\Editor\Effects\ParticleCurveEditor.h" />
     <ClInclude Include="Source\Editor\StateMachine\StateMachineGraphEditor.h" />
     <ClInclude Include="Source\Editor\ImGui\ImGuiSystem.h" />
     <ClInclude Include="Source\Editor\Components\Camera\FreeCameraController.h" />
@@ -488,6 +491,7 @@
     <None Include="Schemas\FlatBuffers\VolumetricCloudComponent.fbs" />
     <None Include="Schemas\FlatBuffers\VolumetricFogComponent.fbs" />
     <None Include="Schemas\FlatBuffers\ParticleEffectComponent.fbs" />
+    <None Include="Schemas\FlatBuffers\ParticleBandAppearance.fbs" />
     <None Include="Schemas\FlatBuffers\ParticleRibbonComponent.fbs" />
     <None Include="Schemas\FlatBuffers\ParticleEffectAsset.fbs" />
     <None Include="Schemas\FlatBuffers\TerrainComponent.fbs" />

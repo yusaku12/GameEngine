@@ -77,6 +77,7 @@ cbuffer GpuSimulationSettings : register(b13)
     float velocityInheritance;
     uint4 emissionMesh; // geometry SRV, area-tree UAV, vertex count, triangle count
     uint4 emissionMeshLayout; // node matrix offset, pose offset, tree leaf count, skinned
+    uint4 trailStyle; // birth appearance version
 };
 
 static const uint trailPointCapacity = 32;
@@ -816,6 +817,7 @@ void csSimulate(uint3 dispatchThreadId : SV_DispatchThreadID)
                 trail.lifetime = trailSettings.x;
                 trail.width = trailSettings.y;
                 trail.minDistance = trailSettings.z;
+                trail.padding = trailStyle.x;
                 updateTrail(base, trail, particleTrailPoint(particle), false);
                 simulationTrails.Store<GpuTrailHeader>(base, trail);
             }
@@ -932,9 +934,39 @@ struct QuadInstance
     float4 endColor;
     float4 uvBounds;
     float4 nextUvBounds;
+    float4 bandRange;
+    float2 bandScroll;
+    uint widthOffset, widthCount, colorOffset, colorCount;
+    uint2 padding;
 };
 
 StructuredBuffer<QuadInstance> quadInstances : register(t7);
+struct TrailCurveKey { float4 value; float position; float3 padding; };
+StructuredBuffer<TrailCurveKey> trailCurveKeys : register(t18);
+
+float4 sampleTrailCurve(uint offset, uint count, float position, float4 fallback)
+{
+    if (count == 0)
+        return fallback;
+    TrailCurveKey first = trailCurveKeys[offset];
+    if (count == 1 || position <= first.position)
+        return first.value;
+    TrailCurveKey last = trailCurveKeys[offset + count - 1];
+    if (position >= last.position)
+        return last.value;
+    uint lo = 0, hi = count - 1;
+    while (hi - lo > 1)
+    {
+        const uint mid = lo + (hi - lo) / 2;
+        if (position < trailCurveKeys[offset + mid].position)
+            hi = mid;
+        else
+            lo = mid;
+    }
+    const TrailCurveKey a = trailCurveKeys[offset + lo];
+    const TrailCurveKey b = trailCurveKeys[offset + hi];
+    return lerp(a.value, b.value, saturate((position - a.position) / (b.position - a.position)));
+}
 
 struct PixelInput
 {
@@ -945,6 +977,7 @@ struct PixelInput
     float2 uvOffset : TEXCOORD2;
     float4 nextUvBounds : TEXCOORD3;
     float frameBlend : TEXCOORD4;
+    nointerpolation uint2 ribbonColorCurve : TEXCOORD5;
 };
 
 struct MeshVertexInput
@@ -974,22 +1007,30 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     float3 position;
     if (instance.geometryKind != 0)
     {
-        const float3 center = upperOrEnd ? instance.rightOrEnd : instance.origin;
+        float3 center = upperOrEnd ? instance.rightOrEnd : instance.origin;
         float3 side = upperOrEnd ? instance.endSide : instance.upOrStartSide;
         if (instance.geometryKind == ribbonBand)
         {
-            // Ribbon instances carry adjacent positions, widths, and the camera basis in the unused UV fields.
-            const float3 tangent = upperOrEnd ? instance.endSide - instance.origin
-                : instance.rightOrEnd - instance.upOrStartSide;
-            const float3 perpendicular = cross(tangent, instance.uvBounds.xyz);
-            const float lengthSquared = dot(perpendicular, perpendicular);
-            side = (lengthSquared < 1e-10f ? instance.nextUvBounds.xyz
-                : perpendicular * rsqrt(lengthSquared))
-                * (0.5f * (upperOrEnd ? instance.uvOffset.y : instance.uvOffset.x));
+            const float t = upperOrEnd ? instance.bandRange.y : instance.bandRange.x;
+            const float position = upperOrEnd ? instance.bandRange.w : instance.bandRange.z;
+            const float3 startPerpendicular = cross(instance.rightOrEnd - instance.upOrStartSide, instance.uvBounds.xyz);
+            const float3 endPerpendicular = cross(instance.endSide - instance.origin, instance.uvBounds.xyz);
+            const float startLength = dot(startPerpendicular, startPerpendicular);
+            const float endLength = dot(endPerpendicular, endPerpendicular);
+            const float3 startSide = (startLength < 1e-10f ? instance.nextUvBounds.xyz
+                : startPerpendicular * rsqrt(startLength)) * (0.5f * instance.uvOffset.x);
+            const float3 endSide = (endLength < 1e-10f ? instance.nextUvBounds.xyz
+                : endPerpendicular * rsqrt(endLength)) * (0.5f * instance.uvOffset.y);
+            center = lerp(instance.origin, instance.rightOrEnd, t);
+            side = lerp(startSide, endSide, t)
+                * sampleTrailCurve(instance.widthOffset, instance.widthCount, position, 1.0f).x;
         }
         position = center + side * sideSign;
-        output.color = upperOrEnd ? instance.endColor : instance.color;
-        output.uv = float2(positiveSide ? 1.0f : 0.0f, upperOrEnd ? 1.0f : 0.0f);
+        const float t = instance.geometryKind == ribbonBand
+            ? (upperOrEnd ? instance.bandRange.y : instance.bandRange.x) : (upperOrEnd ? 1.0f : 0.0f);
+        output.color = lerp(instance.color, instance.endColor, t);
+        output.uv = float2(positiveSide ? 1.0f : 0.0f,
+            instance.geometryKind == ribbonBand ? (upperOrEnd ? instance.bandRange.w : instance.bandRange.z) : t);
     }
     else
     {
@@ -1004,9 +1045,11 @@ PixelInput expandQuad(uint vertexId, QuadInstance instance)
     output.position = all(isfinite(position))
         ? mul(float4(position, 1.0f), viewProjection) : float4(2.0f, 2.0f, 2.0f, 1.0f);
     output.uvBounds = instance.geometryKind == ribbonBand ? float4(0, 0, 1, 1) : instance.uvBounds;
-    output.uvOffset = instance.geometryKind == ribbonBand ? float2(0, 0) : instance.uvOffset;
+    output.uvOffset = instance.geometryKind == ribbonBand ? instance.bandScroll : instance.uvOffset;
     output.nextUvBounds = instance.geometryKind == ribbonBand ? float4(0, 0, 1, 1) : instance.nextUvBounds;
     output.frameBlend = instance.frameBlend;
+    output.ribbonColorCurve = instance.geometryKind == ribbonBand
+        ? uint2(instance.colorOffset, instance.colorCount) : uint2(0, 0);
     return output;
 }
 
@@ -1029,6 +1072,7 @@ PixelInput transformParticleMesh(MeshVertexInput input)
     output.uvOffset = input.uvOffset;
     output.nextUvBounds = input.nextUvBounds;
     output.frameBlend = input.frameBlend;
+    output.ribbonColorCurve = 0;
     return output;
 }
 
@@ -1105,6 +1149,7 @@ float4 shadeParticle(PixelInput input, uint packedAppearance, float softness, fl
 
 float4 psMain(PixelInput input) : SV_TARGET
 {
+    input.color *= sampleTrailCurve(input.ribbonColorCurve.x, input.ribbonColorCurve.y, input.uv.y, 1.0f);
     float4 color = shadeParticle(input, appearance, softDistance, uvDistortion, refractionPixels,
         particleTextureDescriptorIndex, secondaryTextureDescriptorIndex, maskTextureDescriptorIndex,
         distortionTextureDescriptorIndex);
@@ -1164,12 +1209,19 @@ ByteAddressBuffer particleGeometry : register(t9);
 StructuredBuffer<ParticleMaterial> particleMaterials : register(t11);
 StructuredBuffer<ParticleEmitterDraw> particleEmitters : register(t12);
 StructuredBuffer<ParticleFrame> particleFrames : register(t13);
+struct TrailStyle
+{
+    float2 uvOffset;
+    uint widthOffset, widthCount, colorOffset, colorCount;
+    uint2 padding;
+};
+StructuredBuffer<TrailStyle> trailStyles : register(t17);
 ByteAddressBuffer sortTrails : register(t14);
 ByteAddressBuffer particleMeshGeometry : register(t16);
 cbuffer ParticleSortConstants : register(b11)
 {
     uint4 sortParameters; // mode, count, offset/stride, material/span
-    uint4 sortGeometry;   // GPU address in xy, emitter in z, dispatch base in w
+    uint4 sortGeometry;   // GPU address in xy, emitter or trail-style base in z, dispatch base in w
 };
 RWStructuredBuffer<ParticleCommand> particleCommands : register(u2);
 RWByteAddressBuffer particleCommandCount : register(u3);
@@ -1178,7 +1230,7 @@ struct TrailSegment
 {
     GpuTrailPoint previous, start, end, next;
     float width, lifetime;
-    uint blend;
+    uint blend, style;
 };
 
 GpuTrailPoint readTrailPoint(ByteAddressBuffer geometry, uint base, GpuTrailHeader header, uint index,
@@ -1219,6 +1271,7 @@ bool readTrailSegment(ByteAddressBuffer geometry, uint index, out TrailSegment s
     segment.width = header.width;
     segment.lifetime = header.lifetime;
     segment.blend = header.blend;
+    segment.style = header.padding;
     const float3 delta = segment.end.positionAge.xyz - segment.start.positionAge.xyz;
     return dot(delta, delta) > 1e-10f && all(isfinite(delta))
         && (segment.start.color.a > 0.0f || segment.end.color.a > 0.0f);
@@ -1303,8 +1356,9 @@ void csSortParticles(uint index : SV_DispatchThreadID)
             {
                 command.geometry = sortGeometry.xy;
                 command.meshGeometry = sortGeometry.xy;
-                command.selection = uint4(index, 3u, sortParameters.w + segment.blend, 0u);
-                command.draw = uint4(6u, 1u, 0u, 0u);
+                const uint style = sortGeometry.z + segment.style;
+                command.selection = uint4(index, 3u, sortParameters.w + segment.style * 5u + segment.blend, style);
+                command.draw = uint4(6u * (trailStyles[style].widthCount + 1u), 1u, 0u, 0u);
             }
         }
         particleCommands[destination] = command;
@@ -1327,6 +1381,38 @@ float3 trailSide(float3 tangent)
     const float3 side = cross(tangent / scale, particleForward.xyz);
     const float lengthSquared = dot(side, side);
     return lengthSquared < 1e-10f ? particleRight.xyz : side * rsqrt(lengthSquared);
+}
+
+float2 trailSegmentPositions(ByteAddressBuffer geometry, uint index)
+{
+    const uint base = (index / trailPointCapacity) * trailStride;
+    const uint offset = index % trailPointCapacity;
+    const GpuTrailHeader header = geometry.Load<GpuTrailHeader>(base);
+    uint count = header.count;
+    uint tipIndex = 0xffffffffu;
+    if (header.attached != 0)
+    {
+        const GpuTrailPoint tip = geometry.Load<GpuTrailPoint>(trailPointAddress(base, trailPointCapacity));
+        const GpuTrailPoint last = readTrailPoint(geometry, base, header, count - 1);
+        const float3 movement = tip.positionAge.xyz - last.positionAge.xyz;
+        tipIndex = dot(movement, movement) <= 1e-10f ? count - 1 : count++;
+    }
+    float total = 0.0f;
+    float start = 0.0f;
+    float end = 0.0f;
+    GpuTrailPoint previous = readTrailPoint(geometry, base, header, 0, tipIndex);
+    for (uint i = 1; i < count; ++i)
+    {
+        const GpuTrailPoint current = readTrailPoint(geometry, base, header, i, tipIndex);
+        const float distance = length(current.positionAge.xyz - previous.positionAge.xyz);
+        total += distance;
+        if (i == offset)
+            start = total;
+        if (i == offset + 1)
+            end = total;
+        previous = current;
+    }
+    return total > 1e-10f && isfinite(total) ? float2(start, end) / total : float2(0, 0);
 }
 
 float3 sampleParticleFlipbook(ParticleEmitterDraw emitter, float age, float normalizedAge, uint seed)
@@ -1388,25 +1474,52 @@ PixelInput vsSorted(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
     const uint index = particleSelection.x + instance;
     if (particleSelection.y == 0)
-        return expandQuad(vertex, particleGeometry.Load<QuadInstance>(index * 128));
+        return expandQuad(vertex, particleGeometry.Load<QuadInstance>(index * 176));
     if (particleSelection.y == 3)
     {
         TrailSegment segment;
         readTrailSegment(particleGeometry, index, segment);
+        const TrailStyle style = trailStyles[particleSelection.w];
+        const float2 segmentPositions = segment.style == 0 ? float2(0.0f, 1.0f)
+            : trailSegmentPositions(particleGeometry, index);
+        const uint section = vertex / 6u;
+        float startPosition = segmentPositions.x;
+        float endPosition = segmentPositions.y;
+        if (style.widthCount != 0)
+        {
+            if (section != 0)
+                startPosition = clamp(trailCurveKeys[style.widthOffset + section - 1].position,
+                    segmentPositions.x, segmentPositions.y);
+            if (section < style.widthCount)
+                endPosition = clamp(trailCurveKeys[style.widthOffset + section].position,
+                    segmentPositions.x, segmentPositions.y);
+        }
+        const float lengthRange = segmentPositions.y - segmentPositions.x;
+        const float startT = lengthRange > 0.0f ? (startPosition - segmentPositions.x) / lengthRange : 0.0f;
+        const float endT = lengthRange > 0.0f ? (endPosition - segmentPositions.x) / lengthRange : 0.0f;
         const float startFade = saturate(1.0f - segment.start.positionAge.w / segment.lifetime);
         const float endFade = saturate(1.0f - segment.end.positionAge.w / segment.lifetime);
         QuadInstance band = (QuadInstance)0;
         band.geometryKind = 1;
-        band.origin = segment.start.positionAge.xyz;
-        band.rightOrEnd = segment.end.positionAge.xyz;
-        band.upOrStartSide = trailSide(band.rightOrEnd - segment.previous.positionAge.xyz)
+        band.origin = lerp(segment.start.positionAge.xyz, segment.end.positionAge.xyz, startT);
+        band.rightOrEnd = lerp(segment.start.positionAge.xyz, segment.end.positionAge.xyz, endT);
+        const float3 startSide = trailSide(segment.end.positionAge.xyz - segment.previous.positionAge.xyz)
             * (segment.width * startFade * 0.5f);
-        band.endSide = trailSide(segment.next.positionAge.xyz - band.origin)
+        const float3 endSide = trailSide(segment.next.positionAge.xyz - segment.start.positionAge.xyz)
             * (segment.width * endFade * 0.5f);
-        band.color = float4(segment.start.color.rgb, segment.start.color.a * startFade);
-        band.endColor = float4(segment.end.color.rgb, segment.end.color.a * endFade);
+        band.upOrStartSide = lerp(startSide, endSide, startT)
+            * sampleTrailCurve(style.widthOffset, style.widthCount, startPosition, 1.0f).x;
+        band.endSide = lerp(startSide, endSide, endT)
+            * sampleTrailCurve(style.widthOffset, style.widthCount, endPosition, 1.0f).x;
+        const float4 startColor = float4(segment.start.color.rgb, segment.start.color.a * startFade);
+        const float4 endColor = float4(segment.end.color.rgb, segment.end.color.a * endFade);
+        band.color = lerp(startColor, endColor, startT);
+        band.endColor = lerp(startColor, endColor, endT);
         band.uvBounds = band.nextUvBounds = float4(0, 0, 1, 1);
-        return expandQuad(vertex, band);
+        band.uvOffset = style.uvOffset;
+        PixelInput output = expandQuad(vertex % 6u, band);
+        output.uv.y = output.uv.y == 0.0f ? startPosition : endPosition;
+        return output;
     }
     const GpuParticleState particle = particleGeometry.Load<GpuParticleState>(index * gpuParticleStride);
     if (!all(particle.evaluatedSize.xyz > 0) || !all(isfinite(particle.evaluatedSize.xyz))
@@ -1490,6 +1603,13 @@ struct ParticleBlendOutput { float4 source : SV_Target0; float4 destinationFacto
 ParticleBlendOutput psSorted(PixelInput input)
 {
     const ParticleMaterial material = particleMaterials[particleSelection.z];
+    if (particleSelection.y == 3)
+    {
+        const TrailStyle style = trailStyles[particleSelection.w];
+        input.color *= sampleTrailCurve(style.colorOffset, style.colorCount, input.uv.y, 1.0f);
+    }
+    else if (particleSelection.y == 0)
+        input.color *= sampleTrailCurve(input.ribbonColorCurve.x, input.ribbonColorCurve.y, input.uv.y, 1.0f);
     const float4 color = shadeParticle(input, material.appearance, material.softness, material.distortion,
         material.refraction, material.textures.x, material.textures.y, material.textures.z, material.textures.w);
     const uint mode = (material.appearance >> 8) & 255;

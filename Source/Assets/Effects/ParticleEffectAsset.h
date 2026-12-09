@@ -56,6 +56,18 @@ namespace Engine
 		Vector4 value = Vector4::One;
 	};
 
+	/**
+	 * @brief Appearance multipliers sampled along a trail or ribbon from start to end.
+	 * @details Empty curves have multiplier one; keys use normalized length and linear interpolation.
+	 */
+	struct ParticleBandAppearance
+	{
+		std::filesystem::path texturePath;
+		Vector2 uvScroll = Vector2::Zero;
+		std::vector<ParticleScalarKey> width;
+		std::vector<ParticleColorKey> color;
+	};
+
 	/** @brief A vector value at a normalized particle lifetime. */
 	struct ParticleVectorKey
 	{
@@ -164,6 +176,7 @@ namespace Engine
 		float refractionPixels = 0.0f; //!< Scene background displacement in pixels; zero disables refraction.
 		std::filesystem::path meshPath; //!< Static model geometry; empty selects billboard rendering.
 		std::vector<ParticleScalarKey> emissionRateKeys; //!< Absolute particles/second over normalized emitter-cycle time.
+		ParticleBandAppearance trailAppearance; //!< Appearance captured when a trail is created.
 	};
 
 	/** @brief One independent emitter and its active interval in a composite effect. */

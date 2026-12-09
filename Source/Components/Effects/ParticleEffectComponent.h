@@ -189,6 +189,7 @@ namespace Engine
 		bool m_gpuResetDistancePending = false;
 		bool m_gpuPrewarmDelay = false;
 		double m_gpuLiveTimeRemaining = 0.0;
+		double m_gpuPlaybackTime = 0.0;
 		bool m_emitting = false;
 		bool m_burstPending = false;
 		bool m_paused = false;

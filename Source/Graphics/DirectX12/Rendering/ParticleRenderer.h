@@ -84,6 +84,10 @@ namespace Engine
 			Vector4 endColor = Vector4::Zero;
 			Vector4 uvBounds = Vector4(0, 0, 1, 1);
 			Vector4 nextUvBounds = Vector4(0, 0, 1, 1);
+			Vector4 bandRange = Vector4(0, 1, 0, 1);
+			Vector2 bandScroll = Vector2::Zero;
+			std::uint32_t widthOffset = 0, widthCount = 0, colorOffset = 0, colorCount = 0;
+			std::array<std::uint32_t, 2> padding{};
 		};
 		struct MeshData;
 		struct GpuEmitterBuffers
@@ -105,11 +109,20 @@ namespace Engine
 				double remainingLifetime = 0.0;
 				float maximumLifetime = 0.0f;
 			};
+			struct TrailVersion
+			{
+				ParticleBandAppearance appearance;
+				double remainingLifetime = 0.0;
+				float maximumLifetime = 0.0f;
+				bool inUse = false;
+			};
 			std::unique_ptr<GpuEmitterBuffers> buffers;
 			DX12Resource scheduler;
 			std::vector<CurveVersion> curveVersions;
 			std::vector<std::uint32_t> packedCurves;
 			std::uint32_t birthCurveVersion = 0;
+			std::vector<TrailVersion> trailVersions;
+			std::uint32_t birthTrailVersion = 0;
 			std::uint32_t capacity = 0;
 			std::uint32_t particleLimit = 0;
 			std::uint64_t lastFenceValue = 0;
@@ -183,6 +196,7 @@ namespace Engine
 		bool ensureGpuTrailBuffer(GpuEmitterState& state);
 		bool prepareGpuCurves(std::uint32_t frameIndex);
 		bool updateGpuCurves(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter, bool reset);
+		bool updateGpuTrailStyles(GpuEmitterState& state, const ParticleGpuEmitterSubmission& emitter, bool reset);
 		bool resolveTexture(const std::filesystem::path& path, TextureColorSpace colorSpace,
 			std::uint32_t& texture, std::uint32_t* width = nullptr, std::uint32_t* height = nullptr);
 		const MeshData* resolveMesh(const std::filesystem::path& path);
@@ -222,7 +236,19 @@ namespace Engine
 		{
 			const GpuEmitterBuffers* buffers;
 			std::uint32_t count, offset, material;
-			std::uint32_t trailOffset, trailMaterial;
+			std::uint32_t trailOffset, trailMaterial, trailStyle;
+		};
+		struct SortedTrailStyle
+		{
+			Vector2 uvOffset;
+			std::uint32_t widthOffset, widthCount, colorOffset, colorCount;
+			std::array<std::uint32_t, 2> padding{};
+		};
+		struct SortedTrailKey
+		{
+			Vector4 value;
+			float position;
+			std::array<float, 3> padding{};
 		};
 		struct SortedFlipbookFrame { std::uint32_t cell; float duration; };
 		struct SortedStaging
@@ -232,6 +258,8 @@ namespace Engine
 			std::vector<ParticleEmitterDraw> emitters;
 			std::vector<SortedEmitterRange> ranges;
 			std::vector<SortedFlipbookFrame> frames;
+			std::vector<SortedTrailStyle> trailStyles;
+			std::vector<SortedTrailKey> trailKeys;
 		};
 		bool recordSorted(std::uint32_t frameIndex, DXGI_FORMAT format, const Matrix& viewProjection,
 			std::span<const std::byte> depthConstants, const std::array<Vector4, 4>& camera,
@@ -265,6 +293,7 @@ namespace Engine
 			std::uint64_t offset = 0;
 			std::uint32_t birthVersion = 0;
 			std::uint32_t poseOffset = 0;
+			std::uint32_t trailVersion = 0;
 		};
 		std::vector<std::uint32_t> m_curveSnapshotWords;
 		std::vector<GpuCurveSnapshot> m_curveSnapshots;

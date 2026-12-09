@@ -31,6 +31,7 @@ namespace Engine
 		float updateInterval = 0.05f;
 		std::uint32_t seed = 1;
 		ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
+		ParticleBandAppearance appearance; //!< Shared length-based band appearance.
 	};
 
 	/**
@@ -84,7 +85,7 @@ namespace Engine
 		std::vector<ParticleRibbonPoint> m_runtimePoints;
 		std::vector<ParticleRibbonPoint> m_generatedPoints;
 		std::vector<ParticleRenderRibbonPoint> m_renderPoints;
-		double m_lightningElapsed = 0.0;
+		double m_playbackTime = 0.0;
 		double m_lightningRemainder = 0.0;
 		std::uint64_t m_lightningPulse = 0;
 		bool m_hasRuntimePoints = false;

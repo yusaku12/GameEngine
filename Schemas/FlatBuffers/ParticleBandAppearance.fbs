@@ -1,0 +1,19 @@
+include "Common.fbs";
+namespace Engine.Serialization;
+
+struct ParticleBandScalarKey {
+    position:float;
+    value:float;
+}
+
+struct ParticleBandColorKey {
+    position:float;
+    value:Vec4;
+}
+
+table ParticleBandAppearance {
+    texture_path:string;
+    uv_scroll:Vec2;
+    width_keys:[ParticleBandScalarKey];
+    color_keys:[ParticleBandColorKey];
+}

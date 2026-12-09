@@ -1,5 +1,6 @@
 #include "Pch.h"
 #include "Assets\Effects\ParticleEffectAssetManager.h"
+#include "Assets\Effects\ParticleBandAppearanceSerialization.h"
 #include "Components\Effects\ParticleEffectComponent.h"
 #include "Core\Containers\String.h"
 #include "Core\Logging\Logger.h"
@@ -123,8 +124,12 @@ namespace Engine
 			const auto tracks = emitters.empty()
 				? flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<Serialization::ParticleEmitterTrack>>>{}
 				: builder.CreateVector(emitters);
-			const auto root = Serialization::CreateParticleEffectAssetFile(builder,
-				emitters.empty() ? 15u : Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION, &guid, settings, tracks);
+			const bool hasBandAppearance = !ParticleBandAppearanceData::isDefault(asset.settings.trailAppearance)
+				|| std::any_of(asset.emitters.begin(), asset.emitters.end(), [](const auto& emitter)
+					{ return !ParticleBandAppearanceData::isDefault(emitter.settings.trailAppearance); });
+			const auto version = hasBandAppearance ? Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION
+				: (emitters.empty() ? 15u : 16u);
+			const auto root = Serialization::CreateParticleEffectAssetFile(builder, version, &guid, settings, tracks);
 			Serialization::FinishParticleEffectAssetFileBuffer(builder, root);
 			return Serialization::FlatBufferWriter{}.saveAtomic(path,
 				std::span<const std::uint8_t>(builder.GetBufferPointer(), builder.GetSize()));
@@ -145,7 +150,8 @@ namespace Engine
 				return false;
 			}
 			const auto* const file = Serialization::GetParticleEffectAssetFile(reader.data());
-			if ((file->version() != 15 && file->version() != Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION)
+			if ((file->version() != 15 && file->version() != 16
+				&& file->version() != Serialization::CURRENT_PARTICLE_EFFECT_ASSET_VERSION)
 				|| file->guid() == nullptr || file->settings() == nullptr)
 			{
 				LOG_ERROR("[ParticleEffect] Asset version or required data is invalid.");

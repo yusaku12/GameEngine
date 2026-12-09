@@ -1,5 +1,6 @@
 #include "Pch.h"
 #include "Components\Effects\ParticleEffectComponent.h"
+#include "Assets\Effects\ParticleBandAppearanceSerialization.h"
 #include "Assets\Effects\ParticleEffectAssetManager.h"
 #include "Assets\Model\ModelManager.h"
 #include "Components\Animation\AnimatorComponent.h"
@@ -14,6 +15,7 @@
 #include "Core\System\Dialog.h"
 #include "Core\System\GameSession.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Effects\ParticleCurveEditor.h"
 #include "Generated\FlatBuffers\ParticleEffectComponent_generated.h"
 #include <flatbuffers/flatbuffers.h>
 #include <cwctype>
@@ -33,6 +35,8 @@ namespace Engine
 		constexpr std::size_t MAX_BURSTS = 32;
 		constexpr std::size_t MAX_CURVE_KEYS = 32;
 		constexpr std::size_t MAX_FLIPBOOK_FRAMES = 256;
+		using ParticleCurveEditor::addCurveKey;
+		using ParticleCurveEditor::editCurveTime;
 
 		const auto particleEffectType =
 			ComponentRegistry::instance().registerType<ParticleEffectComponent>(
@@ -121,46 +125,6 @@ namespace Engine
 			if (smooth)
 				factor = factor * factor * (3.0f - 2.0f * factor);
 			return left.value + (right.value - left.value) * factor;
-		}
-
-		template<typename Key, typename Value>
-		void addCurveKey(std::vector<Key>& keys, const Value& value)
-		{
-			if (keys.empty())
-			{
-				keys.push_back({ 0.0f, value });
-				return;
-			}
-			float left = 0.0f;
-			float bestLeft = 0.0f;
-			float bestRight = keys.front().time;
-			for (const auto& key : keys)
-			{
-				if (key.time - left > bestRight - bestLeft)
-				{
-					bestLeft = left;
-					bestRight = key.time;
-				}
-				left = key.time;
-			}
-			if (1.0f - left > bestRight - bestLeft)
-			{
-				bestLeft = left;
-				bestRight = 1.0f;
-			}
-			const float time = (bestLeft + bestRight) * 0.5f;
-			const auto position = std::lower_bound(keys.begin(), keys.end(), time,
-				[](const Key& key, const float t) { return key.time < t; });
-			keys.insert(position, Key{ time, value });
-		}
-
-		template<typename Key>
-		bool editCurveTime(std::vector<Key>& keys, const std::size_t index)
-		{
-			const float lower = index == 0 ? 0.0f : std::nextafter(keys[index - 1].time, 1.0f);
-			const float upper = index + 1 == keys.size() ? 1.0f : std::nextafter(keys[index + 1].time, 0.0f);
-			return ImGui::SliderFloat("Time", &keys[index].time, lower, upper, "%.4f",
-				ImGuiSliderFlags_NoRoundToFormat);
 		}
 
 		bool editScalarGraph(const char* label, std::vector<ParticleScalarKey>& keys, const float limit,
@@ -392,10 +356,10 @@ namespace Engine
 			std::filesystem::path ParticleEffectSettings::* const field, const bool model,
 			const ParticleEffectAssetHandle trackAsset = {},
 			const std::shared_ptr<const ParticleEffectAsset> trackSnapshot = {},
-			const std::optional<std::size_t> trackIndex = {})
+			const std::optional<std::size_t> trackIndex = {}, const bool trailTexture = false)
 		{
 			MainThreadDispatcher::instance().post([sceneGuid, objectGuid, owner, field, model,
-				trackAsset, trackSnapshot, trackIndex]
+				trackAsset, trackSnapshot, trackIndex, trailTexture]
 				{
 					std::vector<std::filesystem::path> paths;
 					const std::span<const FileDialogFilter> filters = model ? std::span(MODEL_FILTERS) : std::span(TEXTURE_FILTERS);
@@ -420,6 +384,13 @@ namespace Engine
 						LOG_ERROR("[ParticleEffect] Texture owner changed while the dialog was active.");
 						return;
 					}
+					const auto assignPath = [&](ParticleEffectSettings& settings)
+						{
+							if (trailTexture)
+								settings.trailAppearance.texturePath = paths.front();
+							else
+								settings.*field = paths.front();
+						};
 					if (trackIndex)
 					{
 						auto& manager = ParticleEffectAssetManager::instance();
@@ -431,14 +402,14 @@ namespace Engine
 							return;
 						}
 						auto tracks = trackSnapshot->emitters;
-						tracks[*trackIndex].settings.*field = paths.front();
+						assignPath(tracks[*trackIndex].settings);
 						if (!manager.updateEmitters(trackAsset, tracks))
 							LOG_ERROR("[ParticleEffect] Could not publish the emitter resource selection.");
 						return;
 					}
 					const auto previous = component->settings();
 					auto settings = previous;
-					settings.*field = paths.front();
+					assignPath(settings);
 					if (!component->setSettings(settings))
 						return;
 					if (component->asset().isValid() && !GameSession::instance().isPlaying()
@@ -608,7 +579,8 @@ namespace Engine
 			LOG_ERROR("[ParticleEffect] Invalid initial particle ranges.");
 			return false;
 		}
-		if (!std::isfinite(settings.trailLifetime) || settings.trailLifetime < 0.01f
+		if (!ParticleBandAppearanceData::isValid(settings.trailAppearance)
+			|| !std::isfinite(settings.trailLifetime) || settings.trailLifetime < 0.01f
 			|| settings.trailLifetime > MAX_TRAIL_LIFETIME || !std::isfinite(settings.trailWidth)
 			|| settings.trailWidth <= 0.0f || settings.trailWidth > 10000.0f
 			|| !std::isfinite(settings.trailMinDistance) || settings.trailMinDistance < 0.0f
@@ -852,6 +824,7 @@ namespace Engine
 		m_gpuPendingMotion = {};
 		m_gpuPendingSeed = m_randomState;
 		m_gpuLiveTimeRemaining = 0.0;
+		m_gpuPlaybackTime = 0.0;
 		m_gpuClearPending = true;
 		m_gpuPendingDeltaTime = 0.0f;
 		m_gpuPrewarmDelay = false;
@@ -928,6 +901,7 @@ namespace Engine
 		m_gpuPendingMotion = {};
 		m_gpuPendingDeltaTime = 0.0f;
 		m_gpuLiveTimeRemaining = 0.0;
+		m_gpuPlaybackTime = 0.0;
 		m_gpuPrewarmDelay = false;
 		m_deltaCappedReported = false;
 	}
@@ -1103,6 +1077,9 @@ namespace Engine
 				width, height, curve.smooth, acceleration, velocity, curveGravity, drag));
 		}
 		const auto variantVector = builder.CreateVector(variants);
+		flatbuffers::Offset<Serialization::ParticleBandAppearance> trailAppearance;
+		if (!ParticleBandAppearanceData::write(builder, m_settings.trailAppearance, trailAppearance))
+			return false;
 		const auto root = Serialization::CreateParticleEffectComponentPayload(builder,
 			m_settings.playOnAwake, m_settings.looping, m_settings.localSpace, m_settings.maxParticles,
 			m_settings.emissionRate, m_settings.burstCount, m_settings.duration,
@@ -1126,7 +1103,7 @@ namespace Engine
 			emissionRateVector, static_cast<std::uint8_t>(m_settings.flipbookPlayback),
 			m_settings.flipbookFramesPerSecond, m_settings.flipbookLoopCount,
 			m_settings.flipbookRandomStartFrame, m_settings.flipbookFrameBlending, flipbookFrameVector,
-			LEGACY_GPU_BACKEND, m_settings.coneHeight, emissionMeshPath);
+			LEGACY_GPU_BACKEND, m_settings.coneHeight, emissionMeshPath, trailAppearance);
 		Serialization::FinishParticleEffectComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -1136,7 +1113,7 @@ namespace Engine
 		const std::span<const std::uint8_t> payload)
 	{
 		flatbuffers::Verifier verifier(payload.data(), payload.size());
-		if (version != Serialization::CURRENT_PARTICLE_EFFECT_COMPONENT_VERSION || payload.size() < 8
+		if ((version != 16 && version != Serialization::CURRENT_PARTICLE_EFFECT_COMPONENT_VERSION) || payload.size() < 8
 			|| !Serialization::VerifyParticleEffectComponentPayloadBuffer(verifier))
 		{
 			LOG_ERROR("[ParticleEffect] Invalid particle effect payload.");
@@ -1257,6 +1234,8 @@ namespace Engine
 		settings.trailLifetime = source->trail_lifetime();
 		settings.trailWidth = source->trail_width();
 		settings.trailMinDistance = source->trail_min_distance();
+		if (!ParticleBandAppearanceData::read(source->trail_appearance(), settings.trailAppearance))
+			return false;
 		{
 			const auto* low = source->initial_color_min();
 			const auto* high = source->initial_color_max();
@@ -1686,6 +1665,15 @@ namespace Engine
 		else
 			m_deltaCappedReported = false;
 		const float frameSimulationDelta = simulationDelta;
+		if (mode != GpuSimulationMode::Prewarm)
+		{
+			m_gpuPlaybackTime += static_cast<double>(frameSimulationDelta);
+			if (!std::isfinite(m_gpuPlaybackTime))
+			{
+				LOG_ERROR("[ParticleEffect] GPU playback time is not finite.");
+				return false;
+			}
+		}
 		if (mode != GpuSimulationMode::Prewarm && m_gpuPrewarmDelay && m_delayRemaining > 0.0)
 		{
 			const double delay = std::min(m_delayRemaining, static_cast<double>(simulationDelta));
@@ -1825,6 +1813,7 @@ namespace Engine
 		}
 		submission.worldMatrix = worldMatrix;
 		submission.deltaTime = deltaTime;
+		submission.playbackTime = m_gpuPlaybackTime;
 		if (deltaTime > 0.0f)
 		{
 			submission.emission = m_gpuPendingEmission;
@@ -2466,10 +2455,10 @@ namespace Engine
 			changed = true;
 		}
 		const auto editAuxiliaryTexture = [&](const char* label, std::filesystem::path ParticleEffectSettings::* field,
-			const bool model = false)
+			const bool model = false, const bool trailTexture = false)
 			{
 				ImGui::PushID(label);
-				const auto& path = value.*field;
+				const auto& path = trailTexture ? value.trailAppearance.texturePath : value.*field;
 				const auto text = path.empty() ? String("<None>") : String::fromWide(path.c_str());
 				ImGui::TextWrapped("%s: %s", label, text.c_str());
 				if (ImGui::Button("Select..."))
@@ -2486,14 +2475,17 @@ namespace Engine
 						requestTexture(sceneGuid, object->getGUID(),
 							static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw), field, model,
 							composite ? m_asset : ParticleEffectAssetHandle{},
-							composite ? editSnapshot : nullptr, selectedTrack);
+							composite ? editSnapshot : nullptr, selectedTrack, trailTexture);
 					else
 						LOG_ERROR("[ParticleEffect] Cannot select a texture without a managed scene owner.");
 				}
 				ImGui::SameLine();
 				if (ImGui::Button("Clear"))
 				{
-					(value.*field).clear();
+					if (trailTexture)
+						value.trailAppearance.texturePath.clear();
+					else
+						(value.*field).clear();
 					changed = true;
 				}
 				ImGui::PopID();
@@ -2595,6 +2587,63 @@ namespace Engine
 			changed |= ImGui::DragFloat("Trail Lifetime", &value.trailLifetime, 0.01f, 0.01f, 60.0f);
 			changed |= ImGui::DragFloat("Trail Width", &value.trailWidth, 0.01f, 0.001f, 10000.0f);
 			changed |= ImGui::DragFloat("Trail Min Distance", &value.trailMinDistance, 0.01f, 0.0f, 10000.0f);
+			editAuxiliaryTexture("Trail Texture", nullptr, false, true);
+			changed |= ImGui::DragFloat2("Trail UV Scroll (cycles/sec)",
+				&value.trailAppearance.uvScroll.x, 0.01f, -10000.0f, 10000.0f);
+			if (ImGui::TreeNode("Trail Width Along Length"))
+			{
+				auto& keys = value.trailAppearance.width;
+				changed |= editScalarGraph("trailWidth", keys, 100.0f, false);
+				for (std::size_t index = 0; index < keys.size(); ++index)
+				{
+					ImGui::PushID(static_cast<int>(index));
+					changed |= editCurveTime(keys, index);
+					changed |= ImGui::DragFloat("Multiplier", &keys[index].value, 0.01f, 0.0f, 100.0f);
+					const bool remove = ImGui::Button("Remove");
+					ImGui::PopID();
+					if (remove)
+					{
+						keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(index));
+						changed = true;
+						break;
+					}
+				}
+				ImGui::BeginDisabled(keys.size() >= MAX_CURVE_KEYS);
+				if (ImGui::Button("Add Width Key"))
+				{
+					addCurveKey(keys, 1.0f);
+					changed = true;
+				}
+				ImGui::EndDisabled();
+				ImGui::TreePop();
+			}
+			if (ImGui::TreeNode("Trail Color Along Length"))
+			{
+				auto& keys = value.trailAppearance.color;
+				changed |= editGradient(keys, false);
+				for (std::size_t index = 0; index < keys.size(); ++index)
+				{
+					ImGui::PushID(static_cast<int>(index));
+					changed |= editCurveTime(keys, index);
+					changed |= ImGui::ColorEdit4("Multiplier", &keys[index].value.x, ImGuiColorEditFlags_HDR);
+					const bool remove = ImGui::Button("Remove");
+					ImGui::PopID();
+					if (remove)
+					{
+						keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(index));
+						changed = true;
+						break;
+					}
+				}
+				ImGui::BeginDisabled(keys.size() >= MAX_CURVE_KEYS);
+				if (ImGui::Button("Add Color Key"))
+				{
+					addCurveKey(keys, Vector4::One);
+					changed = true;
+				}
+				ImGui::EndDisabled();
+				ImGui::TreePop();
+			}
 			ImGui::TextDisabled("New particles record world-space trails using the selected Blend.");
 		}
 		changed |= ImGui::Checkbox("Play On Awake", &value.playOnAwake);

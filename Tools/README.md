@@ -590,9 +590,9 @@ FPS指定、カスタムフレーム時間から選びます。FPS／カスタ�
 画像は格子数で
 割り切れるサイズを推奨します。隣接セルの混色を抑えるためミップは使わず、セル内側をサンプリングします。
 テクスチャのパスは設定に保存されます。読み込み失敗時はログに出力して該当粒子を描画せず、再試行します。
-描画設定は Scene／Prefab のパーティクル payload v16 とエフェクトアセット v15 に保存されます。
+描画設定は Scene／Prefab のパーティクル payload v17 とエフェクトアセットに保存されます。
 従来の CPU／GPU 設定値はどちらも GPU 再生に移行し、新しい保存データは GPU を記録します。
-これより古いバージョンの payload／アセットは読み込めません。
+payload v16 とエフェクトアセット v15／v16 も読み込めます。
 
 **Orientation** はカメラ向き、速度方向、ワールド軸固定、水平面、指定したワールド方向への面、
 速度方向に伸ばす **Stretched** を選べます。速度方向はカメラ面へ投影し、静止時や視線と平行な場合は
@@ -675,7 +675,15 @@ Prewarm は開始時の Transform を使い、Emitter の Animator／スキニ�
 **Trail** を有効にすると、その後に発生する粒子の移動軌跡をカメラ向きの帯として描画します。
 **Trail Lifetime** は軌跡の各点が消えるまでの秒数、**Trail Width** と **Trail Min Distance** は
 ワールド単位の帯幅と記録間隔です。色は各点の発生時の粒子色を引き継ぎ、古い点ほど透明かつ細くなります。
-合成は粒子発生時の Blend に従います。Trail はテクスチャや Flipbook を使用しません。
+合成は粒子発生時の Blend に従います。**Trail Texture** は帯全体に1枚を伸ばし、
+**Trail UV Scroll** は再生時間に対する毎秒のスクロール量です。Flipbook は使用しません。
+スクロールの時刻は Simulation Speed を適用したシミュレーション秒で、Start Delay 中も進みますが
+Prewarm の時間は含みません。Pause 中は停止し、Preview の Step や記録済み範囲の Seek では
+粒子と同じ時刻に合わせて再現します。複合エフェクトでは各トラックの Simulation Speed を使います。
+**Trail Width Along Length** と **Trail Color Along Length** は、古い端を0、新しい端を1とした
+ワールド空間の帯の長さに沿う倍率です。カーブは最大32キーの線形補間で、空の場合は倍率1です。
+幅と色の倍率は既存の幅・粒子色・フェードに重ねて適用します。テクスチャ、スクロール速度、
+カーブの変更はそれ以降に発生する Trail に適用されます。
 軌跡は Local Space の粒子もワールド空間に残り、粒子消滅後も各点の寿命までフェードします。
 Stop Emission は残った粒子と軌跡を消さず、Clear／Play の再開始は両方を消去します。Pause 中は軌跡も停止します。
 ゲーム全体を Pause した場合も、粒子と Trail は停止直前の状態で表示されます。
@@ -688,8 +696,15 @@ Stop Emission は残った粒子と軌跡を消さず、Clear／Play の再開�
 **Beam** は先頭と末尾を結ぶ2点の帯、**Lightning** はSeedに基づく点列を更新間隔ごとに生成します。
 制御点ごとに位置・色・幅を指定でき、合成モードも設定できます。Local Space の編集点はGameObject変換を受け、
 **setWorldPoints**／**setWorldEndpoints** の実行時APIで渡した点は常にワールド座標です。実行時点はScene／Prefabに保存されず、
-**clearRuntimePoints** で編集用の点列へ戻せます。Ribbon payload v1 に設定を保存し、GPU描画上限はScene全体で
-4,096本、65,536点です。透明モデルとの相互ソートは行いません。
+**clearRuntimePoints** で編集用の点列へ戻せます。Ribbon payload v2 に設定を保存し、GPU描画上限はScene全体で
+4,096本、65,536点です。Ribbon payload v1 も読み込めます。透明モデルとの相互ソートは行いません。
+**Texture** は帯全体に1枚を伸ばし、**UV Scroll** は再生中の毎秒のスクロール量です。
+**Width Along Length** と **Color Along Length** は先頭を0、末尾を1としたワールド空間の長さに沿う倍率で、
+制御点の幅・色と乗算されます。各カーブは最大32キーの線形補間で、空の場合は倍率1です。
+Ribbon／Beam／Lightning の設定変更は現在の帯に反映されます。UVスクロールは再生開始時にリセットされ、
+Pause 中は停止します。エディターの非再生中はスクロールしません。幅キーによる区間分割後の頂点数が
+描画上限を超えた場合はエラーになります。
+独立した Ribbon／Beam／Lightning は Particle Effect の Preview Seek とは連動しません。
 
 **Emission Rate Over Emitter Cycle** のキーはEmitter周期の正規化時刻に対する絶対発生率（個／秒）です。
 キー間は線形補間し、各シミュレーション区間でカーブを積分して発生数を求めるため、フレーム刻みに依存しにくく、
@@ -701,8 +716,8 @@ Loop境界を跨ぐ発生率も積分します。キーが空の場合は従来�
 **Reload Asset** は未保存の編集を破棄します。**Make Unique** は現在の設定から新しい GUID の
 未保存アセットを作成します。保存済みアセットを別のファイルにする場合は、参照先の整合性を保つため
 **Make Unique** で新規アセットを作ってから **Save Asset As...** で保存します。
-**Inline** を選択すると現在の設定を payload に保持してアセット参照を解除します。現行 payload v16 では
-Inline 設定もサポートされますが、これより古い payload version は読み込めません。
+**Inline** を選択すると現在の設定を payload に保持してアセット参照を解除します。payload v16／v17 は
+Inline 設定をサポートしますが、これより古い payload version は読み込めません。
 
 Scene／Prefab はアセットの GUID と正規化した絶対パスを保存するため、参照先アセットを先に保存してください。
 移動・削除、GUID 不一致、不正データは読み込みエラーになります。Play 開始時には未保存アセットも複製先から参照でき、Play 中の Inspector 編集は

@@ -1,5 +1,6 @@
 #include "Pch.h"
 #include "Graphics\Effects\ParticleRenderSubmission.h"
+#include "Assets\Effects\ParticleBandAppearanceSerialization.h"
 #include "Core\Logging\Logger.h"
 
 namespace Engine
@@ -53,6 +54,8 @@ namespace Engine
 		{
 			if (ribbon.points.size() < 2 || ribbon.points.size() > 256
 				|| !isParticleBlendModeValid(ribbon.blendMode)
+				|| !ParticleBandAppearanceData::isValid(ribbon.appearance)
+				|| !std::isfinite(ribbon.playbackTime) || ribbon.playbackTime < 0.0
 				|| ribbon.points.size() > MAX_RENDER_RIBBON_POINTS - ribbonPointCount)
 			{
 				LOG_ERROR("[ParticleEffect] Render submission contains invalid ribbon data.");
@@ -126,6 +129,11 @@ namespace Engine
 	{
 		const auto& window = emitter.emission;
 		const auto& settings = emitter.settings;
+		if (!ParticleBandAppearanceData::isValid(settings.trailAppearance))
+		{
+			LOG_ERROR("[ParticleEffect] GPU trail appearance is invalid.");
+			return false;
+		}
 		const bool spawning = window.maySpawn(settings) || emitter.motion.distance > 0.0f;
 		const bool meshShape = settings.shape == ParticleEmissionShape::MeshSurface
 			|| settings.shape == ParticleEmissionShape::MeshVertex
@@ -139,6 +147,7 @@ namespace Engine
 			|| !std::isfinite(emitter.settings.emissionRate) || emitter.settings.emissionRate < 0.0f
 			|| emitter.settings.emissionRate > 10000.0f
 			|| !std::isfinite(emitter.deltaTime) || emitter.deltaTime < 0.0f
+			|| !std::isfinite(emitter.playbackTime) || emitter.playbackTime < 0.0
 			|| emitter.deltaTime > 0.25f || !std::isfinite(window.activeTime)
 			|| window.activeTime < 0.0f || window.activeTime > emitter.deltaTime
 			|| !std::isfinite(window.delay) || window.delay < 0.0 || window.delay > 3600.0

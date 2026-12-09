@@ -1,5 +1,6 @@
 #include "Pch.h"
 #include "Graphics\DirectX12\Rendering\ParticleRenderer.h"
+#include "Assets\Effects\ParticleBandAppearanceSerialization.h"
 #include "Graphics\DirectX12\Diagnostics\GpuProfiler.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Device\Device.h"
@@ -29,6 +30,19 @@ namespace Engine
 		constexpr D3D12_RESOURCE_STATES GPU_DRAW_DATA_READ_STATE =
 			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 		constexpr float PARTICLE_PI = 3.14159265358979323846f;
+
+		Vector2 bandScrollPhase(const Vector2& speed, const double playbackTime) noexcept
+		{
+			const auto phase = [playbackTime](const float value)
+				{
+					if (value == 0.0f)
+						return 0.0f;
+					const double period = 1.0 / std::abs(static_cast<double>(value));
+					const double offset = std::fmod(playbackTime, period) * value;
+					return static_cast<float>(offset - std::floor(offset));
+				};
+			return Vector2(phase(speed.x), phase(speed.y));
+		}
 
 		bool isFinite(const Vector3& value) noexcept
 		{
@@ -107,8 +121,9 @@ namespace Engine
 			float velocityInheritance;
 			std::array<std::uint32_t, 4> emissionMesh;
 			std::array<std::uint32_t, 4> emissionMeshLayout;
+			std::array<std::uint32_t, 4> trailStyle;
 		};
-		static_assert(sizeof(GpuSimulationSettings) == 240);
+		static_assert(sizeof(GpuSimulationSettings) == 256);
 		struct GpuEmissionVertex
 		{
 			Vector3 position;
@@ -353,12 +368,13 @@ namespace Engine
 			return false;
 		}
 
-		static_assert(sizeof(QuadInstance) == 128 && offsetof(QuadInstance, geometryKind) == 12
+		static_assert(sizeof(QuadInstance) == 176 && offsetof(QuadInstance, geometryKind) == 12
 			&& offsetof(QuadInstance, rightOrEnd) == 16 && offsetof(QuadInstance, frameBlend) == 28
 			&& offsetof(QuadInstance, upOrStartSide) == 32 && offsetof(QuadInstance, endSide) == 44
 			&& offsetof(QuadInstance, uvOffset) == 56 && offsetof(QuadInstance, color) == 64
 			&& offsetof(QuadInstance, endColor) == 80 && offsetof(QuadInstance, uvBounds) == 96
-			&& offsetof(QuadInstance, nextUvBounds) == 112);
+			&& offsetof(QuadInstance, nextUvBounds) == 112 && offsetof(QuadInstance, bandRange) == 128
+			&& offsetof(QuadInstance, bandScroll) == 144 && offsetof(QuadInstance, widthOffset) == 152);
 		D3D12_ROOT_PARAMETER viewProjectionConstants{};
 		viewProjectionConstants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		viewProjectionConstants.Constants = { 0, 0, 16 };
@@ -387,8 +403,11 @@ namespace Engine
 		quadInstanceBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		quadInstanceBuffer.Descriptor.ShaderRegister = 7;
 		quadInstanceBuffer.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+		D3D12_ROOT_PARAMETER bandCurveBuffer{};
+		bandCurveBuffer.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		bandCurveBuffer.Descriptor.ShaderRegister = 18;
 		const std::array rootParameters{ viewProjectionConstants, appearanceConstants, depthConstants,
-			softConstants, distortionConstants, refractionConstants, quadInstanceBuffer };
+			softConstants, distortionConstants, refractionConstants, quadInstanceBuffer, bandCurveBuffer };
 		const DX12GraphicsPipelineConfig config{
 			.vertexShader = &vertexShader,
 			.pixelShader = &pixelShader,
@@ -477,7 +496,8 @@ namespace Engine
 			const auto uav = D3D12_ROOT_PARAMETER_TYPE_UAV;
 			const std::array sortRoots{ constants(11, 8), constants(10, 16),
 				rootDescriptor(srv, 6), rootDescriptor(srv, 8), rootDescriptor(srv, 12),
-				rootDescriptor(uav, 2), rootDescriptor(uav, 3), rootDescriptor(srv, 14) };
+				rootDescriptor(uav, 2), rootDescriptor(uav, 3), rootDescriptor(srv, 14),
+				rootDescriptor(srv, 17) };
 			if (!sortPipeline.initialize(*m_device->get(), sortShader, sortRoots))
 				return false;
 
@@ -486,7 +506,8 @@ namespace Engine
 				constants(10, 16), rootDescriptor(srv, 9, D3D12_SHADER_VISIBILITY_VERTEX),
 				constants(9, 4), rootDescriptor(srv, 11),
 				rootDescriptor(srv, 12), rootDescriptor(srv, 13), constants(12, 1),
-				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX), constants(1, 8) };
+				rootDescriptor(srv, 16, D3D12_SHADER_VISIBILITY_VERTEX), constants(1, 8),
+				rootDescriptor(srv, 17), rootDescriptor(srv, 18) };
 			DX12GraphicsPipelineConfig sortedConfig = config;
 			sortedConfig.vertexShader = &sortedVertexShader;
 			sortedConfig.pixelShader = &sortedPixelShader;
@@ -786,17 +807,19 @@ namespace Engine
 			return false;
 		}
 		m_batches.clear();
-		const auto appendBand = [this, sorted, texture = whiteInfo->srvIndex](const ParticleBlendMode blendMode, const float depth,
-			const QuadInstance& instance)
+		m_sortedStaging.trailKeys.clear();
+		const auto appendBand = [this, sorted, white = whiteInfo->srvIndex](const ParticleBlendMode blendMode,
+			const float depth, const std::uint32_t texture, const bool textured, const QuadInstance& instance)
 			{
-				constexpr std::uint32_t bandAppearance = 2;
+				const std::uint32_t bandAppearance = textured ? 1u : 2u;
 				if (m_batches.empty() || m_batches.back().blendMode != blendMode
+					|| m_batches.back().texture != texture || m_batches.back().appearance != bandAppearance
 					|| (sorted && m_batches.back().depth != depth))
 				{
 					m_batches.push_back({ .texture = texture, .blendMode = blendMode,
 						.appearance = bandAppearance, .firstInstance = static_cast<std::uint32_t>(m_quadInstances.size()),
 						.depth = depth });
-					m_batches.back().auxiliaryTextures.fill(texture);
+					m_batches.back().auxiliaryTextures.fill(white);
 				}
 				m_quadInstances.push_back(instance);
 				++m_batches.back().instanceCount;
@@ -808,9 +831,31 @@ namespace Engine
 			{
 				const ParticleRenderRibbon& ribbon = m_ribbons[draw.index];
 				const std::size_t segmentCount = ribbon.points.size() - 1;
-				if (segmentCount > MAX_QUAD_INSTANCES - m_quadInstances.size())
+				std::uint32_t texture = whiteInfo->srvIndex;
+				if (!resolveTexture(ribbon.appearance.texturePath, TextureColorSpace::SRGB, texture))
+					return false;
+				auto& keys = m_sortedStaging.trailKeys;
+				const auto widthOffset = static_cast<std::uint32_t>(keys.size());
+				for (const auto& key : ribbon.appearance.width)
+					keys.push_back({ Vector4(key.value, 0.0f, 0.0f, 0.0f), key.time });
+				const auto colorOffset = static_cast<std::uint32_t>(keys.size());
+				for (const auto& key : ribbon.appearance.color)
+					keys.push_back({ key.value, key.time });
+				const Vector2 scroll = bandScrollPhase(ribbon.appearance.uvScroll, ribbon.playbackTime);
+				const bool custom = !ParticleBandAppearanceData::isDefault(ribbon.appearance);
+				std::array<double, 256> lengths{};
+				for (std::size_t index = 1; index < ribbon.points.size(); ++index)
 				{
-					LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
+					const auto& a = ribbon.points[index - 1].position;
+					const auto& b = ribbon.points[index].position;
+					lengths[index] = lengths[index - 1] + std::hypot(
+						static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y,
+						static_cast<double>(b.z) - a.z);
+				}
+				const double totalLength = lengths[segmentCount];
+				if (!std::isfinite(totalLength))
+				{
+					LOG_ERROR("[ParticleEffect] Ribbon length is invalid.");
 					return false;
 				}
 				for (std::size_t index = 0; index < ribbon.points.size(); ++index)
@@ -837,12 +882,42 @@ namespace Engine
 					const auto& end = ribbon.points[segment + 1];
 					const auto& previous = ribbon.points[segment == 0 ? 0 : segment - 1];
 					const auto& next = ribbon.points[std::min(segment + 2, segmentCount)];
-					appendBand(ribbon.blendMode, draw.depth, { .origin = start.position, .geometryKind = QuadGeometryKind::Ribbon,
-						.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
-						.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
-						.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
-							normalizedCameraForward.z, 0.0f),
-						.nextUvBounds = Vector4(right.x, right.y, right.z, 0.0f) });
+					const double begin = custom && totalLength > 0.0 ? lengths[segment] / totalLength : 0.0;
+					const double endPosition = custom && totalLength > 0.0 ? lengths[segment + 1] / totalLength : 1.0;
+					double sectionStart = begin;
+					const auto appendSection = [&](const double sectionEnd)
+						{
+							if (m_quadInstances.size() >= MAX_QUAD_INSTANCES)
+								return false;
+							const double span = endPosition - begin;
+							const float t0 = span > 0.0 ? static_cast<float>((sectionStart - begin) / span) : 0.0f;
+							const float t1 = span > 0.0 ? static_cast<float>((sectionEnd - begin) / span) : 1.0f;
+							appendBand(ribbon.blendMode, draw.depth, texture, !ribbon.appearance.texturePath.empty(),
+								{ .origin = start.position, .geometryKind = QuadGeometryKind::Ribbon,
+									.rightOrEnd = end.position, .upOrStartSide = previous.position, .endSide = next.position,
+									.uvOffset = Vector2(start.width, end.width), .color = start.color, .endColor = end.color,
+									.uvBounds = Vector4(normalizedCameraForward.x, normalizedCameraForward.y,
+										normalizedCameraForward.z, 0.0f),
+									.nextUvBounds = Vector4(right.x, right.y, right.z, 0.0f),
+									.bandRange = Vector4(t0, t1, static_cast<float>(sectionStart), static_cast<float>(sectionEnd)),
+									.bandScroll = scroll, .widthOffset = widthOffset,
+									.widthCount = static_cast<std::uint32_t>(ribbon.appearance.width.size()),
+									.colorOffset = colorOffset,
+									.colorCount = static_cast<std::uint32_t>(ribbon.appearance.color.size()) });
+							sectionStart = sectionEnd;
+							return true;
+						};
+					for (const auto& key : ribbon.appearance.width)
+						if (key.time > begin && key.time < endPosition && !appendSection(key.time))
+						{
+							LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
+							return false;
+						}
+					if (!appendSection(endPosition))
+					{
+						LOG_ERROR("[ParticleEffect] Ribbon vertex budget of {} was exceeded.", MAX_RENDER_VERTICES);
+						return false;
+					}
 				}
 				++m_renderedRibbons;
 			}
@@ -1066,7 +1141,8 @@ namespace Engine
 						emissionMesh ? emissionMesh->vertexCount : 0u,
 						emissionMesh ? emissionMesh->triangleCount : 0u },
 					{ emissionMesh ? emissionMesh->matrixOffset : 0u, m_curveSnapshots[emitterIndex].poseOffset,
-						leaves, skinned ? 1u : 0u } };
+						leaves, skinned ? 1u : 0u },
+					{ m_curveSnapshots[emitterIndex].trailVersion, 0u, 0u, 0u } };
 				if (!settingsUpload.write(std::as_bytes(std::span(&gpuSettings, 1)), settingsOffset)
 					|| (trails.get() && !trails.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)))
 					return false;
@@ -1226,6 +1302,19 @@ namespace Engine
 		}
 		else
 		{
+			auto& keyUpload = m_sortedFrames[frameIndex].upload;
+			const auto keyBytes = std::as_bytes(std::span(m_sortedStaging.trailKeys));
+			D3D12_GPU_VIRTUAL_ADDRESS keyAddress = quadInstanceBuffer.getGpuVirtualAddress();
+			if (!keyBytes.empty())
+			{
+				const auto required = std::bit_ceil(static_cast<std::uint64_t>(keyBytes.size()));
+				if ((keyUpload.getSize() < required && (!keyUpload.finalize()
+					|| !keyUpload.initialize(*m_device->get(), *m_fence, required)))
+					|| !keyUpload.write(keyBytes))
+					return false;
+				keyAddress = keyUpload.getGpuVirtualAddress();
+				m_frameUsesSort[frameIndex] = true;
+			}
 			const DX12GraphicsPipeline* boundPipeline = nullptr;
 			for (const DrawBatch& batch : m_batches)
 			{
@@ -1238,6 +1327,7 @@ namespace Engine
 						return false;
 					native->SetGraphicsRoot32BitConstants(0, 16, &viewProjection._11, 0);
 					native->SetGraphicsRoot32BitConstants(2, 28, &depthConstants, 0);
+					native->SetGraphicsRootShaderResourceView(7, keyAddress);
 					boundPipeline = pipeline;
 				}
 				const std::uint32_t appearance = batch.appearance | (static_cast<std::uint32_t>(batch.blendMode) << 8)
@@ -1336,6 +1426,7 @@ namespace Engine
 		static_assert(sizeof(ParticleMaterial) == 32 && sizeof(ParticleEmitterDraw) == 176
 			&& offsetof(ParticleEmitterDraw, mesh) == 160
 			&& sizeof(MeshVertex) == 20 && sizeof(SortedFlipbookFrame) == 8);
+		static_assert(sizeof(SortedTrailStyle) == 32 && sizeof(SortedTrailKey) == 32);
 		auto& frame = m_sortedFrames[frameIndex];
 		auto& list = m_commandLists[frameIndex];
 		auto& native = *list.getForRecording();
@@ -1347,12 +1438,13 @@ namespace Engine
 					batch.appearance | (static_cast<std::uint32_t>(batch.blendMode) << 8) | (batch.textureFlags << 16),
 					batch.softDistance, batch.uvDistortion, batch.refractionPixels };
 			};
-		auto& [commands, materials, emitters, ranges, frames] = m_sortedStaging;
+		auto& [commands, materials, emitters, ranges, frames, trailStyles, trailKeys] = m_sortedStaging;
 		commands.clear();
 		materials.clear();
 		emitters.clear();
 		ranges.clear();
 		frames.clear();
+		trailStyles.clear();
 		auto count = static_cast<std::uint32_t>(m_batches.size());
 		try
 		{
@@ -1438,20 +1530,46 @@ namespace Engine
 					{ static_cast<std::uint32_t>(meshAddress), static_cast<std::uint32_t>(meshAddress >> 32),
 						mesh ? static_cast<std::uint32_t>(mesh->vertices.size()) : 0u, 0u } });
 				const auto* buffers = m_gpuEmitterStates.at(emitter.id)->buffers.get();
+				const auto firstStyle = static_cast<std::uint32_t>(trailStyles.size());
 				ranges.push_back({ buffers, valid ? settings.maxParticles : 0u, count,
 					static_cast<std::uint32_t>(materials.size()), count + (valid ? settings.maxParticles : 0u),
-					static_cast<std::uint32_t>(materials.size() + 1) });
+					static_cast<std::uint32_t>(materials.size() + 1), firstStyle });
 				materials.push_back(materialFor(batch));
 				count += ranges.back().count;
 				if (buffers->trails.get())
 				{
-					for (std::size_t mode = 0; mode < BLEND_MODE_COUNT; ++mode)
+					const auto& versions = m_gpuEmitterStates.at(emitter.id)->trailVersions;
+					const auto appendStyle = [&](const ParticleBandAppearance& style)
 					{
-						DrawBatch trailBatch{ .texture = white, .blendMode = static_cast<ParticleBlendMode>(mode),
-							.appearance = 2 };
-						trailBatch.auxiliaryTextures.fill(white);
-						materials.push_back(materialFor(trailBatch));
-					}
+						SortedTrailStyle gpuStyle{};
+						gpuStyle.uvOffset = bandScrollPhase(style.uvScroll, emitter.playbackTime);
+						gpuStyle.widthOffset = static_cast<std::uint32_t>(trailKeys.size());
+						gpuStyle.widthCount = static_cast<std::uint32_t>(style.width.size());
+						for (const auto& key : style.width)
+							trailKeys.push_back({ Vector4(key.value, 0.0f, 0.0f, 0.0f), key.time });
+						gpuStyle.colorOffset = static_cast<std::uint32_t>(trailKeys.size());
+						gpuStyle.colorCount = static_cast<std::uint32_t>(style.color.size());
+						for (const auto& key : style.color)
+							trailKeys.push_back({ key.value, key.time });
+						trailStyles.push_back(gpuStyle);
+						std::uint32_t texture = white;
+						if (!resolveTexture(style.texturePath, TextureColorSpace::SRGB, texture))
+							return false;
+						for (std::size_t mode = 0; mode < BLEND_MODE_COUNT; ++mode)
+						{
+							DrawBatch trailBatch{ .texture = texture, .blendMode = static_cast<ParticleBlendMode>(mode),
+								.appearance = style.texturePath.empty() ? 2u : 1u };
+							trailBatch.auxiliaryTextures.fill(white);
+							materials.push_back(materialFor(trailBatch));
+						}
+						return true;
+					};
+					const ParticleBandAppearance defaultStyle;
+					if (!appendStyle(defaultStyle))
+						return false;
+					for (const auto& version : versions)
+						if (!appendStyle(version.inUse ? version.appearance : defaultStyle))
+							return false;
 					count += settings.maxParticles * GPU_TRAIL_POINTS;
 				}
 			}
@@ -1475,11 +1593,15 @@ namespace Engine
 		const auto materialBytes = std::as_bytes(std::span(materials));
 		const auto emitterBytes = std::as_bytes(std::span(emitters));
 		const auto frameBytes = std::as_bytes(std::span(frames));
+		const auto trailStyleBytes = std::as_bytes(std::span(trailStyles));
+		const auto trailKeyBytes = std::as_bytes(std::span(trailKeys));
 		constexpr std::uint64_t materialsOffset = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		const auto align16 = [](const std::uint64_t bytes) { return (bytes + 15) & ~std::uint64_t{ 15 }; };
 		const auto emittersOffset = align16(materialsOffset + materialBytes.size());
 		const auto framesOffset = align16(emittersOffset + emitterBytes.size());
-		const auto commandsOffset = align16(framesOffset + frameBytes.size());
+		const auto trailStylesOffset = align16(framesOffset + frameBytes.size());
+		const auto trailKeysOffset = align16(trailStylesOffset + trailStyleBytes.size());
+		const auto commandsOffset = align16(trailKeysOffset + trailKeyBytes.size());
 		const auto uploadSize = std::bit_ceil(commandsOffset + commandBytes.size());
 		if (frame.upload.getSize() < uploadSize && (!frame.upload.finalize()
 			|| !frame.upload.initialize(device, *m_fence, uploadSize)))
@@ -1504,6 +1626,8 @@ namespace Engine
 			|| !frame.upload.write(materialBytes, materialsOffset)
 			|| (!emitterBytes.empty() && !frame.upload.write(emitterBytes, emittersOffset))
 			|| (!frameBytes.empty() && !frame.upload.write(frameBytes, framesOffset))
+			|| (!trailStyleBytes.empty() && !frame.upload.write(trailStyleBytes, trailStylesOffset))
+			|| (!trailKeyBytes.empty() && !frame.upload.write(trailKeyBytes, trailKeysOffset))
 			|| (!commandBytes.empty() && !frame.upload.write(commandBytes, commandsOffset)))
 			return false;
 		const auto uploadAddress = frame.upload.getGpuVirtualAddress();
@@ -1524,6 +1648,7 @@ namespace Engine
 		native.SetComputeRootUnorderedAccessView(5, frame.commands.get()->GetGPUVirtualAddress());
 		native.SetComputeRootUnorderedAccessView(6, frame.count.get()->GetGPUVirtualAddress());
 		native.SetComputeRootShaderResourceView(7, uploadAddress);
+		native.SetComputeRootShaderResourceView(8, trailStyleBytes.empty() ? uploadAddress : uploadAddress + trailStylesOffset);
 		const auto dispatch = [&](const std::array<std::uint32_t, 4>& parameters,
 			const std::array<std::uint32_t, 4>& geometry = {})
 			{
@@ -1561,7 +1686,8 @@ namespace Engine
 				native.SetComputeRootShaderResourceView(7, trailAddress);
 				dispatch({ 4, m_visibleGpuEmitters[index].get().settings.maxParticles * GPU_TRAIL_POINTS,
 					range.trailOffset, range.trailMaterial },
-					{ static_cast<std::uint32_t>(trailAddress), static_cast<std::uint32_t>(trailAddress >> 32), 0, 0 });
+					{ static_cast<std::uint32_t>(trailAddress), static_cast<std::uint32_t>(trailAddress >> 32),
+						range.trailStyle, 0 });
 			}
 		}
 		if (capacity > count)
@@ -1594,6 +1720,8 @@ namespace Engine
 			white, white, white, scene };
 		native.SetGraphicsRoot32BitConstants(10, static_cast<UINT>(appearanceConstants.size()),
 			appearanceConstants.data(), 0);
+		native.SetGraphicsRootShaderResourceView(11, trailStyleBytes.empty() ? uploadAddress : uploadAddress + trailStylesOffset);
+		native.SetGraphicsRootShaderResourceView(12, trailKeyBytes.empty() ? uploadAddress : uploadAddress + trailKeysOffset);
 		native.ExecuteIndirect(m_sortedSignatures[pipeline].Get(), capacity, frame.commands.get(), 0, frame.count.get(), 0);
 		m_frameUsesSort[frameIndex] = true;
 		m_batches.clear();
@@ -1728,6 +1856,66 @@ namespace Engine
 		return true;
 	}
 
+	bool ParticleRenderer::updateGpuTrailStyles(GpuEmitterState& state,
+		const ParticleGpuEmitterSubmission& emitter, const bool reset)
+	{
+		if (reset)
+			state.trailVersions.clear();
+		else
+			for (auto& version : state.trailVersions)
+			{
+				if (!version.inUse)
+					continue;
+				if (version.remainingLifetime <= 0.0)
+				{
+					version = {};
+					continue;
+				}
+				const double rounding = static_cast<double>(version.maximumLifetime)
+					* (static_cast<double>(std::numeric_limits<float>::epsilon()) * 0.5);
+				version.remainingLifetime -= std::max(0.0, static_cast<double>(emitter.deltaTime) - rounding);
+			}
+		state.birthTrailVersion = 0;
+		const auto& appearance = emitter.settings.trailAppearance;
+		if (!emitter.settings.trailEnabled || ParticleBandAppearanceData::isDefault(appearance)
+			|| (!emitter.emission.maySpawn(emitter.settings) && emitter.motion.distance <= 0.0f))
+			return true;
+		const auto sameAppearance = [&](const GpuEmitterState::TrailVersion& candidate)
+			{
+				const auto& other = candidate.appearance;
+				return candidate.inUse && appearance.texturePath == other.texturePath
+					&& appearance.uvScroll.x == other.uvScroll.x && appearance.uvScroll.y == other.uvScroll.y
+					&& appearance.width.size() == other.width.size() && appearance.color.size() == other.color.size()
+					&& std::equal(appearance.width.begin(), appearance.width.end(), other.width.begin(),
+						[](const auto& a, const auto& b) { return a.time == b.time && a.value == b.value; })
+					&& std::equal(appearance.color.begin(), appearance.color.end(), other.color.begin(),
+						[](const auto& a, const auto& b)
+						{
+							return a.time == b.time && a.value.x == b.value.x && a.value.y == b.value.y
+								&& a.value.z == b.value.z && a.value.w == b.value.w;
+						});
+			};
+		auto version = std::find_if(state.trailVersions.begin(), state.trailVersions.end(), sameAppearance);
+		if (version == state.trailVersions.end())
+		{
+			version = std::find_if(state.trailVersions.begin(), state.trailVersions.end(),
+				[](const auto& candidate) { return !candidate.inUse; });
+			if (version == state.trailVersions.end())
+			{
+				state.trailVersions.emplace_back();
+				version = std::prev(state.trailVersions.end());
+			}
+			version->appearance = appearance;
+			version->inUse = true;
+		}
+		state.birthTrailVersion = 1u + static_cast<std::uint32_t>(version - state.trailVersions.begin());
+		const float lifetime = std::nextafter(emitter.settings.lifetimeMax + emitter.settings.trailLifetime,
+			(std::numeric_limits<float>::infinity)());
+		version->remainingLifetime = std::max(version->remainingLifetime, static_cast<double>(lifetime));
+		version->maximumLifetime = std::max(version->maximumLifetime, lifetime);
+		return true;
+	}
+
 	bool ParticleRenderer::prepareGpuCurves(const std::uint32_t frameIndex)
 	{
 		auto& upload = m_gpuCurveSettings[frameIndex];
@@ -1749,7 +1937,8 @@ namespace Engine
 						limit = emitter.settings.maxParticles;
 						needsClear = true;
 					}
-					if (!updateGpuCurves(state, emitter, needsClear || emitter.clear))
+					if (!updateGpuCurves(state, emitter, needsClear || emitter.clear)
+						|| !updateGpuTrailStyles(state, emitter, needsClear || emitter.clear))
 					{
 						LOG_ERROR("[ParticleEffect] GPU lifetime curves exceeded the supported key or set limit.");
 						return false;
@@ -1770,7 +1959,8 @@ namespace Engine
 					m_curveSnapshotWords.insert(m_curveSnapshotWords.end(),
 						state.packedCurves.begin(), state.packedCurves.end());
 					m_curveSnapshots.push_back({ firstWord, state.packedCurves.size(),
-						size == 0 ? 0 : bytes, state.birthCurveVersion, static_cast<std::uint32_t>(baseSize) });
+						size == 0 ? 0 : bytes, state.birthCurveVersion, static_cast<std::uint32_t>(baseSize),
+						state.birthTrailVersion });
 					bytes += (size + 15) & ~std::uint64_t{ 15 };
 				}
 			}

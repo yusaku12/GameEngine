@@ -857,6 +857,9 @@
     <ClInclude Include="Generated\FlatBuffers\ParticleEffectComponent_generated.h">
       <Filter>Generated\FlatBuffers</Filter>
     </ClInclude>
+    <ClInclude Include="Generated\FlatBuffers\ParticleBandAppearance_generated.h">
+      <Filter>Generated\FlatBuffers</Filter>
+    </ClInclude>
     <ClInclude Include="Generated\FlatBuffers\ParticleRibbonComponent_generated.h">
       <Filter>Generated\FlatBuffers</Filter>
     </ClInclude>
@@ -1112,6 +1115,9 @@
     <ClInclude Include="Source\Assets\Effects\ParticleEffectAsset.h">
       <Filter>Source\Assets</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Assets\Effects\ParticleBandAppearanceSerialization.h">
+      <Filter>Source\Assets</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Assets\Effects\ParticleEffectAssetManager.h">
       <Filter>Source\Assets</Filter>
     </ClInclude>
@@ -1302,6 +1308,9 @@
       <Filter>Source\Editor\StateMachine</Filter>
     </ClInclude>
     <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h">
+      <Filter>Source\Editor\Effects</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Effects\ParticleCurveEditor.h">
       <Filter>Source\Editor\Effects</Filter>
     </ClInclude>
     <ClInclude Include="Source\Editor\ImGui\ImGuiSystem.h">
@@ -1710,6 +1719,9 @@
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\ParticleEffectComponent.fbs">
+      <Filter>Schemas\FlatBuffers</Filter>
+    </None>
+    <None Include="Schemas\FlatBuffers\ParticleBandAppearance.fbs">
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\ParticleRibbonComponent.fbs">

@@ -38,6 +38,8 @@ namespace Engine
 	{
 		std::vector<ParticleRenderRibbonPoint> points;
 		ParticleBlendMode blendMode = ParticleBlendMode::Alpha;
+		ParticleBandAppearance appearance;
+		double playbackTime = 0.0;
 	};
 
 	/** @brief Playback window for the GPU scheduler; times are in simulation seconds. */
@@ -78,6 +80,7 @@ namespace Engine
 		std::shared_ptr<const SkinningPaletteSnapshot> emissionPose; //!< Pose sampled for this update.
 		Matrix worldMatrix = Matrix::Identity;
 		float deltaTime = 0.0f;
+		double playbackTime = 0.0; //!< Emitter simulation time excluding prewarm.
 		ParticleGpuEmissionWindow emission;
 		ParticleGpuEmitterMotion motion;
 		std::uint32_t spawnSeed = 1;

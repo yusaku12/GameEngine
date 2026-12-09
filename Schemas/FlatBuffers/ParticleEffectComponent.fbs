@@ -1,4 +1,5 @@
 include "Common.fbs";
+include "ParticleBandAppearance.fbs";
 namespace Engine.Serialization;
 
 struct ParticleBurst {
@@ -135,6 +136,7 @@ table ParticleEffectComponentPayload {
     simulation_backend:ubyte = 0;
     cone_height:float = 1;
     emission_mesh_path:string;
+    trail_appearance:ParticleBandAppearance;
 }
 
 root_type ParticleEffectComponentPayload;
