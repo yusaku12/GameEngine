@@ -27,7 +27,7 @@ namespace Engine
 		constexpr float SIMULATION_STEP = 1.0f / 60.0f;
 		constexpr float MAX_PARTICLE_LIFETIME = 3600.0f;
 		constexpr float MAX_TRAIL_LIFETIME = 60.0f;
-		constexpr std::uint32_t MAX_PARTICLES = 4096;
+		constexpr std::uint32_t MAX_PARTICLES = 8192;
 		constexpr std::uint8_t LEGACY_GPU_BACKEND = 1;
 		constexpr std::size_t MAX_BURSTS = 32;
 		constexpr std::size_t MAX_CURVE_KEYS = 32;

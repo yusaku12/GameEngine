@@ -79,8 +79,8 @@ cbuffer GpuSimulationSettings : register(b13)
     uint4 emissionMeshLayout; // node matrix offset, pose offset, tree leaf count, skinned
 };
 
-static const uint trailPointCapacity = 16;
-static const float gpuParticleSlotLimit = 65536.0f; // MAX_RENDER_GPU_PARTICLES
+static const uint trailPointCapacity = 32;
+static const float gpuParticleSlotLimit = 131072.0f; // MAX_RENDER_GPU_PARTICLES
 static const uint trailPointBytes = 32;
 static const uint trailHeaderBytes = 32;
 static const uint trailStride = trailHeaderBytes + (trailPointCapacity + 1) * trailPointBytes;
@@ -302,7 +302,7 @@ void ageTrailsAndBuildFreeList(uint lane)
     const uint begin = lane * chunk;
     const uint end = min(begin + chunk, capacity);
     const bool reset = simulationHeader.y != 0 || (simulationFlags.w & trailReset) != 0;
-    uint2 freeMask = 0;
+    uint4 freeMask = 0;
     for (uint index = begin; index < end; ++index)
     {
         const uint base = index * trailStride;
@@ -320,7 +320,8 @@ void ageTrailsAndBuildFreeList(uint lane)
         simulationTrails.Store<GpuTrailHeader>(base, header);
     }
 
-    const uint freeCount = countbits(freeMask.x) + countbits(freeMask.y);
+    const uint freeCount = countbits(freeMask.x) + countbits(freeMask.y)
+        + countbits(freeMask.z) + countbits(freeMask.w);
     trailPrefix[lane] = freeCount;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
@@ -332,7 +333,7 @@ void ageTrailsAndBuildFreeList(uint lane)
         GroupMemoryBarrierWithGroupSync();
     }
     uint destination = trailPrefix[lane] - freeCount;
-    for (uint word = 0; word < 2; ++word)
+    for (uint word = 0; word < 4; ++word)
     {
         uint mask = freeMask[word];
         while (mask != 0)
@@ -882,15 +883,15 @@ void csCompact(uint lane : SV_GroupIndex)
     const uint chunkSize = (compactParticleLimit + 127u) / 128u;
     const uint begin = lane * chunkSize;
     const uint end = min(begin + chunkSize, compactParticleLimit);
-    uint aliveMask = 0u;
+    uint2 aliveMask = 0u;
     for (uint slot = begin; slot < end; ++slot)
     {
         const GpuParticleState particle = gpuParticles[slot];
         if (particle.positionAge.w >= 0.0f && particle.velocityLifetime.w > 0.0f)
-            aliveMask |= 1u << (slot - begin);
+            aliveMask[(slot - begin) / 32u] |= 1u << ((slot - begin) % 32u);
     }
 
-    const uint alive = countbits(aliveMask);
+    const uint alive = countbits(aliveMask.x) + countbits(aliveMask.y);
     compactPrefix[lane] = alive;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
@@ -903,12 +904,16 @@ void csCompact(uint lane : SV_GroupIndex)
     }
 
     uint destination = compactPrefix[lane] - alive;
-    while (aliveMask != 0u)
+    for (uint word = 0; word < 2; ++word)
     {
-        const uint slot = begin + (uint)firstbitlow(aliveMask);
-        compactOutput.Store(drawArgumentBytes + destination * 4u, slot);
-        ++destination;
-        aliveMask &= aliveMask - 1u;
+        uint mask = aliveMask[word];
+        while (mask != 0u)
+        {
+            const uint slot = begin + word * 32u + (uint)firstbitlow(mask);
+            compactOutput.Store(drawArgumentBytes + destination * 4u, slot);
+            ++destination;
+            mask &= mask - 1u;
+        }
     }
     if (lane == 127u)
         compactOutput.Store4(0u, uint4(6u, compactPrefix[lane], 0u, 0u));
@@ -1164,7 +1169,7 @@ ByteAddressBuffer particleMeshGeometry : register(t16);
 cbuffer ParticleSortConstants : register(b11)
 {
     uint4 sortParameters; // mode, count, offset/stride, material/span
-    uint4 sortGeometry;   // GPU address in xy, emitter in z
+    uint4 sortGeometry;   // GPU address in xy, emitter in z, dispatch base in w
 };
 RWStructuredBuffer<ParticleCommand> particleCommands : register(u2);
 RWByteAddressBuffer particleCommandCount : register(u3);
@@ -1229,6 +1234,7 @@ bool fartherFirst(ParticleCommand a, ParticleCommand b)
 [numthreads(128, 1, 1)]
 void csSortParticles(uint index : SV_DispatchThreadID)
 {
+    index += sortGeometry.w;
     if (index >= sortParameters.y)
         return;
     if (sortParameters.x == 0)

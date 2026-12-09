@@ -16,17 +16,15 @@ namespace Engine
 {
 	namespace
 	{
-		constexpr std::uint32_t MAX_GPU_PARTICLES = 4096;
-		constexpr std::uint32_t GPU_TRAIL_POINTS = 16;
+		constexpr std::uint32_t MAX_GPU_PARTICLES = 8192;
+		constexpr std::uint32_t GPU_TRAIL_POINTS = 32;
 		constexpr std::uint32_t GPU_TRAIL_STRIDE = 32 + (GPU_TRAIL_POINTS + 1) * 32;
 		constexpr std::uint32_t GPU_CURVE_SETS = 4;
 		// Each set starts with a smooth flag and ten (key offset, count) descriptors.
 		constexpr std::uint32_t GPU_CURVE_SET_WORDS = 11;
 		constexpr std::uint32_t GPU_CURVE_TRACK_KEYS = 32;
-		// csCompact uses one group of 128 lanes with up to 32 slots per lane.
-		static_assert(MAX_GPU_PARTICLES <= 128 * 32);
-		// The Trail free-list pass has 64 lanes and uses two masks of 32 slots per lane.
-		static_assert(MAX_GPU_PARTICLES <= 64 * 64);
+		static_assert(MAX_GPU_PARTICLES <= 128 * 64);
+		static_assert(MAX_GPU_PARTICLES <= 64 * 128);
 		static_assert(sizeof(D3D12_DRAW_ARGUMENTS) == 16);
 		constexpr D3D12_RESOURCE_STATES GPU_DRAW_DATA_READ_STATE =
 			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
@@ -1525,8 +1523,16 @@ namespace Engine
 			const std::array<std::uint32_t, 4>& geometry = {})
 			{
 				native.SetComputeRoot32BitConstants(0, 4, parameters.data(), 0);
-				native.SetComputeRoot32BitConstants(0, 4, geometry.data(), 4);
-				native.Dispatch((parameters[1] + sortThreads - 1) / sortThreads, 1, 1);
+				constexpr std::uint32_t maxThreads = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION * sortThreads;
+				for (std::uint32_t first = 0; first < parameters[1];)
+				{
+					const auto threads = std::min(parameters[1] - first, maxThreads);
+					auto dispatchGeometry = geometry;
+					dispatchGeometry[3] = first;
+					native.SetComputeRoot32BitConstants(0, 4, dispatchGeometry.data(), 4);
+					native.Dispatch((threads + sortThreads - 1) / sortThreads, 1, 1);
+					first += threads;
+				}
 			};
 		const auto orderCommandWrites = [&]()
 			{

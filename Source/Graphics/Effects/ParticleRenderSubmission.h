@@ -110,7 +110,7 @@ namespace Engine
 	public:
 		static constexpr std::size_t MAX_RENDER_RIBBONS = 4096;
 		static constexpr std::size_t MAX_RENDER_RIBBON_POINTS = 65536;
-		static constexpr std::size_t MAX_RENDER_GPU_PARTICLES = 65536;
+		static constexpr std::size_t MAX_RENDER_GPU_PARTICLES = 131072;
 		static constexpr std::size_t MAX_PENDING_GPU_UPDATES = 4096; //!< Queue-wide update limit.
 
 		static ParticleRenderSubmissionQueue& instance() noexcept;
