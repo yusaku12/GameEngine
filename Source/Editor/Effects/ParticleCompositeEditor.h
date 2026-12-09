@@ -3,7 +3,6 @@
 #include "Assets\Effects\ParticleEffectAsset.h"
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace Engine
 {
@@ -27,9 +26,6 @@ namespace Engine
 
 		/** @brief Returns the asset associated with the current selection. */
 		ParticleEffectAssetHandle asset() const noexcept { return m_handle; }
-
-		/** @brief Returns the most recent validation or publication message. */
-		std::string_view status() const noexcept { return m_status; }
 
 	private:
 		enum class Drag { None, Node, TimelineStart, TimelineEnd, TimelineBody };
