@@ -556,6 +556,17 @@ namespace Engine
 		return true;
 	}
 
+	bool DX12Renderer::prepareTerrainModel(const ModelHandle model,
+		const std::shared_ptr<const TerrainGpuMeshData>& gpuMesh)
+	{
+		if (!m_modelGpuCache.getOrCreate(model, {}, gpuMesh))
+		{
+			LOG_ERROR("[Renderer] Failed to prepare terrain model {}:{}.", model.index, model.generation);
+			return false;
+		}
+		return true;
+	}
+
 	bool DX12Renderer::finalize()
 	{
 		TerrainGenerationQueue::instance().shutdown();

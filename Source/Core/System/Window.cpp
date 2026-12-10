@@ -73,6 +73,9 @@ namespace Engine
 	int Window::run()
 	{
 		MSG msg = {};
+		const TerrainModelPreparer prepareTerrainModel = [this](const ModelHandle handle,
+			const std::shared_ptr<const TerrainGpuMeshData>& gpu)
+			{ return m_renderer.prepareTerrainModel(handle, gpu); };
 
 		while (WM_QUIT != msg.message && !m_frameFailed)
 		{
@@ -84,7 +87,7 @@ namespace Engine
 			else
 			{
 				runThreadedFrame();
-				TerrainGenerationQueue::instance().applyCompleted();
+				TerrainGenerationQueue::instance().applyCompleted(prepareTerrainModel);
 				MainThreadDispatcher::instance().dispatchPending();
 				updateTitleBar();
 			}

@@ -2161,6 +2161,9 @@ GPU の処理と fence 待機は呼び出し元の段階に含まれます。Rea
 fence 待機と CPU コピーの合計で、段階時間の内数です。GPU timestamp ではなく、CPU と GPU の
 処理時間を分離するものではありません。中止／失敗時は完了した readback と実行済み段階のみを表示します。
 GPU noise と mesh を連結する場合、両者の座標準備・GPU 処理・readback は Mesh 段階に含まれます。
+Render model preparation はバックグラウンド結果の適用前に行う、Renderer の model cache 作成と
+頂点／index upload の CPU 経過時間で、Apply 時間の内数です。GPU timestamp や GPU 実行完了時間では
+ありません。同期 API と headless 適用は対象外です。
 別途表示する GPU noise／mesh／vegetation は、それぞれ compute queue の timestamp 差です。
 noise は dispatch と、連結時の resource transition を含み、mesh と vegetation は dispatch を計測します。
 同一 build 中の再生成や複数植生レイヤーは各項目に合算します。GPU queue の待ち時間、
@@ -2175,14 +2178,18 @@ mesh buffer は生成された buffer の論理サイズであり、複数チャ
 必要な PhysX shape がすべて準備できた時点で同じ世代を一括適用します。それまでは描画、
 クエリ、物理、保存に前の適用済み世代を使い、失敗・キャンセル時は前の世代を保持します。
 これは移行先の設計方針であり、現在の CPU 正準データと readback 経路を変更するものではありません。
-初回 upload、描画準備、総メモリの計測はまだ含まれません。
+material／texture や各 frame の描画準備、総メモリの計測はまだ含まれません。
 既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
 
 ゲーム／描画／physics の処理をすべて join した後、`Window::run` は
 `TerrainGenerationQueue::applyCompleted()` を呼び出します。Worker の完了を待つことはなく、
 1フレームで適用を試みる準備済み Terrain 結果は**最大1件**です。新しい heightmap、ジオメトリ、
 マテリアル、チャンク／LOD 設定、noise recipe をまとめて確定する前に、resource 登録と
-PhysX shape 置換を staging します。無効入力、デコード／cook の失敗、backend の失敗時は、
+PhysX shape 置換を staging します。通常の Window 実行では Renderer の terrain model cache も
+確定前に準備し、失敗した場合は旧地形を保持します。material／texture と植生モデルの GPU 準備は
+まだ遅延実行され、同期 API の適用もこの事前準備の対象外です。独自の GPU 対応 headless caller が
+バックグラウンド結果を適用する場合は、`applyCompleted` に model preparation callback が必要です。
+無効入力、デコード／cook の失敗、backend の失敗時は、
 以前の適用済み Terrain を維持して診断を出力します。Build 中に TerrainCollider の有無が変わった場合は
 結果を明示的に拒否します。現在の構成で再度要求してください。メインスレッドで予期せず recook することはありません。
 

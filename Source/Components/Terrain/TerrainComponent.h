@@ -219,7 +219,8 @@ namespace Engine
 			const TerrainChunkSettings& chunks, const TerrainLodSettings& lod, const TerrainVegetationSettings& vegetation);
 		TerrainBuildRequest makeBuildRequest() const;
 		bool queueBuild(TerrainBuildRequest request);
-		bool applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts = nullptr);
+		bool applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts = nullptr,
+			const TerrainModelPreparer* prepareModel = nullptr);
 		void drawMaterialInspector();
 		void requestLayerTexture(std::size_t layer, std::size_t texture);
 		void drawVegetationInspector();

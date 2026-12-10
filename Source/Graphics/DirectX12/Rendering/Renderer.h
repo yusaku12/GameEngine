@@ -112,6 +112,15 @@ namespace Engine
 		bool render();
 
 		/**
+		 * @brief Prepares terrain geometry in the model cache before a background result is applied.
+		 * @param model Registered replacement model.
+		 * @param gpuMesh Optional GPU-generated terrain geometry; null uploads the CPU model.
+		 * @return True when the model resource was prepared.
+		 * @thread_safety Call only at a frame barrier after render work has joined.
+		 */
+		bool prepareTerrainModel(ModelHandle model, const std::shared_ptr<const TerrainGpuMeshData>& gpuMesh);
+
+		/**
 		 * @brief GPU 完了を確認して SwapChain の Back Buffer をリサイズする
 		 * @param width 新しい Back Buffer 幅
 		 * @param height 新しい Back Buffer 高さ

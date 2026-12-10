@@ -6,10 +6,14 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include "Assets\Model\ModelTypes.h"
 #include "Terrain\Generation\TerrainBuild.h"
 
 namespace Engine
 {
+	/** @brief Prepares a registered terrain model for rendering at a frame barrier. */
+	using TerrainModelPreparer = std::function<bool(ModelHandle, const std::shared_ptr<const TerrainGpuMeshData>&)>;
+
 	/** @brief Gets the UI name of a generation stage. */
 	const char* terrainGenerationStageName(TerrainGenerationStage stage) noexcept;
 	/** @brief Read-only generation telemetry. Times are CPU wall milliseconds, not a frame-time guarantee. */
@@ -18,6 +22,7 @@ namespace Engine
 		TerrainGenerationStage stage = TerrainGenerationStage::Idle;
 		double buildMilliseconds = 0;
 		double applyMilliseconds = 0;
+		std::optional<double> renderPreparationMilliseconds;
 		std::uint32_t workerThread = 0;
 		std::uint32_t applyThread = 0;
 		std::optional<TerrainBuildMetrics> buildMetrics;
@@ -45,10 +50,11 @@ namespace Engine
 		friend class TerrainGenerationQueue;
 		std::optional<TerrainBuildRequest> m_request;
 		std::unique_ptr<TerrainBuildResult> m_result;
-		std::function<bool(TerrainBuildResult&&)> m_apply;
+		std::function<bool(TerrainBuildResult&&, const TerrainModelPreparer&)> m_apply;
 		std::atomic<bool> m_cancelled{ false }, m_ready{ false };
 		std::atomic<TerrainGenerationStage> m_stage{ TerrainGenerationStage::Queued };
 		double m_buildMilliseconds = 0, m_applyMilliseconds = 0;
+		std::optional<double> m_renderPreparationMilliseconds;
 		std::uint32_t m_workerThread = 0, m_applyThread = 0;
 		TerrainBuildMetrics m_buildMetrics;
 	};
@@ -73,8 +79,20 @@ namespace Engine
 		 */
 		std::shared_ptr<TerrainGenerationTask> submit(TerrainBuildRequest request,
 			std::function<bool(TerrainBuildResult&&)> apply);
-		/** @brief Applies at most one live result without waiting. Call only after game/render/physics work has joined. */
-		void applyCompleted();
+		/**
+		 * @brief Queues a build whose completion callback can prepare the model before committing it.
+		 * @param request Validated/resolved input snapshot.
+		 * @param apply Owner-thread callback receiving the frame barrier's model preparer.
+		 * @return Cancellable task, or null on logged failure.
+		 */
+		std::shared_ptr<TerrainGenerationTask> submitPrepared(TerrainBuildRequest request,
+			std::function<bool(TerrainBuildResult&&, const TerrainModelPreparer&)> apply);
+		/**
+		 * @brief Applies at most one live result after game/render/physics work has joined.
+		 * @param prepareModel Renderer model-cache preparation at the frame barrier; empty for headless use.
+		 * @details The preparation callback may perform CPU allocation and upload; it does not wait for worker work.
+		 */
+		void applyCompleted(const TerrainModelPreparer& prepareModel = {});
 		/** @brief Cancels, joins and releases all work before PhysicsSystem shutdown; may be restarted by submit. */
 		void shutdown();
 	private:

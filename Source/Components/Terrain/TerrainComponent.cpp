@@ -192,11 +192,12 @@ namespace Engine
 			return false;
 		const DraftSettings drafts{ m_editSettings, m_editMaterialSettings, m_editChunkSettings, m_editLodSettings,
 			m_editNoiseSettings, m_editErosionSettings, m_editVegetationSettings };
-		auto task = TerrainGenerationQueue::instance().submit(std::move(request), [this, drafts](TerrainBuildResult&& result)
+		auto task = TerrainGenerationQueue::instance().submitPrepared(std::move(request),
+			[this, drafts](TerrainBuildResult&& result, const TerrainModelPreparer& prepareModel)
 			{
 				std::string success = "Background terrain applied.";
 				std::string failure = "Background apply failed; previous terrain preserved. See log.";
-				const bool applied = applyBuild(std::move(result), &drafts);
+				const bool applied = applyBuild(std::move(result), &drafts, &prepareModel);
 				m_status = applied ? std::move(success) : std::move(failure);
 				return applied;
 			});
@@ -416,7 +417,8 @@ namespace Engine
 		return true;
 	}
 
-	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts)
+	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts,
+		const TerrainModelPreparer* prepareModel)
 	{
 		auto& request = result.applied;
 		auto* collider = getGameObject() ? getGameObject()->getComponent<TerrainColliderComponent>() : nullptr;
@@ -497,6 +499,19 @@ namespace Engine
 			if (!pending.material.isValid())
 			{
 				LOG_ERROR("[Terrain] Cannot register generated terrain material.");
+				return false;
+			}
+		}
+		if (prepareModel)
+		{
+			if (!*prepareModel && TerrainGpuMesh::instance().isInitialized())
+			{
+				LOG_ERROR("[Terrain] A renderer preparation callback is required for GPU-backed background builds.");
+				return false;
+			}
+			if (*prepareModel && !(*prepareModel)(pending.model, useGpuMesh ? result.gpuMesh : nullptr))
+			{
+				LOG_ERROR("[Terrain] Renderer model preparation failed; previous terrain is preserved.");
 				return false;
 			}
 		}
@@ -1185,6 +1200,8 @@ namespace Engine
 		}
 		if (generation.buildMilliseconds > 0)
 			ImGui::Text("Build: %.2f ms  Apply: %.2f ms", generation.buildMilliseconds, generation.applyMilliseconds);
+		if (generation.renderPreparationMilliseconds)
+			ImGui::Text("Render model preparation (CPU): %.2f ms", *generation.renderPreparationMilliseconds);
 		if (generation.buildMetrics && ImGui::TreeNode("Terrain build metrics"))
 		{
 			const auto& metrics = *generation.buildMetrics;
