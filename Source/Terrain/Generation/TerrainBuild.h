@@ -20,6 +20,7 @@ namespace Engine
 {
 	class PhysicsMeshAsset;
 	struct TerrainGpuMeshData;
+	struct TerrainGpuHeightData;
 
 	/** @brief Background request source; all settings are captured when requested. */
 	enum class TerrainBuildSource { Heightmap, Noise, Flat, Image };
@@ -66,6 +67,8 @@ namespace Engine
 	{
 		TerrainBuildSource source = TerrainBuildSource::Heightmap;
 		Heightmap heightmap;
+		/** @brief Optional GPU copy of this exact heightmap and mesh height transform for reuse. */
+		std::shared_ptr<const TerrainGpuHeightData> gpuHeights;
 		TerrainNoiseSettings noise;
 		bool gpuNoise = false;
 		TerrainErosionSettings erosion;

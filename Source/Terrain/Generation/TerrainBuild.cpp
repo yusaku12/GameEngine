@@ -120,7 +120,7 @@ namespace Engine
 					stage->store(value, std::memory_order_relaxed);
 				return true;
 			};
-		std::shared_ptr<const TerrainGpuNoiseData> gpuNoise;
+		std::shared_ptr<const TerrainGpuHeightData> gpuNoise;
 		const bool useGpuMesh = TerrainGpuMesh::instance().isInitialized();
 		const bool chainedGpuNoise = request.source == TerrainBuildSource::Noise && request.gpuNoise
 			&& !request.applyErosion && useGpuMesh;
@@ -178,7 +178,7 @@ namespace Engine
 						metrics ? &metrics->gpu : nullptr)
 					: !TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
 					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
-					gpuNoise.get()))
+					request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get())))
 					return false;
 			}
 			else if (!buildTerrainModel(request.heightmap, request.mesh, prepared.model))
@@ -267,7 +267,8 @@ namespace Engine
 					const auto& layer = request.vegetation.layers[index];
 					if (layer.enabled && !TerrainGpuMesh::instance().generateVegetationCandidates(
 						request.heightmap, request.mesh, layer, candidates[index], cancelled,
-						metrics ? &metrics->gpu : nullptr))
+						metrics ? &metrics->gpu : nullptr,
+						prepared.gpuMesh ? prepared.gpuMesh->heights : nullptr))
 						return false;
 				}
 				if (!buildTerrainVegetationFromCandidates(

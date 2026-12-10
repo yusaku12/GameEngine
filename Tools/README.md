@@ -2174,10 +2174,16 @@ mesh buffer は生成された buffer の論理サイズであり、複数チャ
 あります。これらには allocation overhead、一時領域、旧地形、PhysX、植生、texture は含まれず、
 総 RAM／VRAM 使用量でもピーク値でもありません。同期 API の build は対象外です。
 
-将来の GPU 移行では GPU の高さを正準とし、新しい描画リソース、CPU の高さ snapshot、
-必要な PhysX shape がすべて準備できた時点で同じ世代を一括適用します。それまでは描画、
-クエリ、物理、保存に前の適用済み世代を使い、失敗・キャンセル時は前の世代を保持します。
-これは移行先の設計方針であり、現在の CPU 正準データと readback 経路を変更するものではありません。
+GPU mesh の生成時は入力の高さ buffer を保持し、同じ高さと高さ変換を使う material／chunk／LOD／
+植生の再構築、および植生候補の GPU 生成に再利用します。GPU noise 以外の入力は最初に CPU から
+upload します。CPU snapshot と一致しない buffer は拒否します。高さ buffer の保持量は上記の
+Generated GPU mesh buffer には含まれません。
+
+将来の GPU 移行では GPU の高さを正準とし、CPU snapshot と PhysX の準備を待たずに描画を先行する
+方針です。その間、CPU クエリ・保存・物理は旧世代を参照します。**描画先行はまだ未実装**であり、
+現在は高さと頂点／index の readback および CPU 側の準備を待ってから、各世代を一括適用します。
+現在保持する GPU 高さ buffer は不変の再利用用コピーであり、GPU 上での侵食・編集更新や正準化は
+まだ行っていません。
 material／texture や各 frame の描画準備、総メモリの計測はまだ含まれません。
 既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
 

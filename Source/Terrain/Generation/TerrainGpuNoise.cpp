@@ -123,7 +123,7 @@ namespace Engine
 
 	bool TerrainGpuNoise::generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled,
 		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
-		const TerrainMeshSettings* mesh, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination)
+		const TerrainMeshSettings* mesh, std::shared_ptr<const TerrainGpuHeightData>* gpuDestination)
 	{
 		if (!validateTerrainNoiseSettings(settings) || (mesh && !validateTerrainMeshSettings(*mesh)))
 			return false;
@@ -240,7 +240,7 @@ namespace Engine
 		if (gpuDestination)
 		{
 			if (matches)
-				*gpuDestination = std::make_shared<TerrainGpuNoiseData>(
+				*gpuDestination = std::make_shared<TerrainGpuHeightData>(
 					m_output, settings.width, settings.height, mesh->heightScale, mesh->heightOffset, std::move(heights));
 			else
 			{
@@ -273,20 +273,21 @@ namespace Engine
 		description.SampleDesc = { 1, 0 };
 		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		recording.samples = std::make_shared<DX12Resource>();
 		if (!recording.coordinates.initialize(device, fence, coordinates.size() * sizeof(Coordinate))
 			|| !recording.coordinates.write(std::as_bytes(std::span(coordinates)))
 			|| !recording.readback.initialize(device, fence, bytes)
-			|| !recording.samples.initialize(device, { .description = description })
+			|| !recording.samples->initialize(device, { .description = description })
 			|| !m_pipeline.bind(commands)
-			|| !recording.samples.transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			|| !recording.samples->transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
 		const Recipe recipe{ settings.width, settings.height, octaves, settings.seed, settings.persistence,
 			mesh.heightScale, mesh.heightOffset };
 		auto* list = commands.getForRecording();
 		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
 		list->SetComputeRootShaderResourceView(1, recording.coordinates.getGpuVirtualAddress());
-		list->SetComputeRootUnorderedAccessView(2, recording.samples.get()->GetGPUVirtualAddress());
+		list->SetComputeRootUnorderedAccessView(2, recording.samples->get()->GetGPUVirtualAddress());
 		list->Dispatch((settings.width + 7) / 8, (settings.height + 7) / 8, 1);
-		return recording.samples.transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		return recording.samples->transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	}
 }

@@ -86,6 +86,7 @@ namespace Engine
 	{
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		request.gpuHeights = m_gpuHeights;
 		request.vegetation = settings;
 		return queueBuild(std::move(request));
 	}
@@ -97,6 +98,9 @@ namespace Engine
 		cancelSculptStroke();
 		auto request = makeBuildRequest();
 		request.heightmap = heightmap;
+		if (&heightmap == &m_heightmap && settings.heightScale == m_settings.heightScale
+			&& settings.heightOffset == m_settings.heightOffset)
+			request.gpuHeights = m_gpuHeights;
 		request.mesh = settings;
 		request.material = surface;
 		request.chunks = chunkSettings;
@@ -178,6 +182,8 @@ namespace Engine
 	{
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		if (mesh.heightScale == m_settings.heightScale && mesh.heightOffset == m_settings.heightOffset)
+			request.gpuHeights = m_gpuHeights;
 		request.mesh = mesh;
 		request.material = material;
 		request.chunks = chunks;
@@ -531,6 +537,7 @@ namespace Engine
 		m_vegetationSettings = std::move(request.vegetation);
 		m_vegetationPlacement = std::move(result.vegetation);
 		m_vegetationSubmissions = std::move(vegetationSubmissions);
+		m_gpuHeights = result.gpuMesh ? result.gpuMesh->heights : nullptr;
 		m_gpuMesh = useGpuMesh ? std::move(result.gpuMesh) : nullptr;
 		if (updateVegetation)
 			m_editVegetationSettings = std::move(editVegetation);

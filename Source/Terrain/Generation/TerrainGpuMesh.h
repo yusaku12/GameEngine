@@ -27,6 +27,8 @@ namespace Engine
 		std::uint32_t gridWidth = 0;
 		bool vertexColorsMatchCpu = true;
 		std::vector<std::vector<std::uint32_t>> chunkIndices;
+		/** @brief GPU height input retained independently of the generated vertex/index resource. */
+		std::shared_ptr<const TerrainGpuHeightData> heights;
 	};
 
 	class Heightmap;
@@ -35,7 +37,6 @@ namespace Engine
 	struct TerrainMaterialSettings;
 	enum class TerrainGenerationStage;
 	struct TerrainGpuMetrics;
-	struct TerrainGpuNoiseData;
 
 	/**
 	 * @brief Builds the complete terrain grid and layer weights on an independent compute queue.
@@ -68,14 +69,14 @@ namespace Engine
 		 * @param cancelled Optional cancellation flag; submitted work is drained before returning.
 		 * @param stage Optional progress sink.
 		 * @param metrics Optional accumulator for completed readbacks.
-		 * @param gpuSamples Optional GPU samples matching heights and mesh, after their producing fence completes.
+		 * @param gpuSamples Optional retained GPU heights matching the snapshot and height transform.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generate(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
-			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuNoiseData* gpuSamples = nullptr);
+			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuHeightData* gpuSamples = nullptr);
 		/**
 		 * @brief Records noise and mesh generation on one compute queue before waiting for either readback.
 		 * @param noise Noise recipe.
@@ -101,11 +102,13 @@ namespace Engine
 		 * @param destination Candidates in stable candidate-index order, replaced only on success.
 		 * @param cancelled Optional cancellation flag.
 		 * @param metrics Optional accumulator for completed readbacks.
+		 * @param gpuSamples Optional retained GPU heights matching the CPU height snapshot.
 		 * @return False on validation, synchronization, readback, or cancellation failure.
 		 */
 		bool generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
-			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr);
+			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr,
+			const std::shared_ptr<const TerrainGpuHeightData>& gpuSamples = {});
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
@@ -113,7 +116,7 @@ namespace Engine
 			const TerrainMeshSettings& settings, const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
 			std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
-			const TerrainGpuNoiseData* gpuSamples);
+			const TerrainGpuHeightData* gpuSamples);
 		Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 		DX12CommandQueue m_queue;
 		DX12Fence m_fence;

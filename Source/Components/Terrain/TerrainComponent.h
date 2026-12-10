@@ -248,6 +248,7 @@ namespace Engine
 		TerrainVegetationPlacement m_vegetationPlacement;
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> m_vegetationSubmissions;
 		std::shared_ptr<const TerrainGpuMeshData> m_gpuMesh;
+		std::shared_ptr<const TerrainGpuHeightData> m_gpuHeights;
 		TerrainSculptBrush m_sculptBrush;
 		TerrainSculptBrush m_activeSculptBrush;
 		std::vector<float> m_sculptStrokeSamples;

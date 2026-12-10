@@ -18,8 +18,12 @@ namespace Engine
 	enum class TerrainGenerationStage;
 	struct TerrainGpuMetrics;
 
-	/** @brief GPU noise samples, published in COMMON after the producing compute fence completes. */
-	struct TerrainGpuNoiseData
+	/**
+	 * @brief Immutable GPU height samples, published in COMMON after the producing compute fence completes.
+	 * @details Each sample stores normalized height and transformed Y. The CPU copy identifies the matching snapshot;
+	 * GPU consumers must retain this object until their submitted work completes.
+	 */
+	struct TerrainGpuHeightData
 	{
 		std::shared_ptr<DX12Resource> resource;
 		std::uint32_t width = 0;
@@ -32,7 +36,7 @@ namespace Engine
 	/** @brief Noise resources recorded on another compute queue; owner must retain them until its fence completes. */
 	struct TerrainGpuNoiseRecording
 	{
-		DX12Resource samples;
+		std::shared_ptr<DX12Resource> samples;
 		DX12UploadBuffer coordinates;
 		DX12ReadbackBuffer readback;
 	};
@@ -70,7 +74,7 @@ namespace Engine
 		 */
 		bool generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled = nullptr,
 			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr,
-			const TerrainMeshSettings* mesh = nullptr, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination = nullptr);
+			const TerrainMeshSettings* mesh = nullptr, std::shared_ptr<const TerrainGpuHeightData>* gpuDestination = nullptr);
 		/**
 		 * @brief Records noise into a caller-owned compute list and prepares its readback buffer.
 		 * @param settings Validated noise recipe.
