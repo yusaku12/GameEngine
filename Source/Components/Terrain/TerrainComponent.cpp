@@ -432,11 +432,8 @@ namespace Engine
 		const bool updateNoise = !submittedDrafts || m_editNoiseSettings == submittedDrafts->noise;
 		const bool updateErosion = !submittedDrafts || m_editErosionSettings == submittedDrafts->erosion;
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
-		const bool useGpuMesh = result.gpuMesh != nullptr && result.model.meshes.size() == 1
-			&& result.chunks.size() == 1 && result.lod != nullptr && result.lod->chunks.size() == 1
-			&& result.lod->chunks[0].levelCount == 1
-			&& result.gpuMesh->vertexCount == result.model.meshes[0].vertices.size()
-			&& result.gpuMesh->indexCount == result.model.meshes[0].indices.size();
+		const bool useGpuMesh = result.gpuMesh != nullptr && result.gpuMesh->vertexColorsMatchCpu
+			&& result.gpuMesh->chunkIndices.size() == result.model.meshes.size();
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)
 		{
@@ -1188,6 +1185,33 @@ namespace Engine
 		}
 		if (generation.buildMilliseconds > 0)
 			ImGui::Text("Build: %.2f ms  Apply: %.2f ms", generation.buildMilliseconds, generation.applyMilliseconds);
+		if (generation.buildMetrics && ImGui::TreeNode("Terrain build metrics"))
+		{
+			const auto& metrics = *generation.buildMetrics;
+			ImGui::TextUnformatted("Worker wall time (includes GPU waits):");
+			for (std::size_t index = 0; index < metrics.milliseconds.size(); ++index)
+			{
+				if (metrics.milliseconds[index])
+					ImGui::Text("%s: %.2f ms", terrainBuildMetricName(static_cast<TerrainBuildMetric>(index)),
+						*metrics.milliseconds[index]);
+			}
+			if (metrics.readback.count != 0)
+				ImGui::Text("Readback wait and copy: %.2f ms, %llu bytes, %u operations",
+					metrics.readback.milliseconds, static_cast<unsigned long long>(metrics.readback.bytes),
+					metrics.readback.count);
+			if (metrics.completed)
+			{
+				ImGui::Text("Height samples: %llu bytes", static_cast<unsigned long long>(metrics.heightBytes));
+				ImGui::Text("CPU model vertices / indices: %llu / %llu bytes",
+					static_cast<unsigned long long>(metrics.modelVertexBytes),
+					static_cast<unsigned long long>(metrics.modelIndexBytes));
+				if (metrics.generatedGpuMeshBytes != 0)
+					ImGui::Text("Generated GPU mesh buffer: %llu bytes",
+						static_cast<unsigned long long>(metrics.generatedGpuMeshBytes));
+			}
+			ImGui::TextUnformatted("Readback is included in stage times; sizes exclude allocator overhead.");
+			ImGui::TreePop();
+		}
 		if (generation.stage == TerrainGenerationStage::Failed)
 			ImGui::TextWrapped("Background generation/apply failed. Previous terrain preserved; see log and retry.");
 		else if (!m_status.empty())

@@ -26,6 +26,8 @@ namespace Engine
 		{
 			value.buildMilliseconds = m_buildMilliseconds;
 			value.workerThread = m_workerThread;
+			if (m_workerThread != 0)
+				value.buildMetrics = m_buildMetrics;
 		}
 		value.applyMilliseconds = m_applyMilliseconds;
 		value.applyThread = m_applyThread;
@@ -116,7 +118,8 @@ namespace Engine
 			try
 			{
 				auto result = std::make_unique<TerrainBuildResult>();
-				if (buildTerrain(std::move(*task->m_request), *result, &task->m_cancelled, &task->m_stage))
+				if (buildTerrain(std::move(*task->m_request), *result, &task->m_cancelled, &task->m_stage,
+					&task->m_buildMetrics))
 					task->m_result = std::move(result);
 			}
 			catch (const std::exception& exception)

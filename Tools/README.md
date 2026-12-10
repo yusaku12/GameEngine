@@ -2013,10 +2013,12 @@ LOD 0 と衝突形状は元の対角線を維持します。高さクエリは T
 レンダラー初期化後の地形構築では、独立した Compute キューで全グリッドの頂点、
 三角形インデックス、平滑法線、tangent frame、自動レイヤー weight を生成し、
 CPU に読み戻した完全 mesh をチャンク分割・PhysX cook・LOD に使用します。
-位置と UV の軸および高さのスケーリングは CPU で準備し、既存の高さクエリと衝突形状の
-浮動小数点位置を一致させます。GPU と CPU の法線・weight は演算精度の違いにより
+位置と UV の軸は CPU で準備します。高さのスケーリングは通常 CPU で準備し、GPU noise を使う場合は
+GPU で計算した値が CPU と一致することを確認してから GPU 出力を mesh 生成に再利用します。
+一致しない場合は警告を記録し、CPU で準備した sample を upload します。GPU と CPU の法線・weight は演算精度の違いにより
 完全には一致しない場合があります。急峻なレイヤー境界（傾斜ブレンドが1度以下）や
-非正規化浮動小数点値を含む場合は、境界での誤判定を避けるため weight を CPU で補正します。
+非正規化浮動小数点値を含む場合は、境界での誤判定を避けるため weight を CPU で補正し、
+補正が必要な地形の描画には CPU mesh upload を使います。
 レンダラー初期化前のシーン読み込みなどでは従来の CPU
 生成を使います。GPU の提出・同期に失敗した場合はエラーとして構築を中止し、適用済み地形を保持します。
 読み戻しと一時的な完全 mesh のメモリ・処理コストがあるため、高速化は保証されません。
@@ -2152,6 +2154,23 @@ Failed が表示されます。これらは処理段階であり、等しい時�
 稼働中であることを意味しません。処理中も描画、衝突、サーフェスクエリ、model handle、
 適用済み設定、保存済み sample は以前の Terrain を使います。要求を受理した未生成 component も、
 自動の同期 fallback を実行したり不完全なデータを描画したりしません。
+
+**Terrain build metrics** は worker の完了後、Source、Erosion、Mesh、Material weights、
+Chunks、PhysX cooking、LOD、Vegetation の実行済み段階を CPU の経過時間で表示します。
+GPU の処理と fence 待機は呼び出し元の段階に含まれます。Readback wait and copy は提出後の
+fence 待機と CPU コピーの合計で、段階時間の内数です。GPU timestamp ではなく、CPU と GPU の
+処理時間を分離するものではありません。中止／失敗時は完了した readback と実行済み段階のみを表示します。
+Height samples と CPU model の頂点／index は成功した build の論理データ量です。Generated GPU
+mesh buffer は生成された buffer の論理サイズであり、複数チャンク／LOD 時は適用後に保持されないことが
+あります。これらには allocation overhead、一時領域、旧地形、PhysX、植生、texture は含まれず、
+総 RAM／VRAM 使用量でもピーク値でもありません。同期 API の build は対象外です。
+
+将来の GPU 移行では GPU の高さを正準とし、新しい描画リソース、CPU の高さ snapshot、
+必要な PhysX shape がすべて準備できた時点で同じ世代を一括適用します。それまでは描画、
+クエリ、物理、保存に前の適用済み世代を使い、失敗・キャンセル時は前の世代を保持します。
+これは移行先の設計方針であり、現在の CPU 正準データと readback 経路を変更するものではありません。
+Terrain 固有の GPU timestamp、初回 upload、描画準備、総メモリの計測はまだ含まれません。
+既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
 
 ゲーム／描画／physics の処理をすべて join した後、`Window::run` は
 `TerrainGenerationQueue::applyCompleted()` を呼び出します。Worker の完了を待つことはなく、
@@ -2299,9 +2318,9 @@ if (terrain->requestGpuNoise(recipe, meshSettings))
 ```
 
 `TerrainNoise.hlsl` は8x8 thread の Compute group を実行し、グリッド外の thread を除外して、
-各 sample の正規化 float 値を structured UAV に書き込みます。既存の noise parameter 全範囲、
+各 sample の正規化 float 値と変換後の高さを structured UAV に書き込みます。既存の noise parameter 全範囲、
 すなわち長方形の2..1025 grid、Perlin/FBM、uint32 seed、負の offset、12 octaves、
-大きな frequency/lacunarity に対応します。CPU 側で行うのは、分離可能な各軸の座標分解のみで、
+大きな frequency/lacunarity に対応します。dispatch の CPU 入力準備では、分離可能な各軸の座標分解に
 double 精度を使います (`O((width + height) * octaves)`)。符号付き64-bit の格子 cell と
 小数 offset を個別に upload するため、大きな offset／高 octave でも float 座標が潰れません。
 Hash、勾配、5次補間、octave の累積、正規化は shader 内で実行します。
@@ -2324,7 +2343,7 @@ upload/UAV/readback buffer、fence を所有します。専用 Terrain worker �
 Readback 後、既存の worker pipeline が**同じ高さ sample**から mesh 法線／tangent、
 material weight、chunk、フル解像度 PhysX cook、LOD を構築します。
 その後フレーム境界の transaction で Terrain を置き換えます。保存データ、高さ query、衝突形状、
-描画結果がそれぞれ独立に再生成され、食い違うことはありません。Payload は **6** のままです。
+描画結果がそれぞれ独立に再生成され、食い違うことはありません。現行 Payload は **8** です。
 正準 sample と既存の noise/erosion authoring recipe を保存し、queue、GPU handle、実行方式は保存しません。
 Scene/Prefab/Play/再構築時に GPU 生成を再実行しません。
 
@@ -2354,12 +2373,17 @@ Terrain PSO は処理中不変であり、この段階では hot reload しま�
 Shader の変更を反映するには再ビルドして再起動してください。
 
 **制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
-GPU mesh は単一 chunk・LOD level 0 の場合に Renderer が直接参照し、CPU upload を省略します。
+GPU noise の高さは CPU readback 後も GPU 上に保持され、変換後高さの一致を確認できれば mesh 生成で
+直接参照します。noise 出力の CPU snapshot も mesh dispatch が完了するまで保持し、異なる高さや
+変換設定を誤って渡した場合はエラーにします。現時点では mesh dispatch より先に CPU readback の完了を待つため、
+readback と描画を独立させた完全な GPU 常駐 pipeline ではありません。
+GPU mesh の頂点は複数 chunk と LOD でも Renderer が共有して参照します。CPU で作成した各 chunk の
+LOD index を全体グリッド用に変換して upload します。単一 chunk の LOD 0 は GPU の index も直接参照します。
+CPU で layer weight の精度補正が必要な場合は、補正結果を反映するため CPU mesh upload を使います。
 Compute queue の出力は readback copy 後に `COMMON` へ戻し、compute fence の完了後に公開します。
 Direct queue の頂点・インデックス読み取りには buffer の暗黙的な state promotion を使います。
 `GENERIC_READ` は描画専用 state を含むため、Compute Command List の遷移先には指定しません。
-複数 chunk または LOD を使う Terrain は既存 CPU model upload 経路を使います。画像デコード、
-chunk/LOD 構築、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
+画像デコード、chunk/LOD 構築と index 変換、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
 GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
 GPU 作業は同じ hardware 上の描画と競合します。独立 queue でも同時実行、速度向上、特定 frame budget は
 保証されません。Readback と旧／置換 Terrain によってメモリ使用量が増えます。

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include "Assets\Model\Resource\ModelResource.h"
 #include "Terrain\Data\Heightmap.h"
 #include "Terrain\Geometry\TerrainChunks.h"
@@ -24,6 +28,35 @@ namespace Engine
 	{
 		Idle, Queued, Source, GpuNoise, GpuReadback, Erosion, Mesh, Layers, Chunks, Collision, Lod, Vegetation, Ready, Applied, Cancelled, Failed
 	};
+
+	/** @brief Worker stages measured in CPU wall time, including any GPU waits performed within them. */
+	enum class TerrainBuildMetric : std::size_t
+	{
+		Source, Erosion, Mesh, Layers, Chunks, Collision, Lod, Vegetation, Count
+	};
+
+	/** @brief Completed GPU readbacks; wall time includes waiting for the compute fence. */
+	struct TerrainGpuReadbackMetrics
+	{
+		double milliseconds = 0;
+		std::uint64_t bytes = 0;
+		std::uint32_t count = 0;
+	};
+
+	/** @brief Per-request measurements, available once the worker has finished. */
+	struct TerrainBuildMetrics
+	{
+		std::array<std::optional<double>, static_cast<std::size_t>(TerrainBuildMetric::Count)> milliseconds{};
+		std::uint64_t heightBytes = 0;
+		std::uint64_t modelVertexBytes = 0;
+		std::uint64_t modelIndexBytes = 0;
+		std::uint64_t generatedGpuMeshBytes = 0;
+		TerrainGpuReadbackMetrics readback;
+		bool completed = false;
+	};
+
+	/** @brief Returns the display name for a worker measurement. */
+	const char* terrainBuildMetricName(TerrainBuildMetric metric) noexcept;
 
 	/** @brief Value-only input. Builders never access components, managers, render resources or PhysX actors. */
 	struct TerrainBuildRequest
@@ -54,7 +87,7 @@ namespace Engine
 		std::shared_ptr<TerrainLodSnapshot> lod;
 		std::vector<std::shared_ptr<const PhysicsMeshAsset>> collision;
 		TerrainVegetationPlacement vegetation;
-		std::shared_ptr<const TerrainGpuMeshData> gpuMesh;
+		std::shared_ptr<TerrainGpuMeshData> gpuMesh;
 	};
 
 	/** @brief Validates input settings without image I/O, generation or manager registration; logs failures. */
@@ -75,6 +108,7 @@ namespace Engine
 	 * @param result Receives prepared output on success.
 	 * @param cancelled Optional cancellation flag, checked between stages.
 	 * @param stage Optional atomic progress stage.
+	 * @param metrics Optional worker-only measurements, published by the caller after the build completes.
 	 * @return False on logged failure or explicit cancellation; no live terrain is modified.
 	 * @thread_safety Independent requests/results may be built concurrently while PhysX is initialized.
 	 * GPU noise additionally requires an initialized TerrainGpuNoise backend. When initialized, TerrainGpuMesh
@@ -82,5 +116,6 @@ namespace Engine
 	 * waits for the compute fences.
 	 */
 	bool buildTerrain(TerrainBuildRequest request, TerrainBuildResult& result,
-		const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr);
+		const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
+		TerrainBuildMetrics* metrics = nullptr);
 }

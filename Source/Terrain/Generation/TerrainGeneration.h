@@ -20,6 +20,7 @@ namespace Engine
 		double applyMilliseconds = 0;
 		std::uint32_t workerThread = 0;
 		std::uint32_t applyThread = 0;
+		std::optional<TerrainBuildMetrics> buildMetrics;
 		/** @brief True while queued, building or awaiting frame-boundary application. */
 		bool pending() const noexcept { return stage >= TerrainGenerationStage::Queued && stage <= TerrainGenerationStage::Ready; }
 	};
@@ -49,6 +50,7 @@ namespace Engine
 		std::atomic<TerrainGenerationStage> m_stage{ TerrainGenerationStage::Queued };
 		double m_buildMilliseconds = 0, m_applyMilliseconds = 0;
 		std::uint32_t m_workerThread = 0, m_applyThread = 0;
+		TerrainBuildMetrics m_buildMetrics;
 	};
 
 	/**

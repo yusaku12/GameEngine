@@ -8,6 +8,34 @@
 
 namespace Engine
 {
+	namespace
+	{
+		class ScopedBuildMetric
+		{
+		public:
+			ScopedBuildMetric(TerrainBuildMetrics* metrics, const TerrainBuildMetric metric) noexcept
+				: m_metrics(metrics), m_metric(metric), m_start(std::chrono::steady_clock::now()) {}
+			~ScopedBuildMetric()
+			{
+				if (m_metrics)
+					m_metrics->milliseconds[static_cast<std::size_t>(m_metric)] =
+						std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m_start).count();
+			}
+		private:
+			TerrainBuildMetrics* m_metrics;
+			TerrainBuildMetric m_metric;
+			std::chrono::steady_clock::time_point m_start;
+		};
+	}
+
+	const char* terrainBuildMetricName(const TerrainBuildMetric metric) noexcept
+	{
+		static constexpr std::array names{ "Source", "Erosion", "Mesh", "Material weights",
+			"Chunks", "PhysX cooking", "LOD", "Vegetation" };
+		const auto index = static_cast<std::size_t>(metric);
+		return index < names.size() ? names[index] : "Invalid metric";
+	}
+
 	bool cookTerrainChunks(const ModelResource& model, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
 		const std::atomic<bool>* cancelled)
 	{
@@ -80,8 +108,10 @@ namespace Engine
 	}
 
 	bool buildTerrain(TerrainBuildRequest request, TerrainBuildResult& result,
-		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage)
+		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage, TerrainBuildMetrics* metrics)
 	{
+		if (metrics)
+			*metrics = {};
 		const auto enter = [&](const TerrainGenerationStage value)
 			{
 				if (cancelled && cancelled->load(std::memory_order_acquire))
@@ -90,77 +120,168 @@ namespace Engine
 					stage->store(value, std::memory_order_relaxed);
 				return true;
 			};
-		if (!enter(TerrainGenerationStage::Source) || !validateTerrainBuildRequest(request))
+		std::shared_ptr<const TerrainGpuNoiseData> gpuNoise;
+		if (!enter(TerrainGenerationStage::Source))
 			return false;
-		switch (request.source)
 		{
-		case TerrainBuildSource::Noise:
-			if (request.gpuNoise
-				? (!enter(TerrainGenerationStage::GpuNoise)
-					|| !TerrainGpuNoise::instance().generate(request.noise, request.heightmap, cancelled, stage))
-				: !generateTerrainNoise(request.noise, request.heightmap, cancelled))
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Source);
+			if (!validateTerrainBuildRequest(request))
 				return false;
-			break;
-		case TerrainBuildSource::Flat:
-			if (!request.heightmap.createFlat(request.flatWidth, request.flatHeight, request.flatHeightValue))
-				return false;
-			break;
-		case TerrainBuildSource::Image:
-			if (!request.heightmap.loadImage(request.image))
-				return false;
-			break;
-		case TerrainBuildSource::Heightmap:
-			break;
+			switch (request.source)
+			{
+			case TerrainBuildSource::Noise:
+				if (request.gpuNoise
+					? (!enter(TerrainGenerationStage::GpuNoise)
+						|| !TerrainGpuNoise::instance().generate(request.noise, request.heightmap, cancelled, stage,
+							metrics ? &metrics->readback : nullptr,
+							request.applyErosion ? nullptr : &request.mesh, request.applyErosion ? nullptr : &gpuNoise))
+					: !generateTerrainNoise(request.noise, request.heightmap, cancelled))
+					return false;
+				break;
+			case TerrainBuildSource::Flat:
+				if (!request.heightmap.createFlat(request.flatWidth, request.flatHeight, request.flatHeightValue))
+					return false;
+				break;
+			case TerrainBuildSource::Image:
+				if (!request.heightmap.loadImage(request.image))
+					return false;
+				break;
+			case TerrainBuildSource::Heightmap:
+				break;
+			}
 		}
 		TerrainBuildResult prepared;
-		if (request.applyErosion && (!enter(TerrainGenerationStage::Erosion)
-			|| !erodeTerrain(request.heightmap, request.erosion, request.heightmap, cancelled)))
-			return false;
+		if (request.applyErosion)
+		{
+			if (!enter(TerrainGenerationStage::Erosion))
+				return false;
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Erosion);
+			if (!erodeTerrain(request.heightmap, request.erosion, request.heightmap, cancelled))
+				return false;
+		}
 		if (!enter(TerrainGenerationStage::Mesh))
 			return false;
-		if (TerrainGpuMesh::instance().isInitialized())
+		const bool useGpuMesh = TerrainGpuMesh::instance().isInitialized();
 		{
-			if (!TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
-				prepared.model, prepared.gpuMesh, cancelled, stage))
-				return false;
-		}
-		else if (!buildTerrainModel(request.heightmap, request.mesh, prepared.model)
-			|| !enter(TerrainGenerationStage::Layers)
-			|| !applyTerrainLayerWeights(request.heightmap, request.material, prepared.model))
-			return false;
-		if (!enter(TerrainGenerationStage::Chunks) || !partitionTerrainModel(prepared.model,
-			request.heightmap.width(), request.heightmap.height(), request.chunks, prepared.chunks)
-			|| !enter(TerrainGenerationStage::Collision))
-			return false;
-		if (request.collision && !cookTerrainChunks(prepared.model, prepared.collision, cancelled))
-			return false;
-		if (!enter(TerrainGenerationStage::Lod))
-			return false;
-		prepared.lod = std::make_shared<TerrainLodSnapshot>();
-		if (!buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod)
-			|| !enter(TerrainGenerationStage::Vegetation))
-			return false;
-		if (request.vegetation.enabled && TerrainGpuMesh::instance().isVegetationAvailable())
-		{
-			std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS> candidates;
-			for (std::size_t index = 0; index < request.vegetation.layers.size(); ++index)
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Mesh);
+			if (useGpuMesh)
 			{
-				const auto& layer = request.vegetation.layers[index];
-				if (layer.enabled && !TerrainGpuMesh::instance().generateVegetationCandidates(
-					request.heightmap, request.mesh, layer, candidates[index], cancelled))
+				if (!TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
+					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->readback : nullptr,
+					gpuNoise.get()))
 					return false;
 			}
-			if (!buildTerrainVegetationFromCandidates(
-				request.mesh, request.vegetation, candidates, prepared.vegetation, cancelled))
+			else if (!buildTerrainModel(request.heightmap, request.mesh, prepared.model))
 				return false;
 		}
-		else if (!buildTerrainVegetation(
-			request.heightmap, request.mesh, request.vegetation, prepared.vegetation, cancelled))
+		if (!useGpuMesh)
 		{
+			if (!enter(TerrainGenerationStage::Layers))
+				return false;
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Layers);
+			if (!applyTerrainLayerWeights(request.heightmap, request.material, prepared.model))
+				return false;
+		}
+		if (!enter(TerrainGenerationStage::Chunks))
 			return false;
+		{
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Chunks);
+			if (!partitionTerrainModel(prepared.model,
+				request.heightmap.width(), request.heightmap.height(), request.chunks, prepared.chunks))
+				return false;
+		}
+		if (!enter(TerrainGenerationStage::Collision))
+			return false;
+		if (request.collision)
+		{
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Collision);
+			if (!cookTerrainChunks(prepared.model, prepared.collision, cancelled))
+				return false;
+		}
+		if (!enter(TerrainGenerationStage::Lod))
+			return false;
+		{
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Lod);
+			prepared.lod = std::make_shared<TerrainLodSnapshot>();
+			if (!buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod))
+				return false;
+			if (prepared.gpuMesh && prepared.gpuMesh->vertexColorsMatchCpu)
+			{
+				prepared.gpuMesh->chunkIndices.reserve(prepared.chunks.size());
+				for (const auto& chunk : prepared.chunks)
+				{
+					if (cancelled && cancelled->load(std::memory_order_acquire))
+						return false;
+					if (chunk.meshIndex != prepared.gpuMesh->chunkIndices.size()
+						|| chunk.meshIndex >= prepared.model.meshes.size())
+					{
+						LOG_ERROR("[TerrainBuild] Invalid chunk index while preparing GPU terrain.");
+						return false;
+					}
+					const auto& mesh = prepared.model.meshes[chunk.meshIndex];
+					auto& indices = prepared.gpuMesh->chunkIndices.emplace_back();
+					indices.reserve(mesh.indices.size());
+					const std::uint32_t stride = chunk.cellsX + 1;
+					for (const std::uint32_t index : mesh.indices)
+					{
+						if (indices.size() % 4096 == 0 && cancelled && cancelled->load(std::memory_order_acquire))
+							return false;
+						if (index >= mesh.vertices.size())
+						{
+							LOG_ERROR("[TerrainBuild] Invalid chunk vertex index while preparing GPU terrain.");
+							return false;
+						}
+						const auto global = (chunk.sampleZ + index / stride) * prepared.gpuMesh->gridWidth
+							+ chunk.sampleX + index % stride;
+						if (global >= prepared.gpuMesh->vertexCount)
+						{
+							LOG_ERROR("[TerrainBuild] Chunk vertex is outside the GPU terrain grid.");
+							return false;
+						}
+						indices.push_back(global);
+					}
+				}
+			}
+			else if (prepared.gpuMesh)
+				LOG_WARNING("[TerrainBuild] CPU mesh upload is required for precision-corrected terrain layer weights.");
+		}
+		if (!enter(TerrainGenerationStage::Vegetation))
+			return false;
+		{
+			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Vegetation);
+			if (request.vegetation.enabled && TerrainGpuMesh::instance().isVegetationAvailable())
+			{
+				std::array<std::vector<TerrainVegetationCandidate>, TERRAIN_VEGETATION_LAYERS> candidates;
+				for (std::size_t index = 0; index < request.vegetation.layers.size(); ++index)
+				{
+					const auto& layer = request.vegetation.layers[index];
+					if (layer.enabled && !TerrainGpuMesh::instance().generateVegetationCandidates(
+						request.heightmap, request.mesh, layer, candidates[index], cancelled,
+						metrics ? &metrics->readback : nullptr))
+						return false;
+				}
+				if (!buildTerrainVegetationFromCandidates(
+					request.mesh, request.vegetation, candidates, prepared.vegetation, cancelled))
+					return false;
+			}
+			else if (!buildTerrainVegetation(
+				request.heightmap, request.mesh, request.vegetation, prepared.vegetation, cancelled))
+				return false;
 		}
 		if (cancelled && cancelled->load(std::memory_order_acquire))
 			return false;
+		if (metrics)
+		{
+			metrics->heightBytes = request.heightmap.samples().size_bytes();
+			for (const auto& mesh : prepared.model.meshes)
+			{
+				metrics->modelVertexBytes += mesh.vertices.size() * sizeof(ModelVertex);
+				metrics->modelIndexBytes += mesh.indices.size() * sizeof(std::uint32_t);
+			}
+			if (prepared.gpuMesh && prepared.gpuMesh->resource)
+				metrics->generatedGpuMeshBytes = prepared.gpuMesh->resource->getDescription().Width;
+			metrics->completed = true;
+		}
 		prepared.applied = std::move(request);
 		result = std::move(prepared);
 		return true;

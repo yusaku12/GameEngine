@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Command\Fence.h"
@@ -11,7 +12,20 @@
 namespace Engine
 {
 	class Heightmap;
+	struct TerrainMeshSettings;
 	enum class TerrainGenerationStage;
+	struct TerrainGpuReadbackMetrics;
+
+	/** @brief GPU noise samples, published in COMMON after the producing compute fence completes. */
+	struct TerrainGpuNoiseData
+	{
+		std::shared_ptr<DX12Resource> resource;
+		std::uint32_t width = 0;
+		std::uint32_t height = 0;
+		float heightScale = 0;
+		float heightOffset = 0;
+		std::vector<float> samples;
+	};
 
 	/**
 	 * @brief Independent compute queue for seeded noise; no render resources or scene objects are accessed.
@@ -39,10 +53,14 @@ namespace Engine
 		 * @param destination Replaced only on success; source image or current terrain is not needed.
 		 * @param cancelled Optional cancellation flag; submitted GPU work retires before buffers are reused.
 		 * @param stage Optional progress sink; set to GpuReadback after submission, before the worker waits.
+		 * @param metrics Optional accumulator for completed readbacks.
+		 * @param mesh Optional height transform used to prepare samples for GPU mesh generation.
+		 * @param gpuDestination Optional GPU samples; replaced only when their transformed heights match CPU results.
 		 * @return True on successful readback/assignment; false on logged error or cancellation.
 		 */
 		bool generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled = nullptr,
-			std::atomic<TerrainGenerationStage>* stage = nullptr);
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr,
+			const TerrainMeshSettings* mesh = nullptr, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination = nullptr);
 	private:
 		TerrainGpuNoise() = default;
 		bool drain();
@@ -51,7 +69,7 @@ namespace Engine
 		DX12Fence m_fence;
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
-		DX12Resource m_output;
+		std::shared_ptr<DX12Resource> m_output;
 		DX12UploadBuffer m_coordinates;
 		DX12ReadbackBuffer m_readback;
 		std::mutex m_mutex;

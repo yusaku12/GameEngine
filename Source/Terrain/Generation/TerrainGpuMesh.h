@@ -23,6 +23,9 @@ namespace Engine
 		D3D12_INDEX_BUFFER_VIEW indexBufferView{};
 		std::uint32_t vertexCount = 0;
 		std::uint32_t indexCount = 0;
+		std::uint32_t gridWidth = 0;
+		bool vertexColorsMatchCpu = true;
+		std::vector<std::vector<std::uint32_t>> chunkIndices;
 	};
 
 	class Heightmap;
@@ -30,6 +33,8 @@ namespace Engine
 	struct TerrainMeshSettings;
 	struct TerrainMaterialSettings;
 	enum class TerrainGenerationStage;
+	struct TerrainGpuReadbackMetrics;
+	struct TerrainGpuNoiseData;
 
 	/**
 	 * @brief Builds the complete terrain grid and layer weights on an independent compute queue.
@@ -61,12 +66,15 @@ namespace Engine
 		 * @param gpuDestination GPU buffers, replaced only on success.
 		 * @param cancelled Optional cancellation flag; submitted work is drained before returning.
 		 * @param stage Optional progress sink.
+		 * @param metrics Optional accumulator for completed readbacks.
+		 * @param gpuSamples Optional GPU samples matching heights and mesh, after their producing fence completes.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generate(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, ModelResource& destination,
-			std::shared_ptr<const TerrainGpuMeshData>& gpuDestination,
-			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr);
+			std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
+			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
+			TerrainGpuReadbackMetrics* metrics = nullptr, const TerrainGpuNoiseData* gpuSamples = nullptr);
 		/**
 		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
 		 * @param heights Authoritative normalized terrain samples.
@@ -74,11 +82,12 @@ namespace Engine
 		 * @param layer Enabled layer recipe.
 		 * @param destination Candidates in stable candidate-index order, replaced only on success.
 		 * @param cancelled Optional cancellation flag.
+		 * @param metrics Optional accumulator for completed readbacks.
 		 * @return False on validation, synchronization, readback, or cancellation failure.
 		 */
 		bool generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
-			const std::atomic<bool>* cancelled = nullptr);
+			const std::atomic<bool>* cancelled = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr);
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
@@ -89,6 +98,7 @@ namespace Engine
 		DX12ComputePipeline m_pipeline;
 		DX12ComputePipeline m_vegetationPipeline;
 		std::shared_ptr<DX12Resource> m_output;
+		std::shared_ptr<DX12Resource> m_input;
 		DX12UploadBuffer m_samples;
 		DX12UploadBuffer m_axes;
 		DX12UploadBuffer m_layers;

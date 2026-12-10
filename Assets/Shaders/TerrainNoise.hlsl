@@ -12,9 +12,11 @@ cbuffer Recipe : register(b0)
     uint octaves;
     uint seed;
     float persistence;
+    float heightScale;
+    float heightOffset;
 };
 StructuredBuffer<Coordinate> coordinates : register(t0);
-RWStructuredBuffer<float> heights : register(u0);
+RWStructuredBuffer<float2> heights : register(u0);
 
 uint2 add64(uint2 a, uint2 b)
 {
@@ -90,5 +92,8 @@ void csMain(uint3 id : SV_DispatchThreadID)
         weight += amplitude;
         amplitude *= persistence;
     }
-    heights[id.y * width + id.x] = saturate(0.5f + 0.3535533905932738f * total / weight);
+    float height = saturate(0.5f + 0.3535533905932738f * total / weight);
+    precise float scaled = height * heightScale;
+    precise float y = heightOffset + scaled;
+    heights[id.y * width + id.x] = float2(height, y);
 }

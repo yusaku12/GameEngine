@@ -1,6 +1,7 @@
 #include "Pch.h"
 #include "Terrain\Generation\TerrainGpuMesh.h"
 #include "Terrain\Generation\TerrainBuild.h"
+#include "Terrain\Generation\TerrainGpuNoise.h"
 #include "Terrain\Data\Heightmap.h"
 #include "Assets\Model\Resource\ModelResource.h"
 #include "Graphics\Shader\Shader.h"
@@ -152,6 +153,7 @@ namespace Engine
 		}
 		m_submitted = false;
 		m_pendingFence = 0;
+		m_input.reset();
 		return true;
 	}
 
@@ -178,8 +180,9 @@ namespace Engine
 
 	bool TerrainGpuMesh::generate(const Heightmap& heights, const TerrainMeshSettings& settings,
 		const TerrainMaterialSettings& material, ModelResource& destination,
-		std::shared_ptr<const TerrainGpuMeshData>& gpuDestination,
-		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage)
+		std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
+		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage, TerrainGpuReadbackMetrics* metrics,
+		const TerrainGpuNoiseData* gpuSamples)
 	{
 		if (!validateTerrainMeshSettings(settings) || !validateTerrainMaterial(material))
 			return false;
@@ -201,9 +204,29 @@ namespace Engine
 		}
 		if (!drain())
 			return false;
+		if (gpuSamples && (!gpuSamples->resource || !gpuSamples->resource->get()
+			|| gpuSamples->width != width || gpuSamples->height != height
+			|| gpuSamples->heightScale != settings.heightScale || gpuSamples->heightOffset != settings.heightOffset
+			|| gpuSamples->samples.size() != heights.samples().size()
+			|| gpuSamples->resource->getDescription().Width != static_cast<std::uint64_t>(width) * height * sizeof(Sample)))
+		{
+			LOG_ERROR("[TerrainGpuMesh] GPU noise samples do not match the terrain heightmap.");
+			return false;
+		}
+		if (gpuSamples)
+		{
+			Microsoft::WRL::ComPtr<ID3D12Device> inputDevice;
+			const HRESULT result = gpuSamples->resource->get()->GetDevice(IID_PPV_ARGS(&inputDevice));
+			if (FAILED(result) || inputDevice.Get() != m_device.Get())
+			{
+				LOG_ERROR("[TerrainGpuMesh] GPU noise samples belong to a different or unavailable device.");
+				return false;
+			}
+		}
 
 		std::vector<Sample> samples;
-		samples.reserve(heights.samples().size());
+		if (!gpuSamples)
+			samples.reserve(heights.samples().size());
 		float minimumY = std::numeric_limits<float>::max();
 		float maximumY = std::numeric_limits<float>::lowest();
 		bool correctWeights = needsCpuWeights(material);
@@ -214,9 +237,15 @@ namespace Engine
 			for (std::uint32_t x = 0; x < width; ++x)
 			{
 				const float sample = heights.samples()[static_cast<std::size_t>(z) * width + x];
+				if (gpuSamples && sample != gpuSamples->samples[static_cast<std::size_t>(z) * width + x])
+				{
+					LOG_ERROR("[TerrainGpuMesh] GPU noise samples differ from the CPU heightmap.");
+					return false;
+				}
 				const float y = settings.heightOffset + sample * settings.heightScale;
 				correctWeights = correctWeights || (material.enabled && std::fpclassify(sample) == FP_SUBNORMAL);
-				samples.push_back({ sample, y });
+				if (!gpuSamples)
+					samples.push_back({ sample, y });
 				minimumY = std::min(minimumY, y);
 				maximumY = std::max(maximumY, y);
 			}
@@ -260,8 +289,9 @@ namespace Engine
 			LOG_ERROR("[TerrainGpuMesh] Cannot allocate the GPU-resident terrain resource.");
 			return false;
 		}
-		if (!m_samples.initialize(*m_device.Get(), m_fence, samples.size() * sizeof(Sample))
-			|| !m_samples.write(std::as_bytes(std::span(samples)))
+		if ((gpuSamples ? !m_samples.finalize()
+			: (!m_samples.initialize(*m_device.Get(), m_fence, samples.size() * sizeof(Sample))
+				|| !m_samples.write(std::as_bytes(std::span(samples)))))
 			|| !m_axes.initialize(*m_device.Get(), m_fence, axes.size() * sizeof(Axis))
 			|| !m_axes.write(std::as_bytes(std::span(axes)))
 			|| !m_layers.initialize(*m_device.Get(), m_fence, sizeof(layers))
@@ -279,7 +309,8 @@ namespace Engine
 		const Recipe recipe{ width, height, material.enabled ? 1u : 0u, material.layerCount };
 		auto* list = m_commands.getForRecording();
 		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
-		list->SetComputeRootShaderResourceView(1, m_samples.getGpuVirtualAddress());
+		list->SetComputeRootShaderResourceView(1, gpuSamples
+			? gpuSamples->resource->get()->GetGPUVirtualAddress() : m_samples.getGpuVirtualAddress());
 		list->SetComputeRootShaderResourceView(2, m_axes.getGpuVirtualAddress());
 		list->SetComputeRootShaderResourceView(3, m_layers.getGpuVirtualAddress());
 		list->SetComputeRootUnorderedAccessView(4, m_output->get()->GetGPUVirtualAddress());
@@ -309,11 +340,14 @@ namespace Engine
 		if (!m_queue.execute(lists))
 			return false;
 		m_submitted = true;
+		if (gpuSamples)
+			m_input = gpuSamples->resource;
+		const auto readbackStart = std::chrono::steady_clock::now();
 		if (stage)
 			stage->store(TerrainGenerationStage::GpuReadback, std::memory_order_relaxed);
 		m_pendingFence = m_fence.signal(*m_queue.get());
 		if (m_pendingFence == 0 || !m_commands.markSubmitted(m_pendingFence)
-			|| !m_samples.markUsed(m_pendingFence) || !m_axes.markUsed(m_pendingFence)
+			|| (!gpuSamples && !m_samples.markUsed(m_pendingFence)) || !m_axes.markUsed(m_pendingFence)
 			|| !m_layers.markUsed(m_pendingFence) || !m_readback.markPending(m_pendingFence) || !drain())
 		{
 			m_available.store(false, std::memory_order_release);
@@ -322,14 +356,23 @@ namespace Engine
 		}
 		if (stopped())
 			return false;
+		const auto readbackWait = std::chrono::steady_clock::now() - readbackStart;
 		ModelResource model;
 		MeshResource mesh;
 		mesh.name = "Terrain";
 		mesh.vertices.resize(static_cast<std::size_t>(width) * height);
 		mesh.indices.resize(static_cast<std::size_t>(indexCount));
+		const auto readbackCopyStart = std::chrono::steady_clock::now();
 		if (!m_readback.read(std::as_writable_bytes(std::span(mesh.vertices)))
 			|| !m_readback.read(std::as_writable_bytes(std::span(mesh.indices)), vertexBytes) || stopped())
 			return false;
+		if (metrics)
+		{
+			metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackWait
+				+ (std::chrono::steady_clock::now() - readbackCopyStart)).count();
+			metrics->bytes += outputBytes;
+			++metrics->count;
+		}
 		if ((correctWeights && !correctCpuWeights(heights, material, mesh, cancelled)) || stopped())
 			return false;
 		mesh.subMeshes.push_back({ .indexCount = static_cast<std::uint32_t>(indexCount) });
@@ -350,6 +393,8 @@ namespace Engine
 		gpuData->resource = m_output;
 		gpuData->vertexCount = static_cast<std::uint32_t>(width * height);
 		gpuData->indexCount = static_cast<std::uint32_t>(indexCount);
+		gpuData->gridWidth = width;
+		gpuData->vertexColorsMatchCpu = !correctWeights;
 		const D3D12_GPU_VIRTUAL_ADDRESS address = m_output->get()->GetGPUVirtualAddress();
 		gpuData->vertexBufferView = {
 			.BufferLocation = address,
@@ -368,7 +413,7 @@ namespace Engine
 
 	bool TerrainGpuMesh::generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
 		const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
-		const std::atomic<bool>* cancelled)
+		const std::atomic<bool>* cancelled, TerrainGpuReadbackMetrics* metrics)
 	{
 		if (!validateTerrainMeshSettings(mesh) || !isVegetationAvailable())
 		{
@@ -468,6 +513,7 @@ namespace Engine
 		if (!m_queue.execute(lists))
 			return false;
 		m_submitted = true;
+		const auto readbackStart = std::chrono::steady_clock::now();
 		m_pendingFence = m_fence.signal(*m_queue.get());
 		if (m_pendingFence == 0 || !m_commands.markSubmitted(m_pendingFence)
 			|| !m_vegetationInput.markUsed(m_pendingFence)
@@ -479,6 +525,13 @@ namespace Engine
 		}
 		if (stopped() || !m_vegetationReadback.read(std::as_writable_bytes(std::span(prepared))))
 			return false;
+		if (metrics)
+		{
+			metrics->milliseconds += std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - readbackStart).count();
+			metrics->bytes += outputBytes;
+			++metrics->count;
+		}
 		if (!m_vegetationInput.finalize() || !m_vegetationReadback.finalize())
 		{
 			m_vegetationAvailable.store(false, std::memory_order_release);
