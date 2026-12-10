@@ -21,6 +21,8 @@ namespace Engine
 	 */
 	struct TerrainGpuMeshData
 	{
+		/** @brief GPU record stride shared with TerrainTopologyTypes.hlsli and checked at CPU readback. */
+		static constexpr std::uint32_t CHUNK_METADATA_STRIDE = 104;
 		std::shared_ptr<DX12Resource> resource;
 		D3D12_VERTEX_BUFFER_VIEW vertexBufferView{};
 		D3D12_INDEX_BUFFER_VIEW indexBufferView{};
@@ -29,6 +31,9 @@ namespace Engine
 		std::uint32_t gridWidth = 0;
 		std::shared_ptr<DX12Resource> chunkIndexResource;
 		std::vector<D3D12_INDEX_BUFFER_VIEW> chunkIndexBufferViews;
+		D3D12_INDEX_BUFFER_VIEW chunkDrawIndexBufferView{};
+		/** @brief Immutable 104-byte GPU chunk records shared by generation and visibility shaders. */
+		std::shared_ptr<const DX12Resource> chunkMetadataResource;
 		/** @brief GPU height input retained independently of the generated vertex/index resource. */
 		std::shared_ptr<const TerrainGpuHeightData> heights;
 	};
@@ -170,7 +175,7 @@ namespace Engine
 		std::shared_ptr<DX12Resource> m_output;
 		std::shared_ptr<DX12Resource> m_input;
 		DX12Resource m_snapshot;
-		DX12Resource m_chunkMetadata;
+		std::shared_ptr<DX12Resource> m_chunkMetadata;
 		std::shared_ptr<DX12Resource> m_chunkOutput;
 		DX12UploadBuffer m_samples;
 		DX12UploadBuffer m_axes;

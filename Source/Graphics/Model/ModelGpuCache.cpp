@@ -178,6 +178,14 @@ namespace Engine
 		if (resource->terrainGpuMesh
 			&& (resource->terrainGpuMesh->resource == nullptr || resource->terrainGpuMesh->resource->get() == nullptr
 				|| !resource->terrainGpuMesh->chunkIndexResource || !resource->terrainGpuMesh->chunkIndexResource->get()
+				|| !resource->terrainGpuMesh->chunkMetadataResource || !resource->terrainGpuMesh->chunkMetadataResource->get()
+				|| resource->terrainGpuMesh->chunkMetadataResource->getDescription().Width
+					!= resource->source->meshes.size() * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.BufferLocation
+					!= resource->terrainGpuMesh->chunkIndexResource->get()->GetGPUVirtualAddress()
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.SizeInBytes
+					!= resource->terrainGpuMesh->chunkIndexResource->getDescription().Width
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.Format != DXGI_FORMAT_R32_UINT
 				|| resource->terrainGpuMesh->chunkIndexBufferViews.size() != resource->source->meshes.size()))
 		{
 			LOG_ERROR("[ModelGpuCache] Invalid GPU-resident terrain geometry for Model {}:{}.", handle.index, handle.generation);

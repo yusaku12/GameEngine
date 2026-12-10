@@ -268,6 +268,8 @@ namespace Engine
 				metrics->generatedGpuMeshBytes = prepared.gpuMesh->resource->getDescription().Width;
 			if (prepared.gpuMesh && prepared.gpuMesh->chunkIndexResource)
 				metrics->generatedGpuMeshBytes += prepared.gpuMesh->chunkIndexResource->getDescription().Width;
+			if (prepared.gpuMesh && prepared.gpuMesh->chunkMetadataResource)
+				metrics->generatedGpuMeshBytes += prepared.gpuMesh->chunkMetadataResource->getDescription().Width;
 			metrics->completed = true;
 		}
 		prepared.applied = std::move(request);

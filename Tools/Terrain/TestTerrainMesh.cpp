@@ -6,6 +6,7 @@
 #include "Terrain\Generation\TerrainGpuMesh.h"
 #include "Terrain\Generation\TerrainGpuNoise.h"
 #include "Graphics\DirectX12\Culling\TerrainLodSelection.h"
+#include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
 #include "Graphics\Renderer\RenderQueue.h"
 #include "Graphics\DirectX12\Rendering\Renderer.h"
 #include "Graphics\DirectX12\Diagnostics\FrameCapture.h"
@@ -129,7 +130,7 @@ namespace
 	}
 
 	bool testSelection(DX12Device& device, const std::vector<TerrainChunk>& chunks,
-		const TerrainLodSnapshot& lod, const TerrainGpuMeshData& gpu)
+		const TerrainLodSnapshot& lod, const TerrainGpuMeshData& gpu, const bool detailed)
 	{
 		DX12CommandQueue queue;
 		DX12Fence fence;
@@ -139,27 +140,97 @@ namespace
 			|| !commands.initialize(*device.get(), DX12CommandQueueType::DIRECT))
 			return false;
 		RenderQueue items;
-		for (std::size_t i = 0; i < chunks.size(); ++i)
-			for (const auto pass : { RenderPassType::Opaque, RenderPassType::DepthOnly,
-				RenderPassType::Shadow, RenderPassType::Shadow1, RenderPassType::Shadow2 })
+		DX12ShaderVisibleDescriptorHeaps heaps;
+		DX12DescriptorHeap clearHeap;
+		DX12Resource hierarchy;
+		std::optional<DX12DescriptorAllocation> srv, uav, clearUav;
+		if (detailed)
+		{
+			D3D12_RESOURCE_DESC description{};
+			description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			description.Width = description.Height = 4;
+			description.DepthOrArraySize = description.MipLevels = 1;
+			description.Format = DXGI_FORMAT_R32_FLOAT;
+			description.SampleDesc = { 1, 0 };
+			description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			if (!heaps.initialize(*device.get(), fence)
+				|| !clearHeap.initialize(*device.get(), { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, false })
+				|| !hierarchy.initialize(*device.get(), { .description = description }))
+				return false;
+			srv = heaps.resourceHeap().allocate();
+			uav = heaps.resourceHeap().allocate();
+			clearUav = clearHeap.allocate();
+			if (!srv || !uav || !clearUav || !srv->gpu || !uav->gpu)
+				return false;
+			D3D12_SHADER_RESOURCE_VIEW_DESC source{};
+			source.Format = description.Format;
+			source.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			source.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			source.Texture2D.MipLevels = 1;
+			device.get()->CreateShaderResourceView(hierarchy.get(), &source, srv->cpu.native);
+			D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
+			target.Format = description.Format;
+			target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			device.get()->CreateUnorderedAccessView(hierarchy.get(), nullptr, &target, uav->cpu.native);
+			device.get()->CreateUnorderedAccessView(hierarchy.get(), nullptr, &target, clearUav->cpu.native);
+		}
+		const std::array cameras{ Vector3::Zero, Vector3(0, 70, 0), Vector3(0, 100, 0),
+			Vector3(0, 220, 0), Vector3(0, 420, 0), Vector3(1000, 500, -1000) };
+		const auto boxFrustum = [](const double x, const double z, const double extent)
 			{
-				RenderItem item;
-				item.vertexBuffer = &gpu.vertexBufferView;
-				item.indexBuffer = &gpu.chunkIndexBufferViews[i];
-				item.worldBounds = chunks[i].bounds;
-				item.indexCount = lod.chunks[i].levels[0].count;
-				item.terrainLod = &lod.chunks[i];
-				item.terrainLodSettings = &lod.settings;
-				item.pass = pass;
-				if (!items.submit(item))
+				CameraFrustum result;
+				result.valid = true;
+				result.planes = { std::array{ 1.0, 0.0, 0.0, extent - x }, { -1.0, 0.0, 0.0, extent + x },
+					{ 0.0, 0.0, 1.0, extent - z }, { 0.0, 0.0, -1.0, extent + z },
+					{ 0.0, 0.0, 0.0, 1.0 }, { 0.0, 0.0, 0.0, 1.0 } };
+				return result;
+			};
+		for (std::uint32_t scenario = 0; scenario < (detailed ? 16u : 6u); ++scenario)
+		{
+			const Vector3 camera = cameras[scenario % cameras.size()];
+			const Matrix world = scenario < 6 ? Matrix::Identity
+				: Matrix::CreateScale(-1.3f, 0.7f, 1.9f) * Matrix::CreateRotationY(0.37f) * Matrix::CreateTranslation(37, 13, -21);
+			CameraFrustum cameraFrustum = boxFrustum(scenario == 10 ? 10000 : 21.3, -17.9, 18.7);
+			if (scenario == 11)
+				cameraFrustum.valid = false;
+			const CameraFrustum* frustum = scenario < 6 ? nullptr : &cameraFrustum;
+			const std::array shadowFrusta{ boxFrustum(-30.1, 0, 22.7), boxFrustum(17.3, -17.9, 35.1), boxFrustum(60.3, 10.1, 28.7) };
+			items.clear();
+			for (std::uint32_t object = 0; object < (scenario == 14 ? 2u : 1u); ++object)
+				for (const auto pass : { RenderPassType::Opaque, RenderPassType::DepthOnly,
+					RenderPassType::Shadow, RenderPassType::Shadow1, RenderPassType::Shadow2 })
+				{
+					RenderItem item;
+					item.vertexBuffer = &gpu.vertexBufferView;
+					item.indexBuffer = &gpu.chunkDrawIndexBufferView;
+					item.indexCount = gpu.indexCount;
+					item.worldMatrix = object == 0 ? world : world * Matrix::CreateTranslation(23.7f, 17.1f, -31.3f);
+					item.objectID = object + 1;
+					item.terrainGpuMesh = &gpu;
+					item.terrainLodSettings = &lod.settings;
+					item.pass = pass;
+					if (!items.submit(item))
+						return false;
+				}
+			items.sort();
+			if (!commands.begin(fence)
+				|| !selection.record(commands, *device.get(), fence, items.getItems(), camera, frustum,
+					frustum ? std::span(shadowFrusta) : std::span<const CameraFrustum>{}))
+				return false;
+			if (scenario >= 12)
+			{
+				const std::array<float, 4> depth{ scenario == 12 ? 0.0f : 1.0f, 0, 0, 0 };
+				if (!heaps.bind(*commands.getForRecording())
+					|| !hierarchy.transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+					return false;
+				commands.getForRecording()->ClearUnorderedAccessViewFloat(uav->gpu->native, clearUav->cpu.native, hierarchy.get(), depth.data(), 0, nullptr);
+				const auto view = Matrix(DirectX::XMMatrixLookToLH(Vector3(0, 500, 0), Vector3(0, -1, 0), Vector3::UnitZ));
+				if (!hierarchy.transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+					|| !selection.recordOcclusion(commands, { 4, 4, 1, srv->gpu->index },
+						view * CameraUtils::buildOrthographic(2000, 1, 0.1f, 2000), { 0, 0, 4, 4, 0, 1 }))
 					return false;
 			}
-		items.sort();
-		for (const Vector3 camera : { Vector3::Zero, Vector3(0, 70, 0), Vector3(0, 100, 0),
-			Vector3(0, 220, 0), Vector3(0, 420, 0), Vector3(1000, 500, -1000) })
-		{
-			if (!commands.begin(fence)
-				|| !selection.record(commands, *device.get(), fence, items.getItems(), camera) || !commands.close())
+			if (!commands.close())
 				return false;
 			ID3D12CommandList* lists[]{ commands.getForExecution() };
 			if (!queue.execute(lists))
@@ -168,25 +239,58 @@ namespace
 			if (!submitted || !commands.markSubmitted(submitted) || !selection.markSubmitted(submitted)
 				|| !fence.waitOnCpu(submitted))
 				return false;
-			std::vector<D3D12_DRAW_INDEXED_ARGUMENTS> draws(items.getItems().size());
-			if (!readBuffer(device, *selection.arguments(),
-				D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-				std::as_writable_bytes(std::span(draws))))
+			std::vector<std::byte> draws(selection.arguments()->GetDesc().Width);
+			std::vector<std::uint32_t> counters(selection.counts()->GetDesc().Width / 4);
+			if (!readBuffer(device, *selection.arguments(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, draws)
+				|| !readBuffer(device, *selection.counts(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+					std::as_writable_bytes(std::span(counters))))
 				return false;
 			for (std::size_t i = 0; i < items.getItems().size(); ++i)
 			{
 				const auto& item = items.getItems()[i];
-				const auto& draw = draws[selection.commandIndex(i)];
-				const auto level = isShadowPass(item.pass) ? 0
-					: selectTerrainLod(lod.settings, item.worldBounds, camera, item.terrainLod->levelCount);
-				const auto range = item.terrainLod->levels[level];
-				if (!check(draw.IndexCountPerInstance == range.count && draw.StartIndexLocation == range.start
-					&& draw.InstanceCount == 1 && draw.BaseVertexLocation == 0 && draw.StartInstanceLocation == 0,
-					"GPU per-view selection must agree for depth/color and retain full shadow cascades"))
+				const auto stream = selection.drawRange(i);
+				const auto count = counters[stream.countOffset / 4];
+				if (!check(stream.maximum == chunks.size() && count <= stream.maximum && items.getInstanceBatchSize(i) == 1,
+					"bounded GPU compact counts with independent whole-terrain instances"))
 					return false;
+				std::vector<std::pair<std::uint32_t, std::uint32_t>> expected, actual;
+				for (std::size_t chunk = 0; chunk < chunks.size(); ++chunk)
+				{
+					if (scenario == 12 && item.pass == RenderPassType::Opaque)
+						continue;
+					AABB bounds;
+					chunks[chunk].bounds.Transform(bounds, item.worldMatrix);
+					const auto* planes = frustum && isShadowPass(item.pass) ? &shadowFrusta[shadowCascadeIndex(item.pass)] : frustum;
+					if (planes && !isVisible(*planes, bounds))
+						continue;
+					const auto level = isShadowPass(item.pass) ? 0
+						: selectTerrainLod(lod.settings, bounds, camera, lod.chunks[chunk].levelCount);
+					const auto range = lod.chunks[chunk].levels[level];
+					const auto offset = static_cast<std::uint32_t>((gpu.chunkIndexBufferViews[chunk].BufferLocation
+						- gpu.chunkDrawIndexBufferView.BufferLocation) / 4);
+					expected.emplace_back(offset + range.start, range.count);
+				}
+				for (std::uint32_t command = 0; command < count; ++command)
+				{
+					D3D12_DRAW_INDEXED_ARGUMENTS draw{};
+					std::memcpy(&draw, draws.data() + stream.argumentOffset + command * sizeof(draw), sizeof(draw));
+					if (!check(draw.InstanceCount == 1 && draw.BaseVertexLocation == 0 && draw.StartInstanceLocation == 0,
+						"whole-terrain streams must retain the shared instance constants"))
+						return false;
+					actual.emplace_back(draw.StartIndexLocation, draw.IndexCountPerInstance);
+				}
+				std::ranges::sort(expected);
+				std::ranges::sort(actual);
+				if (!check(actual == expected, "compacted GPU frustum/LOD commands and independent shadow casters must match CPU reference"))
+				{
+					std::fprintf(stderr, "Scenario %u, pass %u: actual %zu, expected %zu\n", scenario, static_cast<unsigned>(item.pass),
+						actual.size(), expected.size());
+					return false;
+				}
 			}
 		}
-		return selection.finalize();
+		const bool finalized = selection.finalize();
+		return (detailed ? heaps.finalize() : true) && finalized;
 	}
 
 	bool testTopology(DX12Device& device, const std::uint32_t width, const std::uint32_t height,
@@ -287,7 +391,8 @@ namespace
 					return false;
 			}
 		}
-		return chunks.size() > 64 || testSelection(device, chunks, lod, *gpu);
+		return (chunks.size() > 64 && chunks.size() != 4096)
+			|| testSelection(device, chunks, lod, *gpu, width == 37 && height == 19 && chunkCells == 16);
 	}
 
 	bool validationMessages(ID3D12InfoQueue& info)
@@ -347,7 +452,16 @@ namespace
 		const auto modelSnapshot = std::make_shared<ModelResource>(std::move(built.model));
 		const auto cpuModel = ModelManager::instance().create(*modelSnapshot);
 		const auto gpuModel = ModelManager::instance().create(*modelSnapshot);
-		if (!cpuModel.isValid() || !gpuModel.isValid())
+		Heightmap flat;
+		ModelResource occluder;
+		TerrainMeshSettings occluderSettings;
+		occluderSettings.sizeX = occluderSettings.sizeZ = 27.3f;
+		occluderSettings.heightOffset = 12.0f;
+		if (!flat.createFlat(2, 2, 0) || !buildTerrainModel(flat, occluderSettings, occluder))
+			return false;
+		const auto occluderSnapshot = std::make_shared<ModelResource>(std::move(occluder));
+		const auto occluderModel = ModelManager::instance().create(*occluderSnapshot);
+		if (!cpuModel.isValid() || !gpuModel.isValid() || !occluderModel.isValid())
 			return false;
 		Scene lights({}, "Terrain test light");
 		auto* sun = lights.createGameObject();
@@ -365,12 +479,36 @@ namespace
 		material->emissiveIntensity = 1;
 		const auto sameImage = [](const DirectX::ScratchImage& a, const DirectX::ScratchImage& b)
 			{
-				return a.GetPixelsSize() != 0 && a.GetPixelsSize() == b.GetPixelsSize()
-					&& std::memcmp(a.GetPixels(), b.GetPixels(), a.GetPixelsSize()) == 0;
+				if (a.GetPixelsSize() == 0 || a.GetPixelsSize() != b.GetPixelsSize())
+					return false;
+				if (std::memcmp(a.GetPixels(), b.GetPixels(), a.GetPixelsSize()) == 0)
+					return true;
+				DirectX::ScratchImage left, right;
+				if (FAILED(DirectX::Convert(a.GetImages(), a.GetImageCount(), a.GetMetadata(),
+					DXGI_FORMAT_R32G32B32A32_FLOAT, DirectX::TEX_FILTER_DEFAULT, 0, left))
+					|| FAILED(DirectX::Convert(b.GetImages(), b.GetImageCount(), b.GetMetadata(),
+						DXGI_FORMAT_R32G32B32A32_FLOAT, DirectX::TEX_FILTER_DEFAULT, 0, right)))
+					return false;
+				float maximum = 0;
+				std::size_t changed = 0;
+				for (std::size_t i = 0; i < left.GetPixelsSize(); i += sizeof(float))
+				{
+					float x, y;
+					std::memcpy(&x, left.GetPixels() + i, sizeof(x));
+					std::memcpy(&y, right.GetPixels() + i, sizeof(y));
+					maximum = std::max(maximum, std::abs(x - y));
+					changed += x != y ? 1 : 0;
+				}
+				std::fprintf(stderr, "Image mismatch: %zu channels, maximum error %.9f\n", changed, maximum);
+				return false;
 			};
 		for (const bool deferred : { false, true })
-			for (const Vector3 position : { Vector3(0, 30, 0), Vector3(35, 40, -20) })
+			for (const Vector3 position : { Vector3(0, 30, 0), Vector3(35, 40, -20), Vector3(1000, 30, 1000) })
 			{
+				const bool offscreen = position.x == 1000;
+				const bool mixed = deferred && position.x == 0;
+				const auto viewMaterial = std::make_shared<MaterialAsset>(*material);
+				viewMaterial->renderState.surfaceType = deferred ? MaterialSurfaceType::AlphaTest : MaterialSurfaceType::Opaque;
 				renderer->setDeferredRenderingEnabled(deferred);
 				RenderView view;
 				view.camera.position = position;
@@ -396,12 +534,23 @@ namespace
 						ModelRenderSubmission submission;
 						submission.model = variant == 0 ? cpuModel : gpuModel;
 						submission.modelSnapshot = modelSnapshot;
-						submission.materialSnapshot = material;
+						submission.materialSnapshot = viewMaterial;
 						submission.terrainLod = built.lod;
 						submission.terrainGpuMesh = variant == 0 ? nullptr : built.gpuMesh;
 						submission.worldBounds = modelSnapshot->boundingBox;
 						submission.objectID = 123;
 						ModelRenderSubmissionQueue::instance().submit(std::move(submission));
+						if (mixed)
+						{
+							ModelRenderSubmission plane;
+							plane.model = occluderModel;
+							plane.modelSnapshot = occluderSnapshot;
+							plane.materialSnapshot = viewMaterial;
+							plane.worldBounds = occluderSnapshot->boundingBox;
+							plane.objectID = 124;
+							plane.castShadows = false;
+							ModelRenderSubmissionQueue::instance().submit(std::move(plane));
+						}
 						const auto frame = FrameProfiler::instance().beginFrame();
 						const bool rendered = renderer->render();
 						const bool ended = FrameProfiler::instance().endFrame(frame, 0.1);
@@ -410,18 +559,22 @@ namespace
 					}
 					DX12FrameCapture capture;
 					const auto& statistics = renderer->getStatistics();
-					if (!renderer->captureFrame(capture)
-						|| !check(statistics.terrainVisibleChunks != 0 && statistics.terrainShadowChunks != 0
-							&& std::ranges::all_of(statistics.shadowItems, [](const auto count) { return count != 0; }),
+					if (!renderer->captureFrame(capture) || !validationMessages(*info.Get())
+						|| !check((variant == 0 ? (offscreen ? statistics.terrainVisibleChunks == 0 : statistics.terrainVisibleChunks != 0)
+							: statistics.terrainGpuLodChunks == built.chunks.size())
+							&& (offscreen || (statistics.terrainShadowChunks != 0
+								&& std::ranges::all_of(statistics.shadowItems, [](const auto count) { return count != 0; }))),
 							"terrain must draw color, depth and all shadow cascades")
-						|| !check(variant == 0 || (statistics.terrainGpuLodChunks != 0
-							&& statistics.indirectCallCount > statistics.terrainVisibleChunks),
-							"GPU LOD must use indirect draws for depth and shadows as well as color"))
+						|| !check(variant == 0 || (statistics.renderItemCount == (mixed ? 7u : 5u)
+							&& statistics.instanceCount == (mixed ? 7u : 5u)
+							&& statistics.indirectCallCount == (mixed && variant == 2 ? 6u : 5u)
+							&& statistics.drawCallCount == (mixed ? (variant == 2 ? 1u : 2u) : 0u)),
+							"GPU terrain must prepare exactly five items/instances/indirect calls, independent of chunk count"))
 						return false;
 					if (variant == 0)
 					{
 						const auto* image = capture.display.GetImage(0, 0, 0);
-						if (!check(image && std::memcmp(image->pixels,
+						if (!offscreen && !check(image && std::memcmp(image->pixels,
 							image->pixels + (image->height / 2) * image->rowPitch + (image->width / 2) * 4, 4) != 0,
 							"pixel comparison must contain visible terrain rather than two clear frames"))
 							return false;
@@ -430,11 +583,16 @@ namespace
 					else if (!check(sameImage(reference.display, capture.display)
 						&& (!deferred || sameImage(reference.hdr, capture.hdr)),
 						"GPU LOD/Hi-Z rendering must match CPU-reference pixels, including shadows"))
+					{
+						std::fprintf(stderr, "Variant %u, deferred=%u, camera=(%.2f,%.2f,%.2f)\n",
+							variant, deferred ? 1u : 0u, position.x, position.y, position.z);
 						return false;
+					}
 				}
 			}
 		ModelManager::instance().unload(cpuModel);
 		ModelManager::instance().unload(gpuModel);
+		ModelManager::instance().unload(occluderModel);
 		const bool valid = validationMessages(*info.Get());
 		built.gpuMesh.reset();
 		info.Reset();
@@ -556,6 +714,24 @@ namespace
 		TerrainBuildResult result;
 		if (!check(buildTerrain(std::move(request), result) && result.gpuMesh
 			&& result.gpuMesh->chunkIndexBufferViews.size() == result.model.meshes.size(), "chunk/LOD GPU geometry"))
+			return false;
+		std::vector<std::byte> metadata(result.gpuMesh->chunkMetadataResource->getDescription().Width), retained(metadata.size());
+		TerrainBuildRequest replacementRequest;
+		replacementRequest.source = TerrainBuildSource::Flat;
+		replacementRequest.chunks.cellsPerChunk = 31;
+		TerrainBuildResult replacement;
+		TerrainBuildMetrics replacementMetrics;
+		if (!readBuffer(device, *result.gpuMesh->chunkMetadataResource->get(), D3D12_RESOURCE_STATE_COMMON, metadata)
+			|| !buildTerrain(std::move(replacementRequest), replacement, nullptr, nullptr, &replacementMetrics)
+			|| !readBuffer(device, *result.gpuMesh->chunkMetadataResource->get(), D3D12_RESOURCE_STATE_COMMON, retained)
+			|| !check(metadata == retained
+				&& result.gpuMesh->chunkMetadataResource != replacement.gpuMesh->chunkMetadataResource,
+				"queued terrain metadata must survive the next worker build unchanged")
+			|| !check(replacementMetrics.generatedGpuMeshBytes == replacement.gpuMesh->resource->getDescription().Width
+				+ replacement.gpuMesh->chunkIndexResource->getDescription().Width
+				+ replacement.gpuMesh->chunkMetadataResource->getDescription().Width,
+				"retained GPU geometry accounting must include immutable chunk metadata")
+			|| !testSelection(device, result.chunks, *result.lod, *result.gpuMesh, false))
 			return false;
 		DX12Fence fence;
 		ModelGpuCache cache;

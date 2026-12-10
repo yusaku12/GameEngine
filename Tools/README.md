@@ -1700,7 +1700,8 @@ Model の scissor rectangle は clear と同じ floor/ceil 規約を使います
 範囲外または有限でない入力は明示的に失敗させます。
 
 統計は直接送信、indirect 送信、完了した GPU color draw を区別します。
-**Frustum-visible Objects** はオクルージョン判定の統計ではありません。
+**CPU-visible Objects + GPU Terrain Candidates** は CPU 可視モデルと GPU 地形候補の数であり、
+GPU frustum／オクルージョン判定の統計ではありません。
 **Occluded Color Instances** は一意な GameObject 数ではなく、submesh instance 数を数えます。
 完了済み slot の統計は現在フレームより遅れることがあり、その slot でカリングが無効なら0を返します。
 カリング有効／無効時の GPU frame time を比較してください。小規模な Scene では Hi-Z の構築と
@@ -2017,6 +2018,7 @@ UV とスキニング既定値、単体 API の固定 grid index は CPU で再�
 この mesh 段階の readback は `64*頂点数` bytes です（高さ readback は別）。
 続く Terrain build の chunk/LOD 段階では、GPU が分割座標、bounds、LOD range と全体 grid 向け index を生成します。
 描画はその GPU index buffer を直接参照し、CPU による描画用 index 変換・upload は行いません。
+生成時の chunk metadata も不変 GPU resource として保持し、次の worker build と共有して書き換えません。
 既存 Model／PhysX API 用に、104 bytes/chunk の metadata と全 chunk/LOD index は別途 readback し、
 CPU chunk snapshot を構築します。したがって build 全体の転送量が `64*頂点数` bytes だけになるわけではありません。
 snapshot 用の一時 GPU buffer と CPU 展開領域も必要です。
@@ -2093,26 +2095,43 @@ double 比較と切替位置の丸めが異なる場合があります。GPU の
 レイヤー weight は変わりません。簡略化で内側のサーフェスは変化し、距離境界で急に切り替わると
 pop が生じることがあります。この段階では geomorphing、hysteresis、screen-error による選択は行いません。
 
-LOD が無効な場合も含め、マテリアル／draw の準備**前**にチャンク bounds をカメラ frustum と照合します。
-視錐台の外にあるチャンクはカメラ向け color/depth item を送信しません。
-選択された color、depth pre-pass、既存 Hi-Z draw は同じ index range を使います。
+GPU 地形は LOD が無効でも、CPU による地形全体／各チャンクの frustum 判定を行いません。
+CPU は material、instance constants、RenderItem を**地形×pass 単位**で準備します。
+不透明／alpha-test の color と depth が各1 item、影が有効なら各 cascade が1 item で、通常は最大5 item です。
+各 pass の GPU 入力は208 bytes の world matrix、clip plane、カメラ／LOD 設定だけです。
+チャンクごとの bounds／LOD range の再計算・毎フレーム upload や可視数の同期 readback はありません。
+GPU が常駐 metadata から world AABB を計算し、frustum 判定、LOD 選択、可視 command の圧縮と counter 生成を行います。
+各 pass は count buffer 付き `ExecuteIndirect` 1回で可視チャンクだけを描きます。最大 command 容量は
+20 bytes×全候補チャンク数（16-byte 境界に切上げ）、counter は16 bytes/pass です。
+FP32 の変換・plane 比較には入力の大きさに応じた保守的 margin を使い、境界付近は余分に残す場合があります。
+CPU／headless 生成モデルの描画は従来どおり CPU チャンクカリングと LOD 選択を使います。
+
+GPU の color と depth pre-pass は同じ frustum／LOD 入力を使います。
+Hi-Z が有効なら depth／shadow の後に、同フレームの Hi-Z で color stream だけを再圧縮します。
+通常モデルと共通の保守的 Hi-Z 判定を使い、地形だけの Scene でも hierarchy を生成します。
+FidelityFX SPD が使った private heap は共有 heap へ戻してから地形を処理します。
+透明モデルは従来の経路を維持し、GPU 地形に透明 material を渡した場合はエラーを記録します。
 Shadow は**各 cascade の light-space 範囲と level 0**を使います。カメラ外のチャンクも可視領域に影を落とせます。
 カメラ LOD を変更しても shadow geometry は簡略化されません。Cast Shadows と camera layer は
 通常のエンジン動作に従います。Frustum が無効な場合は保守的にカリングを迂回します。
+GPU 地形の shadow depth 範囲は地形全体の bounds から保守的に拡張し、light-space XY の
+チャンク判定は GPU で行います。CPU snapshot／PhysX の構築と初回 cache 準備は引き続き別途必要です。
 
 正準高さクエリと PhysX は常にフル解像度三角形を使います。LOD 生成後に TerrainCollider を追加／再有効化しても、
 追加された代替 index が重複する衝突ジオメトリとして cook されることはありません。
 LOD range／設定はキュー済み model snapshot と対になる不変 snapshot です。
 再生成、カメラ変更、所有者の破棄によってキュー済み draw の参照先が変わることはありません。
 
-Renderer の Model 統計には可視／カリング済み／shadow チャンク数と三角形数が表示されます。
-GPU 選択の level は CPU へ同期 readback しないため、GPU LOD のチャンク数を別表示し、
-三角形数にはそれらの level 0 上限値を含めます。CPU 選択の地形は選択後の数です。
-これらは **GPU occlusion より前**の数であり、GPU 上で可視な三角形数ではありません。
-`RendererStatistics::terrainLodChunks` は CPU 選択だけの内訳、`terrainGpuLodChunks` は GPU 選択対象数です。
+Renderer の Model 統計では CPU 可視／CPU カリング済みチャンクと GPU 候補を区別します。
+GPU の可視数と level は同期 readback せず、三角形数と shadow チャンク数には候補の level 0 上限を含めます。
+CPU 選択の地形は選択後の数です。これらは GPU 上で最終的に可視な三角形数ではありません。
+`RendererStatistics::terrainLodChunks` は CPU 選択だけの内訳、`terrainGpuLodChunks` は GPU frustum／LOD の候補数です。
+通常モデル向け `completedOcclusion` 統計には、専用 stream を使う GPU 地形を含めません。
+`indirectCallCount` は depth／shadow／color を含む CPU の API 提出数で、GPU の chunk draw 数ではありません。
 LOD が削減するのは三角形数であり、vertex buffer の常駐量や
-チャンク draw 数ではありません。代替 index range はメモリを増やします。
-早期カリングは draw 送信を減らしますが、フル解像度 shadow のジオメトリコストは意図的に維持します。
+チャンクごとのジオメトリ draw 数ではありません。GPU 経路は可視 draw の数を GPU counter で制限し、
+CPU の提出数を地形×pass 単位にまとめます。代替 index range はメモリを増やします。
+フル解像度 shadow のジオメトリコストは意図的に維持します。
 
 ```cpp
 if (!terrain->setLodSettings({ true, 4, 50.0f }))
@@ -2441,7 +2460,7 @@ GPU 作業は同じ hardware 上の描画と競合します。独立 queue で�
 保証されません。Readback と旧／置換 Terrain によってメモリ使用量が増えます。
 PhysX shape の最終接続と Renderer の初回 upload では、依然として適用時に負荷が発生する場合があります。
 
-### Terrain mesh・chunk・LOD 回帰テスト
+### Terrain mesh・chunk・GPU 駆動描画の回帰テスト
 
 対象構成の `GameEngine.vcxproj` を x64 でビルドした後、次を実行します。
 
@@ -2461,6 +2480,12 @@ D3D12 debug layer／GPU-based validation の warning 以上は失敗とし、一
 さらに非表示の検証用 window で実 Renderer を起動し、Forward/Deferred、異なる view、
 全 shadow cascade、frame slot 再利用と並列記録、Hi-Z 有効／無効の描画を実行します。
 GPU LOD の表示画像と HDR は CPU 参照描画との byte 一致を確認します。画像ファイルは保存しません。
+最大4,096チャンクを含む compact stream／counter と CPU 参照の可視集合・LOD range を比較し、
+部分チャンク、非一様／負の scale、無効 frustum、全チャンク不可視、独立した shadow caster を検証します。
+合成 Hi-Z の全遮蔽／全可視で color だけが更新され、depth／shadow が維持されることも確認します。
+複数地形の独立 counter、buffer 拡張・再利用、次の worker build 後の旧 metadata 保持、
+通常モデル混在、alpha-test、カメラ外の地形も対象です。
+実 Renderer では、チャンク数に依存せず地形1つが5 item／instance／indirect API call にまとまることを検証します。
 チャンク別 CPU snapshot と完全な CPU Model の保持は引き続き必要です。
 
 ## 自動植生配置 (Phase 10)

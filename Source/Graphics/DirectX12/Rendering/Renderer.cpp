@@ -1106,7 +1106,7 @@ namespace Engine
 				{
 					if (ImGui::Begin("Renderer Statistics"))
 					{
-						ImGui::Text("Frustum-visible Objects: %u", m_statistics.visibleObjects);
+						ImGui::Text("CPU-visible Objects + GPU Terrain Candidates: %u", m_statistics.visibleObjects);
 						bool deferredRenderingEnabled = m_deferredRenderingEnabled;
 						if (ImGui::Checkbox("Deferred Rendering", &deferredRenderingEnabled))
 							setDeferredRenderingEnabled(deferredRenderingEnabled);
@@ -1172,13 +1172,13 @@ namespace Engine
 							ImGui::TextUnformatted("Forward rendering is active.");
 						}
 						ImGui::Text("Frustum-culled Objects: %u", m_statistics.culledObjects);
-						ImGui::Text("Terrain chunks: %u visible, %u culled, %u shadow",
+						ImGui::Text("Terrain chunks: %u CPU visible, %u CPU culled, %u shadow candidates",
 							m_statistics.terrainVisibleChunks, m_statistics.terrainCulledChunks, m_statistics.terrainShadowChunks);
 						ImGui::Text("Terrain triangles: %llu / %llu full",
 							static_cast<unsigned long long>(m_statistics.terrainTriangles),
 							static_cast<unsigned long long>(m_statistics.terrainFullTriangles));
 						if (m_statistics.terrainGpuLodChunks)
-							ImGui::Text("GPU LOD: %u chunks (triangle count above is an upper bound)",
+							ImGui::Text("GPU visibility/LOD: %u candidates (triangle counts are upper bounds)",
 								m_statistics.terrainGpuLodChunks);
 						for (std::size_t cascade = 0; cascade < SHADOW_CASCADE_COUNT; ++cascade)
 							ImGui::Text("Shadow %u: %u items, %llu triangles",
@@ -2524,8 +2524,14 @@ namespace Engine
 					continue;
 				}
 
+				const bool gpuTerrain = submission.terrainGpuMesh != nullptr;
+				if (gpuTerrain && (!submission.terrainLod || submission.skinningPalette))
+				{
+					LOG_ERROR("[TerrainDraw] GPU terrain requires LOD settings and cannot use skeletal animation.");
+					return false;
+				}
 				const bool submitsShadow = m_shadowViewProjection.has_value() && submission.castShadows;
-				bool outsideCamera = submission.skinningPalette == nullptr && m_frustum
+				bool outsideCamera = !gpuTerrain && submission.skinningPalette == nullptr && m_frustum
 					&& !isVisible(*m_frustum, submission.worldBounds);
 				if (outsideCamera)
 					++m_frameStatistics.culledObjects;
@@ -2585,20 +2591,22 @@ namespace Engine
 
 				bool objectVisible = false;
 				bool modelResourceUsed = false;
-				for (std::size_t meshIndex = 0; meshIndex < gpuModel->meshes.size(); ++meshIndex)
+				const auto drawMeshCount = gpuTerrain ? std::size_t{ 1 } : gpuModel->meshes.size();
+				for (std::size_t meshIndex = 0; meshIndex < drawMeshCount; ++meshIndex)
 				{
 					const std::unique_ptr<ModelGpuMesh>& gpuMesh = gpuModel->meshes[meshIndex];
 					if (gpuMesh == nullptr)
 						continue;
 					const MeshResource& mesh = gpuModel->source->meshes[meshIndex];
-					const Matrix meshWorldMatrix = gpuMesh->nodeTransform * submission.worldMatrix;
-					AABB meshWorldBounds;
-					mesh.boundingBox.Transform(meshWorldBounds, meshWorldMatrix);
+					const Matrix meshWorldMatrix = gpuTerrain ? submission.worldMatrix : gpuMesh->nodeTransform * submission.worldMatrix;
+					AABB meshWorldBounds = submission.worldBounds;
+					if (!gpuTerrain)
+						mesh.boundingBox.Transform(meshWorldBounds, meshWorldMatrix);
 					const bool boundsCullable = submission.skinningPalette == nullptr
 						|| m_animatedMeshBounds[meshIndex].valid;
 					if (submission.skinningPalette != nullptr && boundsCullable)
 						meshWorldBounds = m_animatedMeshBounds[meshIndex].worldBounds;
-					const TerrainChunkLod* terrain = submission.terrainLod ? &submission.terrainLod->chunks[meshIndex] : nullptr;
+					const TerrainChunkLod* terrain = !gpuTerrain && submission.terrainLod ? &submission.terrainLod->chunks[meshIndex] : nullptr;
 					const bool terrainInCamera = !terrain || !m_frustum || isVisible(*m_frustum, meshWorldBounds);
 					std::array<bool, SHADOW_CASCADE_COUNT> inShadow{};
 					bool inAnyShadow = false;
@@ -2606,12 +2614,11 @@ namespace Engine
 					{
 						for (std::size_t cascade = 0; cascade < SHADOW_CASCADE_COUNT; ++cascade)
 						{
-							inShadow[cascade] = !boundsCullable || isVisible(shadowFrusta[cascade], meshWorldBounds);
+							inShadow[cascade] = gpuTerrain || !boundsCullable || isVisible(shadowFrusta[cascade], meshWorldBounds);
 							inAnyShadow = inAnyShadow || inShadow[cascade];
 						}
 					}
 					std::uint32_t terrainLevel = 0;
-					const bool gpuTerrainLod = terrain && submission.terrainGpuMesh != nullptr;
 					if (terrain)
 					{
 						if (terrain->levelCount == 0 || terrain->levelCount > terrain->levels.size()
@@ -2631,16 +2638,17 @@ namespace Engine
 							++m_frameStatistics.terrainCulledChunks;
 						if (!terrainInCamera && !inAnyShadow)
 							continue;
-						if (!gpuTerrainLod)
-							terrainLevel = selectTerrainLod(submission.terrainLod->settings, meshWorldBounds,
-								m_cameraPosition, terrain->levelCount);
+						terrainLevel = selectTerrainLod(submission.terrainLod->settings, meshWorldBounds,
+							m_cameraPosition, terrain->levelCount);
 					}
 
 					const auto submitSubMesh = [&](const std::uint32_t indexStart, const std::uint32_t indexCount,
 						const std::uint32_t materialIndex)
 						{
-							if (indexCount == 0 || indexStart > mesh.indices.size()
-								|| indexCount > mesh.indices.size() - indexStart)
+							const auto availableIndices = gpuTerrain
+								? submission.terrainGpuMesh->chunkDrawIndexBufferView.SizeInBytes / sizeof(std::uint32_t) : mesh.indices.size();
+							if (indexCount == 0 || indexStart > availableIndices
+								|| indexCount > availableIndices - indexStart)
 								return;
 
 							MaterialHandle materialHandle = materialIndex < submission.materials.size()
@@ -2656,10 +2664,15 @@ namespace Engine
 								pass = RenderPassType::AlphaTest;
 							else if (gpuMaterial->source->renderState.surfaceType == MaterialSurfaceType::Transparent)
 								pass = RenderPassType::Transparent;
+							if (gpuTerrain && pass == RenderPassType::Transparent)
+							{
+								LOG_ERROR("[TerrainDraw] GPU terrain requires an opaque or alpha-test material.");
+								return;
+							}
 							const Vector3 cameraRelativePosition = Vector3(meshWorldBounds.Center) - m_cameraPosition;
 							RenderItem colorItem{
 								.vertexBuffer = &gpuMesh->vertexBufferView,
-								.indexBuffer = &gpuMesh->indexBufferView,
+								.indexBuffer = gpuTerrain ? &submission.terrainGpuMesh->chunkDrawIndexBufferView : &gpuMesh->indexBufferView,
 								.worldMatrix = meshWorldMatrix,
 								.worldBounds = meshWorldBounds,
 								.indexStart = indexStart,
@@ -2682,18 +2695,22 @@ namespace Engine
 								.pass = pass,
 								.animationBoundsValid = submission.skinningPalette != nullptr && boundsCullable,
 								.receiveSssr = submission.receiveSssr,
-								.terrainLod = gpuTerrainLod ? terrain : nullptr,
-								.terrainLodSettings = gpuTerrainLod ? &submission.terrainLod->settings : nullptr,
+								.terrainGpuMesh = gpuTerrain ? submission.terrainGpuMesh.get() : nullptr,
+								.terrainLodSettings = gpuTerrain ? &submission.terrainLod->settings : nullptr,
 							};
-							const CameraFrustum* const cullingFrustum = m_frustum ? &*m_frustum : nullptr;
+							const CameraFrustum* const cullingFrustum = !gpuTerrain && m_frustum ? &*m_frustum : nullptr;
 							const bool submitted = terrainInCamera && m_modelRenderQueue.submit(colorItem, cullingFrustum);
+							if (submitted && gpuTerrain)
+							{
+								m_frameStatistics.terrainGpuLodChunks += static_cast<std::uint32_t>(
+									submission.terrainGpuMesh->chunkIndexBufferViews.size());
+								m_frameStatistics.terrainTriangles += indexCount / 3;
+								m_frameStatistics.terrainFullTriangles += indexCount / 3;
+							}
 							if (submitted && terrain)
 							{
 								++m_frameStatistics.terrainVisibleChunks;
-								if (gpuTerrainLod)
-									++m_frameStatistics.terrainGpuLodChunks;
-								else
-									++m_frameStatistics.terrainLodChunks[terrainLevel];
+								++m_frameStatistics.terrainLodChunks[terrainLevel];
 								m_frameStatistics.terrainTriangles += indexCount / 3;
 								m_frameStatistics.terrainFullTriangles += terrain->levels[0].count / 3;
 							}
@@ -2727,9 +2744,10 @@ namespace Engine
 										++m_frameStatistics.shadowItems[cascade];
 										m_frameStatistics.shadowTriangles[cascade] += shadowItem.indexCount / 3;
 									}
-									if (shadowSubmitted && terrain)
+									if (shadowSubmitted && (terrain || gpuTerrain))
 									{
-										++m_frameStatistics.terrainShadowChunks;
+										m_frameStatistics.terrainShadowChunks += gpuTerrain
+											? static_cast<std::uint32_t>(submission.terrainGpuMesh->chunkIndexBufferViews.size()) : 1u;
 										m_frameStatistics.terrainShadowTriangles += shadowItem.indexCount / 3;
 									}
 									materialUsed = shadowSubmitted || materialUsed;
@@ -2741,7 +2759,9 @@ namespace Engine
 								usedMaterials.push_back(materialHandle);
 						};
 
-					if (terrain)
+					if (gpuTerrain)
+						submitSubMesh(0, submission.terrainGpuMesh->indexCount, 0);
+					else if (terrain)
 					{
 						const auto range = terrain->levels[terrainLevel];
 						submitSubMesh(range.start, range.count, 0);
@@ -2809,8 +2829,16 @@ namespace Engine
 		}
 		if (!recordSkinning(commandList, frameIndex))
 			return false;
+		std::array<CameraFrustum, SHADOW_CASCADE_COUNT> shadowFrusta{};
+		if (m_shadowViewProjection)
+			for (std::size_t cascade = 0; cascade < SHADOW_CASCADE_COUNT; ++cascade)
+			{
+				shadowFrusta[cascade] = CameraUtils::buildWorldFrustum((*m_shadowViewProjection)[cascade], Matrix::Identity);
+				shadowFrusta[cascade].planes[4] = { 0.0, 0.0, 0.0, 1.0 };
+				shadowFrusta[cascade].planes[5] = { 0.0, 0.0, 0.0, 1.0 };
+			}
 		if (!m_terrainLodSelection[frameIndex].record(commandList, *m_device.get(), m_directFence,
-			m_modelRenderQueue.getItems(), m_cameraPosition))
+			m_modelRenderQueue.getItems(), m_cameraPosition, m_frustum ? &*m_frustum : nullptr, shadowFrusta))
 			return false;
 		const bool hasShadow = std::any_of(m_preparedModelDraws.begin(), m_preparedModelDraws.end(),
 			[](const DX12PreparedModelDraw& draw) { return isShadowPass(draw.item->pass); });
@@ -2877,7 +2905,9 @@ namespace Engine
 			if ((cullColor && !culling.record(queryList, *m_device.get(), m_directFence,
 				m_shaderVisibleDescriptorHeaps, m_depthBuffer,
 				m_hizPipeline, m_occlusionPipeline, m_modelRenderQueue, *m_modelInstanceBuffers[frameIndex].get(),
-				m_viewProjection, state.viewport, m_enableModelInstancing, state.terrainLods)) || !queryList.close())
+				m_viewProjection, state.viewport, m_enableModelInstancing))
+				|| (cullColor && !m_terrainLodSelection[frameIndex].recordOcclusion(
+					queryList, culling.getHierarchy(), m_viewProjection, state.viewport)) || !queryList.close())
 				return false;
 			m_frameStatistics.occlusionBatchCount = cullColor ? culling.getBatchCount() : 0;
 			if (m_frameStatistics.occlusionBatchCount != 0)

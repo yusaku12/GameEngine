@@ -486,6 +486,8 @@
     <None Include="Assets\Shaders\TerrainMesh.hlsl" />
     <None Include="Assets\Shaders\TerrainTopology.hlsl" />
     <None Include="Assets\Shaders\TerrainLod.hlsl" />
+    <None Include="Assets\Shaders\TerrainTopologyTypes.hlsli" />
+    <None Include="Assets\Shaders\HiZVisibility.hlsli" />
     <None Include="Schemas\FlatBuffers\Common.fbs" />
     <None Include="Schemas\FlatBuffers\CameraComponent.fbs" />
     <None Include="Schemas\FlatBuffers\PostProcessSettings.fbs" />

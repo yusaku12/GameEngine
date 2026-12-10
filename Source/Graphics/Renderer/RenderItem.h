@@ -11,8 +11,8 @@ namespace Engine
 {
 	class DX12UploadBuffer;
 	struct MaterialAsset;
-	struct TerrainChunkLod;
 	struct TerrainLodSettings;
+	struct TerrainGpuMeshData;
 
 	/**
 	 * @brief RenderItemが描画されるパス。
@@ -69,7 +69,7 @@ namespace Engine
 		RenderPassType pass = RenderPassType::Opaque;                   //!< 描画Pass
 		bool animationBoundsValid = false;                             //!< 現在のSkinning Paletteを包含するBoundsを算出済みか
 		bool receiveSssr = false;                                      //!< Whether this surface receives SSSR.
-		const TerrainChunkLod* terrainLod = nullptr;                     //!< Immutable GPU terrain ranges retained by frame submissions.
+		const TerrainGpuMeshData* terrainGpuMesh = nullptr;             //!< Whole-terrain GPU metadata; one item per terrain/pass, not per chunk.
 		const TerrainLodSettings* terrainLodSettings = nullptr;           //!< Applied GPU LOD recipe; non-owning frame reference.
 
 		/** @brief Static Boundsまたは検証済みPose Boundsをカリングに使用できるか。 @return 使用可能時true。 */

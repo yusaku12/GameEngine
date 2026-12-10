@@ -1658,6 +1658,12 @@
     <None Include="Assets\Shaders\TerrainLod.hlsl">
       <Filter>Assets\Shaders</Filter>
     </None>
+    <None Include="Assets\Shaders\TerrainTopologyTypes.hlsli">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\HiZVisibility.hlsli">
+      <Filter>Assets\Shaders</Filter>
+    </None>
     <None Include="Schemas\FlatBuffers\AnimationClip.fbs">
       <Filter>Schemas\FlatBuffers</Filter>
     </None>

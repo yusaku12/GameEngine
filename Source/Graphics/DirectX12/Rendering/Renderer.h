@@ -47,11 +47,11 @@ namespace Engine
 	 */
 	struct RendererStatistics
 	{
-		std::uint32_t visibleObjects = 0;            //!< 直近フレームの視錐台内に存在するModelHandle数
+		std::uint32_t visibleObjects = 0;            //!< CPU可視Model数とGPU Terrain候補数。GPU可視結果ではない
 		std::uint32_t culledObjects = 0;             //!< 直近フレームの視錐台外に存在するModelHandle数
 		std::uint32_t renderItemCount = 0;           //!< 直近フレームの描画対象となるModelRenderSubmission数
 		std::uint32_t drawCallCount = 0;             //!< CPUで提出したDirect Draw数。Indirectは別集計
-		std::uint32_t indirectCallCount = 0;         //!< 色描画ExecuteIndirectのCPU提出数。GPU Draw数ではない
+		std::uint32_t indirectCallCount = 0;         //!< 全Model PassのExecuteIndirect提出数。GPU Draw数ではない
 		std::uint32_t batchCount = 0;                //!< 直近フレームの描画バッチ数
 		std::uint32_t instanceCount = 0;             //!< 直近フレームの描画インスタンス数
 		std::uint32_t psoSwitchCount = 0;            //!< 直近フレームのGraphics PSO切り替え回数
@@ -63,11 +63,11 @@ namespace Engine
 		GpuOcclusionStatistics completedOcclusion;  //!< 再利用したFrame slotのGPU完了済み色描画統計
 		std::uint32_t modelCommandListCount = 0;     //!< Model描画を記録した独立Command List数
 		std::uint32_t modelRecordingThreadCount = 0; //!< 実際にModelコマンド記録を実行したThread数
-		std::uint32_t terrainVisibleChunks = 0;     //!< Current view's frustum-visible terrain chunks before GPU occlusion.
+		std::uint32_t terrainVisibleChunks = 0;     //!< CPU terrain's frustum-visible chunks; GPU terrain is counted separately.
 		std::uint32_t terrainCulledChunks = 0;      //!< Current view's layer/frustum-culled terrain chunks.
-		std::uint32_t terrainShadowChunks = 0;      //!< Terrain chunks submitted inside the independent shadow frustum.
+		std::uint32_t terrainShadowChunks = 0;      //!< CPU-visible shadow chunks plus GPU shadow candidates, summed across cascades.
 		std::uint64_t terrainTriangles = 0;         //!< CPU-selected triangles plus a full-resolution upper bound for GPU-selected chunks.
-		std::uint32_t terrainGpuLodChunks = 0;      //!< GPU-selected chunks; exact levels are not synchronously read back.
+		std::uint32_t terrainGpuLodChunks = 0;      //!< GPU frustum/LOD candidates; visible counts and levels are not synchronously read back.
 		std::uint64_t terrainFullTriangles = 0;     //!< Full-resolution baseline for those visible chunks.
 		std::uint64_t terrainShadowTriangles = 0;   //!< Full-resolution triangles submitted for independent shadows.
 		std::array<std::uint32_t, SHADOW_CASCADE_COUNT> shadowItems{}; //!< Shadow submissions per cascade.

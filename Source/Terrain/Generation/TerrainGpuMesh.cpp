@@ -153,7 +153,7 @@ namespace Engine
 		m_vegetationProfilingAvailable = false;
 		m_noise.samples.reset();
 		m_snapshot.finalize();
-		m_chunkMetadata.finalize();
+		m_chunkMetadata.reset();
 		m_chunkOutput.reset();
 		m_vegetationOutput.finalize();
 		m_initialized.store(false, std::memory_order_release);

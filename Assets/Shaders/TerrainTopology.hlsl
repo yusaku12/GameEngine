@@ -1,3 +1,5 @@
+#include "TerrainTopologyTypes.hlsli"
+
 cbuffer Recipe : register(b0)
 {
     uint width;
@@ -7,22 +9,9 @@ cbuffer Recipe : register(b0)
     uint lodEnabled;
 };
 
-struct Chunk
-{
-    uint2 origin;
-    uint2 cells;
-    float3 minimum;
-    uint indexOffset;
-    float3 maximum;
-    uint indexCount;
-    uint levelCount;
-    uint3 padding;
-    uint2 levels[5];
-};
-
 ByteAddressBuffer vertices : register(t0);
-StructuredBuffer<Chunk> chunks : register(t1);
-RWStructuredBuffer<Chunk> outputChunks : register(u0);
+StructuredBuffer<TerrainChunk> chunks : register(t1);
+RWStructuredBuffer<TerrainChunk> outputChunks : register(u0);
 RWStructuredBuffer<uint> indices : register(u1);
 
 uint axisCount(uint cells, uint step)
@@ -62,7 +51,7 @@ void csChunks(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     uint columns = (width - 2) / cellsPerChunk + 1;
     uint2 coordinate = uint2(group.x % columns, group.x / columns);
-    Chunk chunk = (Chunk)0;
+    TerrainChunk chunk = (TerrainChunk)0;
     chunk.origin = coordinate * cellsPerChunk;
     chunk.cells = min(cellsPerChunk, uint2(width - 1, height - 1) - chunk.origin);
     uint lastX = (width - 2) % cellsPerChunk + 1;
@@ -112,12 +101,12 @@ void csChunks(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
 }
 
-uint globalIndex(Chunk chunk, uint2 local)
+uint globalIndex(TerrainChunk chunk, uint2 local)
 {
     return (chunk.origin.y + local.y) * width + chunk.origin.x + local.x;
 }
 
-void storeTriangle(Chunk chunk, uint address, uint2 a, uint2 b, uint2 c)
+void storeTriangle(TerrainChunk chunk, uint address, uint2 a, uint2 b, uint2 c)
 {
     int2 ab = int2(b) - int2(a), ac = int2(c) - int2(a);
     bool reverse = ab.y * ac.x - ab.x * ac.y < 0;
@@ -141,7 +130,7 @@ uint2 stripVertex(uint side, uint coordinate, uint2 cells, bool inner)
 [numthreads(64, 1, 1)]
 void csIndices(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    Chunk chunk = chunks[group.x];
+    TerrainChunk chunk = chunks[group.x];
     uint address = chunk.indexOffset;
     for (uint cell = lane; cell < chunk.cells.x * chunk.cells.y; cell += 64)
     {

@@ -20,7 +20,7 @@ namespace Engine
 			std::array<std::uint32_t, 3> padding;
 			std::array<TerrainLodRange, 5> levels;
 		};
-		static_assert(sizeof(ChunkSnapshot) == 104 && offsetof(ChunkSnapshot, levels) == 64);
+		static_assert(sizeof(ChunkSnapshot) == TerrainGpuMeshData::CHUNK_METADATA_STRIDE && offsetof(ChunkSnapshot, levels) == 64);
 
 		D3D12_RESOURCE_DESC topologyBuffer(const std::uint64_t bytes)
 		{
@@ -68,7 +68,8 @@ namespace Engine
 		const auto count = columns * rows;
 		const std::array recipe{ width, height, chunks.cellsPerChunk, lod.maxLevel, lod.enabled ? 1u : 0u };
 		const auto metadataBytes = static_cast<std::uint64_t>(count) * sizeof(ChunkSnapshot);
-		if (!m_chunkMetadata.initialize(*m_device.Get(), { .description = topologyBuffer(metadataBytes) })
+		m_chunkMetadata = std::make_shared<DX12Resource>();
+		if (!m_chunkMetadata->initialize(*m_device.Get(), { .description = topologyBuffer(metadataBytes) })
 			|| !m_readback.initialize(*m_device.Get(), m_fence, metadataBytes))
 			return false;
 
@@ -108,16 +109,16 @@ namespace Engine
 		if (!m_commands.begin(m_fence))
 			return false;
 		if (!m_chunkPipeline.bind(m_commands)
-			|| !m_chunkMetadata.transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return abortRecording();
 		auto* native = m_commands.getForRecording();
 		native->SetComputeRoot32BitConstants(0, static_cast<UINT>(recipe.size()), recipe.data(), 0);
 		native->SetComputeRootShaderResourceView(1, gpu.resource->get()->GetGPUVirtualAddress());
-		native->SetComputeRootUnorderedAccessView(3, m_chunkMetadata.get()->GetGPUVirtualAddress());
+		native->SetComputeRootUnorderedAccessView(3, m_chunkMetadata->get()->GetGPUVirtualAddress());
 		native->Dispatch(count, 1, 1);
-		if (!m_chunkMetadata.transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+		if (!m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			return abortRecording();
-		native->CopyBufferRegion(m_readback.get(), 0, m_chunkMetadata.get(), 0, metadataBytes);
+		native->CopyBufferRegion(m_readback.get(), 0, m_chunkMetadata->get(), 0, metadataBytes);
 		if (!submit())
 			return false;
 		std::vector<ChunkSnapshot> cpuChunks(count);
@@ -173,18 +174,19 @@ namespace Engine
 			|| !m_readback.initialize(*m_device.Get(), m_fence, indexBytes) || !m_commands.begin(m_fence))
 			return false;
 		if (!m_indexPipeline.bind(m_commands)
-			|| !m_chunkMetadata.transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 			|| !m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return abortRecording();
 		native = m_commands.getForRecording();
 		native->SetComputeRoot32BitConstants(0, static_cast<UINT>(recipe.size()), recipe.data(), 0);
-		native->SetComputeRootShaderResourceView(2, m_chunkMetadata.get()->GetGPUVirtualAddress());
+		native->SetComputeRootShaderResourceView(2, m_chunkMetadata->get()->GetGPUVirtualAddress());
 		native->SetComputeRootUnorderedAccessView(4, m_chunkOutput->get()->GetGPUVirtualAddress());
 		native->Dispatch(count, 1, 1);
 		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			return abortRecording();
 		native->CopyBufferRegion(m_readback.get(), 0, m_chunkOutput->get(), 0, indexBytes);
-		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
+		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON)
+			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
 			return abortRecording();
 		if (!submit())
 			return false;
@@ -257,6 +259,9 @@ namespace Engine
 		snapshot = std::move(lodSnapshot);
 		gpu.chunkIndexResource = m_chunkOutput;
 		gpu.chunkIndexBufferViews = std::move(views);
+		gpu.chunkDrawIndexBufferView = { m_chunkOutput->get()->GetGPUVirtualAddress(),
+			static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT };
+		gpu.chunkMetadataResource = m_chunkMetadata;
 		return true;
 	}
 }
