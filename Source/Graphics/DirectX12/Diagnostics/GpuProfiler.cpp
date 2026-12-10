@@ -18,7 +18,7 @@ namespace Engine
 		const HRESULT frequencyResult = queue.GetTimestampFrequency(&timestampFrequency);
 		if (FAILED(frequencyResult) || timestampFrequency == 0)
 		{
-			LOG_ERROR("[GPU Profiler] Failed to query Direct Queue timestamp frequency (HRESULT: 0x{:08X}).",
+			LOG_ERROR("[GPU Profiler] Failed to query queue timestamp frequency (HRESULT: 0x{:08X}).",
 				static_cast<unsigned long>(frequencyResult));
 			return false;
 		}
@@ -113,6 +113,18 @@ namespace Engine
 			return false;
 		}
 		frame.pending = true;
+		return true;
+	}
+
+	bool DX12GpuProfiler::cancelFrame(const std::uint32_t frameIndex)
+	{
+		if (frameIndex >= m_frames.size() || m_frames[frameIndex].pending)
+		{
+			LOG_ERROR("[GPU Profiler] Cannot cancel an invalid or submitted Frame slot.");
+			return false;
+		}
+		m_frames[frameIndex].frameId = 0;
+		m_frames[frameIndex].recording = false;
 		return true;
 	}
 

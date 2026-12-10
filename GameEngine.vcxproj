@@ -21,6 +21,7 @@
     <ClInclude Include="Source\Terrain\Generation\TerrainBuild.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuNoise.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuMesh.h" />
+    <ClInclude Include="Source\Terrain\Generation\TerrainGpuProfiling.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainErosion.h" />
     <ClInclude Include="Source\Terrain\Editing\TerrainSculpt.h" />
     <ClInclude Include="Source\Terrain\Vegetation\TerrainVegetation.h" />

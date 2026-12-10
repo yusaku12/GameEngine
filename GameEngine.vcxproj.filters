@@ -1547,6 +1547,9 @@
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuMesh.h">
       <Filter>Source\Terrain\Generation</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Terrain\Generation\TerrainGpuProfiling.h">
+      <Filter>Source\Terrain\Generation</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Terrain\Generation\TerrainNoise.h">
       <Filter>Source\Terrain\Generation</Filter>
     </ClInclude>

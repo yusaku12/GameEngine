@@ -34,7 +34,7 @@ namespace Engine
 	struct TerrainMeshSettings;
 	struct TerrainMaterialSettings;
 	enum class TerrainGenerationStage;
-	struct TerrainGpuReadbackMetrics;
+	struct TerrainGpuMetrics;
 	struct TerrainGpuNoiseData;
 
 	/**
@@ -75,7 +75,7 @@ namespace Engine
 			const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
-			TerrainGpuReadbackMetrics* metrics = nullptr, const TerrainGpuNoiseData* gpuSamples = nullptr);
+			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuNoiseData* gpuSamples = nullptr);
 		/**
 		 * @brief Records noise and mesh generation on one compute queue before waiting for either readback.
 		 * @param noise Noise recipe.
@@ -92,7 +92,7 @@ namespace Engine
 		bool generateFromNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, Heightmap& heights, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
-			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr);
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
 		/**
 		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
 		 * @param heights Authoritative normalized terrain samples.
@@ -105,14 +105,14 @@ namespace Engine
 		 */
 		bool generateVegetationCandidates(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
-			const std::atomic<bool>* cancelled = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr);
+			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr);
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
 		bool generateInternal(const Heightmap* heights, Heightmap* noiseHeights, const TerrainNoiseSettings* noise,
 			const TerrainMeshSettings& settings, const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
-			std::atomic<TerrainGenerationStage>* stage, TerrainGpuReadbackMetrics* metrics,
+			std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
 			const TerrainGpuNoiseData* gpuSamples);
 		Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 		DX12CommandQueue m_queue;
@@ -120,6 +120,12 @@ namespace Engine
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
 		DX12ComputePipeline m_vegetationPipeline;
+		DX12GpuProfiler m_noiseProfiler;
+		DX12GpuProfiler m_meshProfiler;
+		DX12GpuProfiler m_vegetationProfiler;
+		bool m_noiseProfilingAvailable = false;
+		bool m_meshProfilingAvailable = false;
+		bool m_vegetationProfilingAvailable = false;
 		std::shared_ptr<DX12Resource> m_output;
 		std::shared_ptr<DX12Resource> m_input;
 		DX12UploadBuffer m_samples;

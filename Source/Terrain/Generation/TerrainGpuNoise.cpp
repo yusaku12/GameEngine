@@ -2,6 +2,7 @@
 #include "Terrain\Generation\TerrainGpuNoise.h"
 #include "Terrain\Data\Heightmap.h"
 #include "Terrain\Generation\TerrainBuild.h"
+#include "Terrain\Generation\TerrainGpuProfiling.h"
 #include "Graphics\Shader\Shader.h"
 #include <cmath>
 #include "Core\Logging\Logger.h"
@@ -81,6 +82,9 @@ namespace Engine
 			LOG_ERROR("[TerrainGpuNoise] Cannot initialize compute pipeline/queue.");
 			return false;
 		}
+		m_profilingAvailable = m_profiler.initialize(device, *m_queue.get(), m_fence);
+		if (!m_profilingAvailable)
+			LOG_WARNING("[TerrainGpuNoise] GPU timestamp measurements are unavailable.");
 		m_available.store(true, std::memory_order_release);
 		return true;
 	}
@@ -105,8 +109,9 @@ namespace Engine
 	{
 		m_available.store(false, std::memory_order_release);
 		const std::scoped_lock lock(m_mutex);
-		if (!drain() || !m_readback.finalize() || !m_coordinates.finalize())
+		if (!drain() || !m_profiler.finalize() || !m_readback.finalize() || !m_coordinates.finalize())
 			return false;
+		m_profilingAvailable = false;
 		m_output.reset();
 		m_commands.finalize();
 		m_pipeline.finalize();
@@ -117,7 +122,7 @@ namespace Engine
 	}
 
 	bool TerrainGpuNoise::generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled,
-		std::atomic<TerrainGenerationStage>* stage, TerrainGpuReadbackMetrics* metrics,
+		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
 		const TerrainMeshSettings* mesh, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination)
 	{
 		if (!validateTerrainNoiseSettings(settings) || (mesh && !validateTerrainMeshSettings(*mesh)))
@@ -164,7 +169,20 @@ namespace Engine
 		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
 		list->SetComputeRootShaderResourceView(1, m_coordinates.getGpuVirtualAddress());
 		list->SetComputeRootUnorderedAccessView(2, m_output->get()->GetGPUVirtualAddress());
+		TerrainGpuTimestamp timestamp;
+		if (!timestamp.begin(metrics && m_profilingAvailable ? &m_profiler : nullptr, m_commands))
+		{
+			if (!m_commands.close())
+				m_available.store(false, std::memory_order_release);
+			return false;
+		}
 		list->Dispatch((settings.width + 7) / 8, (settings.height + 7) / 8, 1);
+		if (!timestamp.end(m_commands))
+		{
+			if (!m_commands.close())
+				m_available.store(false, std::memory_order_release);
+			return false;
+		}
 		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			return false;
 		list->CopyBufferRegion(m_readback.get(), 0, m_output->get(), 0, bytes);
@@ -184,18 +202,27 @@ namespace Engine
 		m_pendingFence = m_fence.signal(*m_queue.get());
 		if (m_pendingFence == 0 || !m_commands.markSubmitted(m_pendingFence)
 			|| !m_coordinates.markUsed(m_pendingFence) || !m_readback.markPending(m_pendingFence)
+			|| !timestamp.submit(m_pendingFence)
 			|| !drain())
 		{
 			m_available.store(false, std::memory_order_release);
 			LOG_ERROR("[TerrainGpuNoise] Compute submission/readback synchronization failed.");
 			return false;
 		}
+		const auto readbackWait = std::chrono::steady_clock::now() - readbackStart;
+		if (metrics && !timestamp.collect(metrics->noiseMilliseconds))
+		{
+			m_available.store(false, std::memory_order_release);
+			LOG_ERROR("[TerrainGpuNoise] Cannot collect compute timestamps.");
+			return false;
+		}
+		const auto copyStart = std::chrono::steady_clock::now();
 		if (stopped() || !m_readback.read(std::as_writable_bytes(std::span(samples))) || stopped())
 			return false;
 		if (metrics)
 		{
 			metrics->milliseconds += std::chrono::duration<double, std::milli>(
-				std::chrono::steady_clock::now() - readbackStart).count();
+				readbackWait + (std::chrono::steady_clock::now() - copyStart)).count();
 			metrics->bytes += bytes;
 			++metrics->count;
 		}

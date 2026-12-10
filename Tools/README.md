@@ -2161,6 +2161,11 @@ GPU の処理と fence 待機は呼び出し元の段階に含まれます。Rea
 fence 待機と CPU コピーの合計で、段階時間の内数です。GPU timestamp ではなく、CPU と GPU の
 処理時間を分離するものではありません。中止／失敗時は完了した readback と実行済み段階のみを表示します。
 GPU noise と mesh を連結する場合、両者の座標準備・GPU 処理・readback は Mesh 段階に含まれます。
+別途表示する GPU noise／mesh／vegetation は、それぞれ compute queue の timestamp 差です。
+noise は dispatch と、連結時の resource transition を含み、mesh と vegetation は dispatch を計測します。
+同一 build 中の再生成や複数植生レイヤーは各項目に合算します。GPU queue の待ち時間、
+readback、CPU 準備、描画は含みません。timestamp の初期化に失敗した項目はログに警告を記録し、
+表示しません。
 Height samples と CPU model の頂点／index は成功した build の論理データ量です。Generated GPU
 mesh buffer は生成された buffer の論理サイズであり、複数チャンク／LOD 時は適用後に保持されないことが
 あります。これらには allocation overhead、一時領域、旧地形、PhysX、植生、texture は含まれず、
@@ -2170,7 +2175,7 @@ mesh buffer は生成された buffer の論理サイズであり、複数チャ
 必要な PhysX shape がすべて準備できた時点で同じ世代を一括適用します。それまでは描画、
 クエリ、物理、保存に前の適用済み世代を使い、失敗・キャンセル時は前の世代を保持します。
 これは移行先の設計方針であり、現在の CPU 正準データと readback 経路を変更するものではありません。
-Terrain 固有の GPU timestamp、初回 upload、描画準備、総メモリの計測はまだ含まれません。
+初回 upload、描画準備、総メモリの計測はまだ含まれません。
 既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
 
 ゲーム／描画／physics の処理をすべて join した後、`Window::run` は

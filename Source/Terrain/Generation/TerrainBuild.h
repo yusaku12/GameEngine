@@ -35,12 +35,15 @@ namespace Engine
 		Source, Erosion, Mesh, Layers, Chunks, Collision, Lod, Vegetation, Count
 	};
 
-	/** @brief Completed GPU readbacks; wall time includes waiting for the compute fence. */
-	struct TerrainGpuReadbackMetrics
+	/** @brief Completed readbacks and optional compute queue timestamps. */
+	struct TerrainGpuMetrics
 	{
-		double milliseconds = 0;
-		std::uint64_t bytes = 0;
-		std::uint32_t count = 0;
+		double milliseconds = 0;                         //!< CPU readback fence wait and copy wall time.
+		std::uint64_t bytes = 0;                        //!< Completed readback payload bytes.
+		std::uint32_t count = 0;                        //!< Completed readback operations.
+		std::optional<double> noiseMilliseconds;        //!< Sum of completed GPU noise timestamps.
+		std::optional<double> meshMilliseconds;         //!< Sum of completed GPU mesh timestamps.
+		std::optional<double> vegetationMilliseconds;   //!< Sum of completed GPU vegetation timestamps.
 	};
 
 	/** @brief Per-request measurements, available once the worker has finished. */
@@ -51,7 +54,7 @@ namespace Engine
 		std::uint64_t modelVertexBytes = 0;
 		std::uint64_t modelIndexBytes = 0;
 		std::uint64_t generatedGpuMeshBytes = 0;
-		TerrainGpuReadbackMetrics readback;
+		TerrainGpuMetrics gpu;
 		bool completed = false;
 	};
 

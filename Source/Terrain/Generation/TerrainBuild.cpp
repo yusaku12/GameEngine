@@ -138,7 +138,7 @@ namespace Engine
 				if (request.gpuNoise
 					? (!enter(TerrainGenerationStage::GpuNoise)
 						|| !TerrainGpuNoise::instance().generate(request.noise, request.heightmap, cancelled, stage,
-							metrics ? &metrics->readback : nullptr,
+							metrics ? &metrics->gpu : nullptr,
 							request.applyErosion ? nullptr : &request.mesh, request.applyErosion ? nullptr : &gpuNoise))
 					: !generateTerrainNoise(request.noise, request.heightmap, cancelled))
 					return false;
@@ -175,9 +175,9 @@ namespace Engine
 				if (chainedGpuNoise
 					? !TerrainGpuMesh::instance().generateFromNoise(request.noise, request.mesh, request.material,
 						request.heightmap, prepared.model, prepared.gpuMesh, cancelled, stage,
-						metrics ? &metrics->readback : nullptr)
+						metrics ? &metrics->gpu : nullptr)
 					: !TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
-					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->readback : nullptr,
+					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
 					gpuNoise.get()))
 					return false;
 			}
@@ -267,7 +267,7 @@ namespace Engine
 					const auto& layer = request.vegetation.layers[index];
 					if (layer.enabled && !TerrainGpuMesh::instance().generateVegetationCandidates(
 						request.heightmap, request.mesh, layer, candidates[index], cancelled,
-						metrics ? &metrics->readback : nullptr))
+						metrics ? &metrics->gpu : nullptr))
 						return false;
 				}
 				if (!buildTerrainVegetationFromCandidates(

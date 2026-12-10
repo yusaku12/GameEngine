@@ -6,6 +6,7 @@
 #include <vector>
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Command\Fence.h"
+#include "Graphics\DirectX12\Diagnostics\GpuProfiler.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Resource.h"
 #include "Terrain\Generation\TerrainNoise.h"
@@ -15,7 +16,7 @@ namespace Engine
 	class Heightmap;
 	struct TerrainMeshSettings;
 	enum class TerrainGenerationStage;
-	struct TerrainGpuReadbackMetrics;
+	struct TerrainGpuMetrics;
 
 	/** @brief GPU noise samples, published in COMMON after the producing compute fence completes. */
 	struct TerrainGpuNoiseData
@@ -68,7 +69,7 @@ namespace Engine
 		 * @return True on successful readback/assignment; false on logged error or cancellation.
 		 */
 		bool generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled = nullptr,
-			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr,
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr,
 			const TerrainMeshSettings* mesh = nullptr, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination = nullptr);
 		/**
 		 * @brief Records noise into a caller-owned compute list and prepares its readback buffer.
@@ -91,6 +92,8 @@ namespace Engine
 		DX12Fence m_fence;
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
+		DX12GpuProfiler m_profiler;
+		bool m_profilingAvailable = false;
 		std::shared_ptr<DX12Resource> m_output;
 		DX12UploadBuffer m_coordinates;
 		DX12ReadbackBuffer m_readback;

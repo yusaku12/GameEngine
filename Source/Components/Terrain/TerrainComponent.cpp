@@ -1195,10 +1195,16 @@ namespace Engine
 					ImGui::Text("%s: %.2f ms", terrainBuildMetricName(static_cast<TerrainBuildMetric>(index)),
 						*metrics.milliseconds[index]);
 			}
-			if (metrics.readback.count != 0)
+			if (metrics.gpu.count != 0)
 				ImGui::Text("Readback wait and copy: %.2f ms, %llu bytes, %u operations",
-					metrics.readback.milliseconds, static_cast<unsigned long long>(metrics.readback.bytes),
-					metrics.readback.count);
+					metrics.gpu.milliseconds, static_cast<unsigned long long>(metrics.gpu.bytes),
+					metrics.gpu.count);
+			if (metrics.gpu.noiseMilliseconds)
+				ImGui::Text("GPU noise dispatch: %.3f ms", *metrics.gpu.noiseMilliseconds);
+			if (metrics.gpu.meshMilliseconds)
+				ImGui::Text("GPU mesh dispatch: %.3f ms", *metrics.gpu.meshMilliseconds);
+			if (metrics.gpu.vegetationMilliseconds)
+				ImGui::Text("GPU vegetation dispatch: %.3f ms", *metrics.gpu.vegetationMilliseconds);
 			if (metrics.completed)
 			{
 				ImGui::Text("Height samples: %llu bytes", static_cast<unsigned long long>(metrics.heightBytes));
