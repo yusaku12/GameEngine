@@ -2014,8 +2014,8 @@ LOD 0 と衝突形状は元の対角線を維持します。高さクエリは T
 三角形インデックス、平滑法線、tangent frame、自動レイヤー weight を生成し、
 CPU に読み戻した完全 mesh をチャンク分割・PhysX cook・LOD に使用します。
 位置と UV の軸は CPU で準備します。高さのスケーリングは通常 CPU で準備し、GPU noise を使う場合は
-GPU で計算した値が CPU と一致することを確認してから GPU 出力を mesh 生成に再利用します。
-一致しない場合は警告を記録し、CPU で準備した sample を upload します。GPU と CPU の法線・weight は演算精度の違いにより
+GPU で計算した値を mesh 生成に再利用し、readback 時に CPU の変換結果との一致を確認します。
+一致しない場合は警告を記録し、CPU で準備した sample を upload して mesh を再生成します。GPU と CPU の法線・weight は演算精度の違いにより
 完全には一致しない場合があります。急峻なレイヤー境界（傾斜ブレンドが1度以下）や
 非正規化浮動小数点値を含む場合は、境界での誤判定を避けるため weight を CPU で補正し、
 補正が必要な地形の描画には CPU mesh upload を使います。
@@ -2160,6 +2160,7 @@ Chunks、PhysX cooking、LOD、Vegetation の実行済み段階を CPU の経過
 GPU の処理と fence 待機は呼び出し元の段階に含まれます。Readback wait and copy は提出後の
 fence 待機と CPU コピーの合計で、段階時間の内数です。GPU timestamp ではなく、CPU と GPU の
 処理時間を分離するものではありません。中止／失敗時は完了した readback と実行済み段階のみを表示します。
+GPU noise と mesh を連結する場合、両者の座標準備・GPU 処理・readback は Mesh 段階に含まれます。
 Height samples と CPU model の頂点／index は成功した build の論理データ量です。Generated GPU
 mesh buffer は生成された buffer の論理サイズであり、複数チャンク／LOD 時は適用後に保持されないことが
 あります。これらには allocation overhead、一時領域、旧地形、PhysX、植生、texture は含まれず、
@@ -2340,8 +2341,10 @@ upload/UAV/readback buffer、fence を所有します。専用 Terrain worker �
 要求の完了に renderer frame は不要です。単体 backend の同時呼び出しは内部で直列化されます。
 直接呼び出す `generate` method は CPU を block するため、frame callback 内での使用を想定していません。
 
-Readback 後、既存の worker pipeline が**同じ高さ sample**から mesh 法線／tangent、
-material weight、chunk、フル解像度 PhysX cook、LOD を構築します。
+侵食を適用しない GPU noise 要求では、同一 compute queue に noise と mesh を続けて記録し、
+間で CPU readback を待たずに実行します。その後、同じ高さ sample と mesh を読み戻して
+chunk、フル解像度 PhysX cook、LOD を構築します。侵食を適用する場合は、侵食前に高さを
+読み戻し、CPU 侵食の後に mesh を生成します。
 その後フレーム境界の transaction で Terrain を置き換えます。保存データ、高さ query、衝突形状、
 描画結果がそれぞれ独立に再生成され、食い違うことはありません。現行 Payload は **8** です。
 正準 sample と既存の noise/erosion authoring recipe を保存し、queue、GPU handle、実行方式は保存しません。
@@ -2373,10 +2376,10 @@ Terrain PSO は処理中不変であり、この段階では hot reload しま�
 Shader の変更を反映するには再ビルドして再起動してください。
 
 **制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
-GPU noise の高さは CPU readback 後も GPU 上に保持され、変換後高さの一致を確認できれば mesh 生成で
-直接参照します。noise 出力の CPU snapshot も mesh dispatch が完了するまで保持し、異なる高さや
-変換設定を誤って渡した場合はエラーにします。現時点では mesh dispatch より先に CPU readback の完了を待つため、
-readback と描画を独立させた完全な GPU 常駐 pipeline ではありません。
+侵食を適用しない GPU noise の高さは mesh dispatch で直接参照されます。両方の dispatch 後に
+高さを読み戻し、変換後高さが CPU と一致しない場合は mesh を再生成します。
+個別 API に GPU noise 出力を渡す場合は高さや変換設定の不一致をエラーにします。
+適用前に高さと mesh の readback が必要なため、描画を独立させた完全な GPU 常駐 pipeline ではありません。
 GPU mesh の頂点は複数 chunk と LOD でも Renderer が共有して参照します。CPU で作成した各 chunk の
 LOD index を全体グリッド用に変換して upload します。単一 chunk の LOD 0 は GPU の index も直接参照します。
 CPU で layer weight の精度補正が必要な場合は、補正結果を反映するため CPU mesh upload を使います。

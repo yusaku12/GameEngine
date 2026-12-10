@@ -24,6 +24,33 @@ namespace Engine
 		};
 		struct Sample { float height, y; };
 		static_assert(sizeof(Recipe) == 28 && sizeof(Sample) == 8);
+
+		std::vector<Coordinate> makeCoordinates(const TerrainNoiseSettings& settings, const std::uint32_t octaves)
+		{
+			std::vector<Coordinate> coordinates;
+			coordinates.reserve(static_cast<std::size_t>(settings.width + settings.height) * octaves);
+			const auto appendAxis = [&](const std::uint32_t count, const float offset)
+				{
+					const std::size_t start = coordinates.size();
+					coordinates.resize(start + static_cast<std::size_t>(count) * octaves);
+					for (std::uint32_t sample = 0; sample < count; ++sample)
+					{
+						double value = static_cast<double>(sample) / (count - 1) * settings.frequency + offset;
+						for (std::uint32_t octave = 0; octave < octaves; ++octave)
+						{
+							const double cell = std::floor(value);
+							const auto bits = static_cast<std::uint64_t>(static_cast<std::int64_t>(cell));
+							coordinates[start + static_cast<std::size_t>(octave) * count + sample] = {
+								static_cast<std::uint32_t>(bits), static_cast<std::uint32_t>(bits >> 32),
+								static_cast<float>(value - cell) };
+							value *= settings.lacunarity;
+						}
+					}
+				};
+			appendAxis(settings.width, settings.offsetX);
+			appendAxis(settings.height, settings.offsetZ);
+			return coordinates;
+		}
 	}
 
 	TerrainGpuNoise& TerrainGpuNoise::instance()
@@ -112,28 +139,7 @@ namespace Engine
 		if (!drain())
 			return false;
 		const std::uint32_t octaves = settings.mode == TerrainNoiseMode::Perlin ? 1 : settings.octaves;
-		std::vector<Coordinate> coordinates;
-		coordinates.reserve(static_cast<std::size_t>(settings.width + settings.height) * octaves);
-		const auto appendAxis = [&](const std::uint32_t count, const float offset)
-			{
-				const std::size_t start = coordinates.size();
-				coordinates.resize(start + static_cast<std::size_t>(count) * octaves);
-				for (std::uint32_t sample = 0; sample < count; ++sample)
-				{
-					double value = static_cast<double>(sample) / (count - 1) * settings.frequency + offset;
-					for (std::uint32_t octave = 0; octave < octaves; ++octave)
-					{
-						const double cell = std::floor(value);
-						const auto bits = static_cast<std::uint64_t>(static_cast<std::int64_t>(cell));
-						coordinates[start + static_cast<std::size_t>(octave) * count + sample] = {
-							static_cast<std::uint32_t>(bits), static_cast<std::uint32_t>(bits >> 32),
-							static_cast<float>(value - cell) };
-						value *= settings.lacunarity;
-					}
-				}
-			};
-		appendAxis(settings.width, settings.offsetX);
-		appendAxis(settings.height, settings.offsetZ);
+		const auto coordinates = makeCoordinates(settings, octaves);
 		const auto bytes = static_cast<std::uint64_t>(settings.width) * settings.height * sizeof(Sample);
 		D3D12_RESOURCE_DESC description{};
 		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -216,5 +222,44 @@ namespace Engine
 			}
 		}
 		return true;
+	}
+
+	bool TerrainGpuNoise::record(const TerrainNoiseSettings& settings, const TerrainMeshSettings& mesh,
+		ID3D12Device& device, const DX12Fence& fence, DX12CommandList& commands, TerrainGpuNoiseRecording& recording)
+	{
+		if (!validateTerrainNoiseSettings(settings) || !validateTerrainMeshSettings(mesh))
+			return false;
+		const std::scoped_lock lock(m_mutex);
+		if (!isAvailable() || m_device.Get() != &device || commands.getForRecording() == nullptr)
+		{
+			LOG_ERROR("[TerrainGpuNoise] Cannot record noise on an unavailable backend, device, or command list.");
+			return false;
+		}
+		const std::uint32_t octaves = settings.mode == TerrainNoiseMode::Perlin ? 1 : settings.octaves;
+		const auto coordinates = makeCoordinates(settings, octaves);
+		const auto bytes = static_cast<std::uint64_t>(settings.width) * settings.height * sizeof(Sample);
+		D3D12_RESOURCE_DESC description{};
+		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		description.Width = bytes;
+		description.Height = 1;
+		description.DepthOrArraySize = description.MipLevels = 1;
+		description.SampleDesc = { 1, 0 };
+		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		if (!recording.coordinates.initialize(device, fence, coordinates.size() * sizeof(Coordinate))
+			|| !recording.coordinates.write(std::as_bytes(std::span(coordinates)))
+			|| !recording.readback.initialize(device, fence, bytes)
+			|| !recording.samples.initialize(device, { .description = description })
+			|| !m_pipeline.bind(commands)
+			|| !recording.samples.transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			return false;
+		const Recipe recipe{ settings.width, settings.height, octaves, settings.seed, settings.persistence,
+			mesh.heightScale, mesh.heightOffset };
+		auto* list = commands.getForRecording();
+		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
+		list->SetComputeRootShaderResourceView(1, recording.coordinates.getGpuVirtualAddress());
+		list->SetComputeRootUnorderedAccessView(2, recording.samples.get()->GetGPUVirtualAddress());
+		list->Dispatch((settings.width + 7) / 8, (settings.height + 7) / 8, 1);
+		return recording.samples.transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	}
 }

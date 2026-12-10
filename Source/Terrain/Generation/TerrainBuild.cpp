@@ -121,6 +121,9 @@ namespace Engine
 				return true;
 			};
 		std::shared_ptr<const TerrainGpuNoiseData> gpuNoise;
+		const bool useGpuMesh = TerrainGpuMesh::instance().isInitialized();
+		const bool chainedGpuNoise = request.source == TerrainBuildSource::Noise && request.gpuNoise
+			&& !request.applyErosion && useGpuMesh;
 		if (!enter(TerrainGenerationStage::Source))
 			return false;
 		{
@@ -130,6 +133,8 @@ namespace Engine
 			switch (request.source)
 			{
 			case TerrainBuildSource::Noise:
+				if (chainedGpuNoise)
+					break;
 				if (request.gpuNoise
 					? (!enter(TerrainGenerationStage::GpuNoise)
 						|| !TerrainGpuNoise::instance().generate(request.noise, request.heightmap, cancelled, stage,
@@ -161,12 +166,17 @@ namespace Engine
 		}
 		if (!enter(TerrainGenerationStage::Mesh))
 			return false;
-		const bool useGpuMesh = TerrainGpuMesh::instance().isInitialized();
 		{
 			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Mesh);
 			if (useGpuMesh)
 			{
-				if (!TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
+				if (chainedGpuNoise && !enter(TerrainGenerationStage::GpuNoise))
+					return false;
+				if (chainedGpuNoise
+					? !TerrainGpuMesh::instance().generateFromNoise(request.noise, request.mesh, request.material,
+						request.heightmap, prepared.model, prepared.gpuMesh, cancelled, stage,
+						metrics ? &metrics->readback : nullptr)
+					: !TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
 					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->readback : nullptr,
 					gpuNoise.get()))
 					return false;

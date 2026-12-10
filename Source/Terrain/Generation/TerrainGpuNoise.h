@@ -28,6 +28,14 @@ namespace Engine
 		std::vector<float> samples;
 	};
 
+	/** @brief Noise resources recorded on another compute queue; owner must retain them until its fence completes. */
+	struct TerrainGpuNoiseRecording
+	{
+		DX12Resource samples;
+		DX12UploadBuffer coordinates;
+		DX12ReadbackBuffer readback;
+	};
+
 	/**
 	 * @brief Independent compute queue for seeded noise; no render resources or scene objects are accessed.
 	 * @thread_safety generate calls are serialized internally. initialize/shutdown require external
@@ -62,6 +70,19 @@ namespace Engine
 		bool generate(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled = nullptr,
 			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuReadbackMetrics* metrics = nullptr,
 			const TerrainMeshSettings* mesh = nullptr, std::shared_ptr<const TerrainGpuNoiseData>* gpuDestination = nullptr);
+		/**
+		 * @brief Records noise into a caller-owned compute list and prepares its readback buffer.
+		 * @param settings Validated noise recipe.
+		 * @param mesh Height transform used by the mesh shader.
+		 * @param device Device shared with this backend.
+		 * @param fence Fence of the caller's compute queue.
+		 * @param commands Caller-owned recording command list.
+		 * @param recording Caller-owned resources retained until its submitted fence completes.
+		 * @return True when dispatch and the UAV-to-SRV transition were recorded.
+		 * @thread_safety Initialization and shutdown require external exclusion from recording and execution.
+		 */
+		bool record(const TerrainNoiseSettings& settings, const TerrainMeshSettings& mesh, ID3D12Device& device,
+			const DX12Fence& fence, DX12CommandList& commands, TerrainGpuNoiseRecording& recording);
 	private:
 		TerrainGpuNoise() = default;
 		bool drain();
