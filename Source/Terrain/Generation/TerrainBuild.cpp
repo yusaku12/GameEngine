@@ -203,7 +203,15 @@ namespace Engine
 			return false;
 		{
 			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Chunks);
-			if (!partitionTerrainModel(prepared.model,
+			prepared.lod = std::make_shared<TerrainLodSnapshot>();
+			if (prepared.gpuMesh)
+			{
+				if (!TerrainGpuMesh::instance().generateChunks(prepared.model, *prepared.gpuMesh,
+					request.chunks, request.lod, prepared.chunks, *prepared.lod, cancelled,
+					metrics ? &metrics->gpu : nullptr))
+					return false;
+			}
+			else if (!partitionTerrainModel(prepared.model,
 				request.heightmap.width(), request.heightmap.height(), request.chunks, prepared.chunks))
 				return false;
 		}
@@ -219,46 +227,8 @@ namespace Engine
 			return false;
 		{
 			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Lod);
-			prepared.lod = std::make_shared<TerrainLodSnapshot>();
-			if (!buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod))
+			if (!prepared.gpuMesh && !buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod))
 				return false;
-			if (prepared.gpuMesh)
-			{
-				prepared.gpuMesh->chunkIndices.reserve(prepared.chunks.size());
-				for (const auto& chunk : prepared.chunks)
-				{
-					if (cancelled && cancelled->load(std::memory_order_acquire))
-						return false;
-					if (chunk.meshIndex != prepared.gpuMesh->chunkIndices.size()
-						|| chunk.meshIndex >= prepared.model.meshes.size())
-					{
-						LOG_ERROR("[TerrainBuild] Invalid chunk index while preparing GPU terrain.");
-						return false;
-					}
-					const auto& mesh = prepared.model.meshes[chunk.meshIndex];
-					auto& indices = prepared.gpuMesh->chunkIndices.emplace_back();
-					indices.reserve(mesh.indices.size());
-					const std::uint32_t stride = chunk.cellsX + 1;
-					for (const std::uint32_t index : mesh.indices)
-					{
-						if (indices.size() % 4096 == 0 && cancelled && cancelled->load(std::memory_order_acquire))
-							return false;
-						if (index >= mesh.vertices.size())
-						{
-							LOG_ERROR("[TerrainBuild] Invalid chunk vertex index while preparing GPU terrain.");
-							return false;
-						}
-						const auto global = (chunk.sampleZ + index / stride) * prepared.gpuMesh->gridWidth
-							+ chunk.sampleX + index % stride;
-						if (global >= prepared.gpuMesh->vertexCount)
-						{
-							LOG_ERROR("[TerrainBuild] Chunk vertex is outside the GPU terrain grid.");
-							return false;
-						}
-						indices.push_back(global);
-					}
-				}
-			}
 		}
 		if (!enter(TerrainGenerationStage::Vegetation))
 			return false;
@@ -296,6 +266,8 @@ namespace Engine
 			}
 			if (prepared.gpuMesh && prepared.gpuMesh->resource)
 				metrics->generatedGpuMeshBytes = prepared.gpuMesh->resource->getDescription().Width;
+			if (prepared.gpuMesh && prepared.gpuMesh->chunkIndexResource)
+				metrics->generatedGpuMeshBytes += prepared.gpuMesh->chunkIndexResource->getDescription().Width;
 			metrics->completed = true;
 		}
 		prepared.applied = std::move(request);

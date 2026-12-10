@@ -23,11 +23,13 @@ struct Batch
     uint indexCount;
     uint indexStart;
     int baseVertex;
+    uint lodCommand;
 };
 
 StructuredBuffer<Candidate> candidates : register(t1);
 ByteAddressBuffer instances : register(t2);
 StructuredBuffer<Batch> batches : register(t3);
+ByteAddressBuffer terrainCommands : register(t4);
 RWByteAddressBuffer visibleInstances : register(u0);
 RWByteAddressBuffer commands : register(u1);
 static const uint INSTANCE_STRIDE = 208;
@@ -127,7 +129,14 @@ void csMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (lane == 0)
     {
         const uint address = batchIndex * 24;
-        commands.Store4(address, uint4(batch.indexCount, visibleCount, batch.indexStart, asuint(batch.baseVertex)));
+        uint indexCount = batch.indexCount, indexStart = batch.indexStart;
+        if (batch.lodCommand != 0xffffffff)
+        {
+            uint3 selected = terrainCommands.Load3(batch.lodCommand * 20);
+            indexCount = selected.x;
+            indexStart = selected.z;
+        }
+        commands.Store4(address, uint4(indexCount, visibleCount, indexStart, asuint(batch.baseVertex)));
         commands.Store2(address + 16, uint2(0, visibleCount != 0 ? 1 : 0));
     }
 }

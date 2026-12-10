@@ -177,7 +177,8 @@ namespace Engine
 		resource->terrainGpuMesh = std::move(terrainGpuMesh);
 		if (resource->terrainGpuMesh
 			&& (resource->terrainGpuMesh->resource == nullptr || resource->terrainGpuMesh->resource->get() == nullptr
-				|| resource->terrainGpuMesh->chunkIndices.size() != resource->source->meshes.size()))
+				|| !resource->terrainGpuMesh->chunkIndexResource || !resource->terrainGpuMesh->chunkIndexResource->get()
+				|| resource->terrainGpuMesh->chunkIndexBufferViews.size() != resource->source->meshes.size()))
 		{
 			LOG_ERROR("[ModelGpuCache] Invalid GPU-resident terrain geometry for Model {}:{}.", handle.index, handle.generation);
 			return nullptr;
@@ -235,8 +236,13 @@ namespace Engine
 			if (resource->terrainGpuMesh)
 			{
 				const auto& terrain = *resource->terrainGpuMesh;
-				const auto& chunkIndices = terrain.chunkIndices[resource->meshes.size()];
-				if (chunkIndices.size() != indices.size() || terrain.vertexBufferView.BufferLocation == 0
+				const auto& chunkView = terrain.chunkIndexBufferViews[resource->meshes.size()];
+				const auto chunkBegin = terrain.chunkIndexResource->get()->GetGPUVirtualAddress();
+				const auto chunkBytes = terrain.chunkIndexResource->getDescription().Width;
+				if (chunkView.SizeInBytes != indexBufferSize || chunkView.Format != DXGI_FORMAT_R32_UINT
+					|| chunkView.BufferLocation < chunkBegin || chunkView.BufferLocation - chunkBegin > chunkBytes
+					|| chunkView.SizeInBytes > chunkBytes - (chunkView.BufferLocation - chunkBegin)
+					|| terrain.vertexBufferView.BufferLocation == 0
 					|| terrain.vertexBufferView.SizeInBytes != static_cast<std::uint64_t>(terrain.vertexCount) * sizeof(ModelVertex)
 					|| terrain.vertexBufferView.StrideInBytes != sizeof(ModelVertex)
 					|| terrain.indexBufferView.BufferLocation == 0
@@ -247,22 +253,7 @@ namespace Engine
 					return nullptr;
 				}
 				mesh->vertexBufferView = terrain.vertexBufferView;
-				if (terrain.chunkIndices.size() == 1 && indices.size() == terrain.indexCount)
-					mesh->indexBufferView = terrain.indexBufferView;
-				else
-				{
-					if (!mesh->indexBuffer.initialize(*m_device->get(), *m_fence, indexBufferSize)
-						|| !mesh->indexBuffer.write(std::as_bytes(std::span(chunkIndices))))
-					{
-						LOG_ERROR("[ModelGpuCache] GPU terrain chunk index upload failed: {}", sourceMesh.name);
-						return nullptr;
-					}
-					mesh->indexBufferView = {
-						.BufferLocation = mesh->indexBuffer.getGpuVirtualAddress(),
-						.SizeInBytes = static_cast<UINT>(mesh->indexBuffer.getSize()),
-						.Format = DXGI_FORMAT_R32_UINT,
-					};
-				}
+				mesh->indexBufferView = chunkView;
 			}
 			else
 			{

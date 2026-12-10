@@ -10,6 +10,7 @@ namespace Engine
 	class DX12ComputePipeline;
 	class DX12Shader;
 	class RenderQueue;
+	class DX12TerrainLodSelection;
 
 	/** @brief Fence完了済みの色描画統計。インスタンスはSubMesh単位で数える。 */
 	struct GpuOcclusionStatistics
@@ -65,13 +66,14 @@ namespace Engine
 		 * @param viewProjection CameraのView Projection。
 		 * @param viewport Depth Target内のCamera Viewport。右端・下端のFloat丸め誤差のみ許容する。
 		 * @param instancing Rendererと同じバッチ分割設定。
+		 * @param terrainLods Optional per-view GPU terrain draw arguments, recorded before depth.
 		 * @return 記録成功時true。
 		 */
 		bool record(DX12CommandList& commandList, ID3D12Device& device, const DX12Fence& fence,
 			DX12ShaderVisibleDescriptorHeaps& descriptorHeaps, DX12Resource& depth,
 			const DX12ComputePipeline& depthPipeline, const DX12ComputePipeline& cullPipeline,
 			const RenderQueue& queue, ID3D12Resource& instances, const Matrix& viewProjection,
-			const D3D12_VIEWPORT& viewport, bool instancing);
+			const D3D12_VIEWPORT& viewport, bool instancing, const DX12TerrainLodSelection* terrainLods = nullptr);
 
 		/**
 		 * @brief 圧縮Instanceを設定し、Count Buffer付きIndirect Drawを記録する。
@@ -109,6 +111,7 @@ namespace Engine
 			std::uint32_t indexCount = 0;
 			std::uint32_t indexStart = 0;
 			std::int32_t baseVertex = 0;
+			std::uint32_t lodCommand = UINT32_MAX;
 		};
 		struct Command
 		{
@@ -116,7 +119,7 @@ namespace Engine
 			std::uint32_t count = 0;
 		};
 		static_assert(sizeof(Candidate) == 32);
-		static_assert(sizeof(Batch) == 20);
+		static_assert(sizeof(Batch) == 24);
 		static_assert(sizeof(Command) == 24 && offsetof(Command, count) == 20);
 		static constexpr std::uint32_t INSTANCE_STRIDE = sizeof(float) * 52;
 
@@ -127,6 +130,7 @@ namespace Engine
 		bool releaseHeapDescriptors();
 
 		Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_signature;
+		const DX12TerrainLodSelection* m_terrainLods = nullptr;
 		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr;
 		std::vector<std::uint32_t> m_descriptorIndices;
 		std::optional<DX12DescriptorAllocation> m_depthAllocation;

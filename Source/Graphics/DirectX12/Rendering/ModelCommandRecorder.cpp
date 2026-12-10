@@ -1,6 +1,7 @@
 ﻿#include "Pch.h"
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
+#include "Graphics\DirectX12\Culling\TerrainLodSelection.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Core\Threading\JobSystem.h"
@@ -198,7 +199,8 @@ namespace Engine
 			native.SetGraphicsRoot32BitConstants(4, 16, &properties.baseColor.x, 0);
 			const std::uint32_t mask = item.materialProperties.getOverrideMask();
 			native.SetGraphicsRoot32BitConstants(4, 1, &mask, 16);
-			if (state.culling != nullptr && state.culling->execute(native, draw.itemIndex))
+			if ((state.culling != nullptr && state.culling->execute(native, draw.itemIndex))
+				|| (state.terrainLods != nullptr && state.terrainLods->execute(native, draw.itemIndex)))
 			{
 				++context.statistics.indirectCallCount;
 			}

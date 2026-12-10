@@ -14,6 +14,7 @@ namespace Engine
 	class DX12GraphicsPipeline;
 	class DX12GpuOcclusionCulling;
 	class DX12ShaderVisibleDescriptorHeaps;
+	class DX12TerrainLodSelection;
 
 	/**
 	 * @brief 描画コマンド記録のために準備されたモデル描画データ
@@ -53,6 +54,7 @@ namespace Engine
 		D3D12_VIEWPORT shadowViewport{};               //!< 描画対象の RenderItem のシャドウマップ用ビューポート
 		D3D12_RECT shadowScissor{};                    //!< 描画対象の RenderItem のシャドウマップ用シザー矩形
 		const DX12GpuOcclusionCulling* culling = nullptr; //!< 同フレーム色描画用GPU可視判定への非所有参照
+		const DX12TerrainLodSelection* terrainLods = nullptr; //!< Per-view GPU draw arguments, also used by depth and shadow.
 	};
 
 	/**

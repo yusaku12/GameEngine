@@ -10,11 +10,13 @@
 #include "Graphics\DirectX12\Resource\Resource.h"
 #include "Terrain\Generation\TerrainGpuNoise.h"
 #include "Terrain\Vegetation\TerrainVegetation.h"
+#include "Terrain\Geometry\TerrainLod.h"
+#include "Terrain\Geometry\TerrainChunks.h"
 
 namespace Engine
 {
 	/**
-	 * @brief GPU-resident full-resolution terrain grid retained for direct renderer use.
+	 * @brief GPU-resident terrain grid and optional generated chunk/LOD indices for direct renderer use.
 	 * @details Published in COMMON after compute completion; buffer reads on the direct queue use implicit promotion.
 	 */
 	struct TerrainGpuMeshData
@@ -25,7 +27,8 @@ namespace Engine
 		std::uint32_t vertexCount = 0;
 		std::uint32_t indexCount = 0;
 		std::uint32_t gridWidth = 0;
-		std::vector<std::vector<std::uint32_t>> chunkIndices;
+		std::shared_ptr<DX12Resource> chunkIndexResource;
+		std::vector<D3D12_INDEX_BUFFER_VIEW> chunkIndexBufferViews;
 		/** @brief GPU height input retained independently of the generated vertex/index resource. */
 		std::shared_ptr<const TerrainGpuHeightData> heights;
 	};
@@ -110,6 +113,24 @@ namespace Engine
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
 			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
 		/**
+		 * @brief Generates chunk bounds, crack-free LODs and global draw indices on GPU.
+		 * @details CPU chunk models mirror GPU topology for existing queries and PhysX.
+		 * Outputs are replaced only after completed readback and validation.
+		 * @param model Complete generated grid, replaced by CPU chunk snapshots on success.
+		 * @param gpu Matching unpublished GPU mesh, receives retained GPU index views.
+		 * @param chunks Validated chunk settings.
+		 * @param lod Validated LOD settings.
+		 * @param metadata Receives row-major chunk bounds and coordinates.
+		 * @param snapshot Receives LOD ranges matching CPU and GPU index buffers.
+		 * @param cancelled Optional cancellation flag.
+		 * @param metrics Optional readback metrics accumulator.
+		 * @return False on logged failure or cancellation.
+		 */
+		bool generateChunks(ModelResource& model, TerrainGpuMeshData& gpu,
+			const TerrainChunkSettings& chunks, const TerrainLodSettings& lod,
+			std::vector<TerrainChunk>& metadata, TerrainLodSnapshot& snapshot,
+			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr);
+		/**
 		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
 		 * @param heights Authoritative normalized terrain samples.
 		 * @param mesh Applied terrain dimensions and height transform.
@@ -137,6 +158,8 @@ namespace Engine
 		DX12Fence m_fence;
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
+		DX12ComputePipeline m_chunkPipeline;
+		DX12ComputePipeline m_indexPipeline;
 		DX12ComputePipeline m_vegetationPipeline;
 		DX12GpuProfiler m_noiseProfiler;
 		DX12GpuProfiler m_meshProfiler;
@@ -147,6 +170,8 @@ namespace Engine
 		std::shared_ptr<DX12Resource> m_output;
 		std::shared_ptr<DX12Resource> m_input;
 		DX12Resource m_snapshot;
+		DX12Resource m_chunkMetadata;
+		std::shared_ptr<DX12Resource> m_chunkOutput;
 		DX12UploadBuffer m_samples;
 		DX12UploadBuffer m_axes;
 		DX12UploadBuffer m_layers;

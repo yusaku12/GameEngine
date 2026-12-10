@@ -13,6 +13,7 @@
 #include "Graphics\DirectX12\Resource\Resource.h"
 #include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
+#include "Graphics\DirectX12\Culling\TerrainLodSelection.h"
 #include "Graphics\DirectX12\Diagnostics\GpuProfiler.h"
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
 #include "Graphics\DirectX12\Rendering\ParticleRenderer.h"
@@ -65,7 +66,8 @@ namespace Engine
 		std::uint32_t terrainVisibleChunks = 0;     //!< Current view's frustum-visible terrain chunks before GPU occlusion.
 		std::uint32_t terrainCulledChunks = 0;      //!< Current view's layer/frustum-culled terrain chunks.
 		std::uint32_t terrainShadowChunks = 0;      //!< Terrain chunks submitted inside the independent shadow frustum.
-		std::uint64_t terrainTriangles = 0;         //!< Current view's selected color triangles before GPU occlusion.
+		std::uint64_t terrainTriangles = 0;         //!< CPU-selected triangles plus a full-resolution upper bound for GPU-selected chunks.
+		std::uint32_t terrainGpuLodChunks = 0;      //!< GPU-selected chunks; exact levels are not synchronously read back.
 		std::uint64_t terrainFullTriangles = 0;     //!< Full-resolution baseline for those visible chunks.
 		std::uint64_t terrainShadowTriangles = 0;   //!< Full-resolution triangles submitted for independent shadows.
 		std::array<std::uint32_t, SHADOW_CASCADE_COUNT> shadowItems{}; //!< Shadow submissions per cascade.
@@ -507,6 +509,7 @@ namespace Engine
 		DX12ComputePipeline m_hizPipeline;                                                                //!< Hi-Z生成PSO
 		DX12ComputePipeline m_occlusionPipeline;                                                          //!< 可視Instance圧縮・Indirect生成PSO
 		std::array<DX12GpuOcclusionCulling, FRAME_COUNT> m_occlusionCulling;                               //!< GPU完了後に再利用するFrame別Hi-Z Resource
+		std::array<DX12TerrainLodSelection, FRAME_COUNT> m_terrainLodSelection;                             //!< Per-view GPU draw arguments recorded before depth and shadows.
 		bool m_enableOcclusionCulling = true;                                                             //!< 同一FrameでのHi-Z Indirect色描画
 		ModelGpuCache m_modelGpuCache;                                                                    //!< ModelHandle単位のGPU Resource Cache
 		MaterialGpuCache m_materialGpuCache;                                                              //!< MaterialHandle単位のGPU Resource Cache

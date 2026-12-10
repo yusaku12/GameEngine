@@ -441,8 +441,13 @@ namespace Engine
 		const bool updateNoise = !submittedDrafts || m_editNoiseSettings == submittedDrafts->noise;
 		const bool updateErosion = !submittedDrafts || m_editErosionSettings == submittedDrafts->erosion;
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
-		const bool useGpuMesh = result.gpuMesh != nullptr
-			&& result.gpuMesh->chunkIndices.size() == result.model.meshes.size();
+		const bool useGpuMesh = result.gpuMesh != nullptr;
+		if (useGpuMesh && (!result.gpuMesh->chunkIndexResource || !result.gpuMesh->chunkIndexResource->get()
+			|| result.gpuMesh->chunkIndexBufferViews.size() != result.model.meshes.size()))
+		{
+			LOG_ERROR("[Terrain] GPU chunk topology does not match the CPU snapshot.");
+			return false;
+		}
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)
 		{

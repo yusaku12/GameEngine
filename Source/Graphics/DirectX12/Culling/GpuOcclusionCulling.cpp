@@ -1,6 +1,7 @@
 #include "Pch.h"
 #include <bit>
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
+#include "Graphics\DirectX12\Culling\TerrainLodSelection.h"
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Descriptor.h"
@@ -42,7 +43,7 @@ namespace Engine
 		std::array<D3D12_ROOT_PARAMETER, 1> depthParameters{};
 		depthParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		depthParameters[0].Constants = { 0, 0, 7 };
-		std::array<D3D12_ROOT_PARAMETER, 6> cullParameters{};
+		std::array<D3D12_ROOT_PARAMETER, 7> cullParameters{};
 		cullParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		cullParameters[0].Constants = { 0, 0, 25 };
 		for (std::uint32_t index = 1; index < 4; ++index)
@@ -55,6 +56,8 @@ namespace Engine
 			cullParameters[index].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
 			cullParameters[index].Descriptor.ShaderRegister = index - 4;
 		}
+		cullParameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		cullParameters[6].Descriptor.ShaderRegister = 4;
 		return depthPipeline.initialize(device, depthShader, depthParameters, {}, true)
 			&& cullPipeline.initialize(device, cullShader, cullParameters, {}, true);
 	}
@@ -77,10 +80,13 @@ namespace Engine
 			{
 				const Command& command = m_completedCommands[index];
 				const Batch& batch = m_batches[index];
+				const bool validRange = batch.lodCommand == UINT32_MAX
+					? command.draw.IndexCountPerInstance == batch.indexCount && command.draw.StartIndexLocation == batch.indexStart
+					: m_terrainLods && m_terrainLods->matches(batch.lodCommand,
+						command.draw.StartIndexLocation, command.draw.IndexCountPerInstance);
 				if (command.draw.InstanceCount > batch.instanceCount
 					|| command.count != (command.draw.InstanceCount != 0 ? 1u : 0u)
-					|| command.draw.IndexCountPerInstance != batch.indexCount
-					|| command.draw.StartIndexLocation != batch.indexStart
+					|| !validRange
 					|| command.draw.BaseVertexLocation != batch.baseVertex
 					|| command.draw.StartInstanceLocation != 0)
 				{
@@ -98,6 +104,7 @@ namespace Engine
 		m_batches.clear();
 		m_candidates.clear();
 		m_itemBatches.clear();
+		m_terrainLods = nullptr;
 		return true;
 	}
 
@@ -278,7 +285,8 @@ namespace Engine
 		const DX12Fence& fence, DX12ShaderVisibleDescriptorHeaps& descriptorHeaps,
 		DX12Resource& depth, const DX12ComputePipeline& depthPipeline,
 		const DX12ComputePipeline& cullPipeline, const RenderQueue& queue, ID3D12Resource& instances,
-		const Matrix& viewProjection, const D3D12_VIEWPORT& viewport, const bool instancing)
+		const Matrix& viewProjection, const D3D12_VIEWPORT& viewport, const bool instancing,
+		const DX12TerrainLodSelection* terrainLods)
 	{
 		const auto items = queue.getItems();
 		const auto& description = depth.getDescription();
@@ -305,6 +313,7 @@ namespace Engine
 			return false;
 		}
 		m_itemBatches.assign(items.size(), UINT32_MAX);
+		m_terrainLods = terrainLods;
 		m_candidates.resize(items.size());
 		m_batches.clear();
 		for (std::size_t first = 0; first < items.size();)
@@ -315,7 +324,8 @@ namespace Engine
 			{
 				m_itemBatches[first] = getBatchCount();
 				m_batches.push_back({ static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(batchSize),
-					item.indexCount, item.indexStart, item.baseVertex });
+					item.indexCount, item.indexStart, item.baseVertex,
+					terrainLods ? terrainLods->commandIndex(first) : UINT32_MAX });
 				for (std::size_t offset = 0; offset < batchSize; ++offset)
 				{
 					const RenderItem& instance = items[first + offset];
@@ -358,6 +368,8 @@ namespace Engine
 		native.SetComputeRootShaderResourceView(3, m_batchUpload.getGpuVirtualAddress());
 		native.SetComputeRootUnorderedAccessView(4, m_visibleInstances.get()->GetGPUVirtualAddress());
 		native.SetComputeRootUnorderedAccessView(5, m_commands.get()->GetGPUVirtualAddress());
+		native.SetComputeRootShaderResourceView(6, terrainLods && terrainLods->arguments()
+			? terrainLods->arguments()->GetGPUVirtualAddress() : instances.GetGPUVirtualAddress());
 		while (constants.batchOffset < getBatchCount())
 		{
 			const std::uint32_t count = std::min(getBatchCount() - constants.batchOffset,
@@ -421,6 +433,7 @@ namespace Engine
 		m_descriptorHeaps = nullptr;
 		m_depthAllocation.reset();
 		m_signature.Reset();
+		m_terrainLods = nullptr;
 		m_candidates.clear();
 		m_batches.clear();
 		m_itemBatches.clear();

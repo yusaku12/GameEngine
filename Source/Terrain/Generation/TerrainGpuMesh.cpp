@@ -60,6 +60,17 @@ namespace Engine
 		m_device = &device;
 		DX12Shader shader;
 		DX12Shader vegetationShader;
+		DX12Shader chunkShader, indexShader;
+		std::array<D3D12_ROOT_PARAMETER, 5> topologyParameters{};
+		topologyParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		topologyParameters[0].Constants = { 0, 0, 5 };
+		for (std::uint32_t index = 0; index < 2; ++index)
+		{
+			topologyParameters[index + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+			topologyParameters[index + 1].Descriptor.ShaderRegister = index;
+			topologyParameters[index + 3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+			topologyParameters[index + 3].Descriptor.ShaderRegister = index;
+		}
 		std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[0].Constants = { 0, 0, sizeof(Recipe) / sizeof(std::uint32_t) };
@@ -79,6 +90,10 @@ namespace Engine
 		vegetationParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
 		if (!shader.load({ "Assets\\Shaders\\Compiled\\TerrainMesh_csMain_cs.cso" })
 			|| !m_pipeline.initialize(device, shader, parameters)
+			|| !chunkShader.load({ "Assets\\Shaders\\Compiled\\TerrainTopology_csChunks_cs.cso" })
+			|| !indexShader.load({ "Assets\\Shaders\\Compiled\\TerrainTopology_csIndices_cs.cso" })
+			|| !m_chunkPipeline.initialize(device, chunkShader, topologyParameters)
+			|| !m_indexPipeline.initialize(device, indexShader, topologyParameters)
 			|| !m_queue.initialize(device, DX12CommandQueueType::COMPUTE)
 			|| !m_fence.initialize(device) || !m_commands.initialize(device, DX12CommandQueueType::COMPUTE))
 		{
@@ -138,12 +153,16 @@ namespace Engine
 		m_vegetationProfilingAvailable = false;
 		m_noise.samples.reset();
 		m_snapshot.finalize();
+		m_chunkMetadata.finalize();
+		m_chunkOutput.reset();
 		m_vegetationOutput.finalize();
 		m_initialized.store(false, std::memory_order_release);
 		m_output.reset();
 		m_commands.finalize();
 		m_vegetationPipeline.finalize();
 		m_pipeline.finalize();
+		m_chunkPipeline.finalize();
+		m_indexPipeline.finalize();
 		m_fence.finalize();
 		m_queue.finalize();
 		m_device.Reset();
