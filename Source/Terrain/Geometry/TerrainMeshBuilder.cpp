@@ -29,6 +29,29 @@ namespace Engine
 		return true;
 	}
 
+	bool buildTerrainGridIndices(const std::uint32_t width, const std::uint32_t height,
+		std::vector<std::uint32_t>& destination)
+	{
+		if (width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION)
+		{
+			LOG_ERROR("[Terrain] Invalid grid dimensions for terrain indices.");
+			return false;
+		}
+		std::vector<std::uint32_t> indices;
+		indices.reserve(static_cast<std::size_t>(width - 1) * (height - 1) * 6);
+		for (std::uint32_t z = 0; z + 1 < height; ++z)
+			for (std::uint32_t x = 0; x + 1 < width; ++x)
+			{
+				const auto a = z * width + x;
+				const auto b = a + 1;
+				const auto c = a + width;
+				const auto d = c + 1;
+				indices.insert(indices.end(), { a, c, b, b, c, d });
+			}
+		destination = std::move(indices);
+		return true;
+	}
+
 	bool buildTerrainModel(const Heightmap& heightmap, const TerrainMeshSettings& settings,
 		ModelResource& destination)
 	{
@@ -46,7 +69,8 @@ namespace Engine
 		const std::uint32_t width = heightmap.width();
 		const std::uint32_t height = heightmap.height();
 		mesh.vertices.resize(static_cast<std::size_t>(width) * height);
-		mesh.indices.reserve(static_cast<std::size_t>(width - 1) * (height - 1) * 6);
+		if (!buildTerrainGridIndices(width, height, mesh.indices))
+			return false;
 		float minimumY = std::numeric_limits<float>::max();
 		float maximumY = std::numeric_limits<float>::lowest();
 		for (std::uint32_t z = 0; z < height; ++z)
@@ -63,17 +87,6 @@ namespace Engine
 				vertex.normal = Vector3::Zero;
 				minimumY = std::min(minimumY, y);
 				maximumY = std::max(maximumY, y);
-			}
-		}
-		for (std::uint32_t z = 0; z + 1 < height; ++z)
-		{
-			for (std::uint32_t x = 0; x + 1 < width; ++x)
-			{
-				const std::uint32_t a = z * width + x;
-				const std::uint32_t b = a + 1;
-				const std::uint32_t c = a + width;
-				const std::uint32_t d = c + 1;
-				mesh.indices.insert(mesh.indices.end(), { a, c, b, b, c, d });
 			}
 		}
 		for (std::size_t index = 0; index < mesh.indices.size(); index += 3)

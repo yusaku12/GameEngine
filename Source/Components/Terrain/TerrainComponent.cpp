@@ -441,7 +441,7 @@ namespace Engine
 		const bool updateNoise = !submittedDrafts || m_editNoiseSettings == submittedDrafts->noise;
 		const bool updateErosion = !submittedDrafts || m_editErosionSettings == submittedDrafts->erosion;
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
-		const bool useGpuMesh = result.gpuMesh != nullptr && result.gpuMesh->vertexColorsMatchCpu
+		const bool useGpuMesh = result.gpuMesh != nullptr
 			&& result.gpuMesh->chunkIndices.size() == result.model.meshes.size();
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)

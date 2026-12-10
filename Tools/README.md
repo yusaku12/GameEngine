@@ -2012,13 +2012,18 @@ LOD 0 と衝突形状は元の対角線を維持します。高さクエリは T
 
 レンダラー初期化後の地形構築では、独立した Compute キューで全グリッドの頂点、
 三角形インデックス、平滑法線、tangent frame、自動レイヤー weight を生成し、
-CPU に読み戻した完全 mesh をチャンク分割・PhysX cook・LOD に使用します。
+位置・法線・tangent frame・weight のみを64 bytes/vertex の snapshot として読み戻します。
+UV とスキニング既定値、固定 grid index は CPU で再構成し、チャンク分割・PhysX cook・LOD に使います。
+GPU index の readback はありません。従来の `96*頂点数 + 24*cell数` bytes から `64*頂点数` bytes に
+mesh 転送量を削減します（高さ readback は別）。snapshot 用の一時 GPU buffer と CPU 展開領域は必要です。
 位置と UV の軸は CPU で準備します。高さのスケーリングは通常 CPU で準備し、GPU noise を使う場合は
 GPU で計算した値を mesh 生成に再利用し、readback 時に CPU の変換結果との一致を確認します。
-一致しない場合は警告を記録し、CPU で準備した sample を upload して mesh を再生成します。GPU と CPU の法線・weight は演算精度の違いにより
-完全には一致しない場合があります。急峻なレイヤー境界（傾斜ブレンドが1度以下）や
-非正規化浮動小数点値を含む場合は、境界での誤判定を避けるため weight を CPU で補正し、
-補正が必要な地形の描画には CPU mesh upload を使います。
+Terrain shader は `-denorm preserve` と高さ変換の `precise` 演算を使い、非正規化値による
+CPU 再生成をなくします。検証で不一致を検出した場合はエラーとして旧地形を保持し、再生成しません。
+急峻な境界やゼロ幅の傾斜ブレンドも GPU で計算し、描画と CPU snapshot は同じ weight を使います。
+CPU 補正と、それに伴う CPU mesh upload への切替は廃止しました。GPU／headless CPU 間の法線・
+`acos` の丸めは完全一致を保証しないため、極端に狭い境界では以前の CPU 補正結果と weight が
+変わる場合があります。GPU 経路では GPU の計算結果を採用します。
 レンダラー初期化前のシーン読み込みなどでは従来の CPU
 生成を使います。GPU の提出・同期に失敗した場合はエラーとして構築を中止し、適用済み地形を保持します。
 読み戻しと一時的な完全 mesh のメモリ・処理コストがあるため、高速化は保証されません。
@@ -2181,7 +2186,7 @@ Generated GPU mesh buffer には含まれません。
 
 将来の GPU 移行では GPU の高さを正準とし、CPU snapshot と PhysX の準備を待たずに描画を先行する
 方針です。その間、CPU クエリ・保存・物理は旧世代を参照します。**描画先行はまだ未実装**であり、
-現在は高さと頂点／index の readback および CPU 側の準備を待ってから、各世代を一括適用します。
+現在は高さと compact 頂点 snapshot の readback および CPU 側の準備を待ってから、各世代を一括適用します。
 現在保持する GPU 高さ buffer は不変の再利用用コピーであり、GPU 上での侵食・編集更新や正準化は
 まだ行っていません。
 material／texture や各 frame の描画準備、総メモリの計測はまだ含まれません。
@@ -2370,8 +2375,8 @@ upload/UAV/readback buffer、fence を所有します。専用 Terrain worker �
 chunk、フル解像度 PhysX cook、LOD を構築します。侵食を適用する場合は、侵食前に高さを
 読み戻し、CPU 侵食の後に mesh を生成します。
 平坦地形は GPU 初期化後、compute shader で高さを生成して同じ queue の mesh に渡します。
-CPU snapshot も作成し、GPU の高さや変換結果が一致しない場合は CPU で準備した sample を再 upload
-して mesh を再生成します。画像は引き続き WIC で CPU デコードし、normalized sample を GPU に upload
+CPU snapshot も作成し、GPU の高さや変換結果が一致しない場合はエラーとして適用を中止します。
+画像は引き続き WIC で CPU デコードし、normalized sample を GPU に upload
 して mesh と植生候補に渡します。画像デコード自体は GPU 化されていません。
 その後フレーム境界の transaction で Terrain を置き換えます。保存データ、高さ query、衝突形状、
 描画結果がそれぞれ独立に再生成され、食い違うことはありません。現行 Payload は **8** です。
@@ -2405,12 +2410,12 @@ Shader の変更を反映するには再ビルドして再起動してくださ�
 
 **制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
 侵食を適用しない GPU noise の高さは mesh dispatch で直接参照されます。両方の dispatch 後に
-高さを読み戻し、変換後高さが CPU と一致しない場合は mesh を再生成します。
+高さを読み戻し、変換後高さが CPU と一致しない場合は構築を失敗させ、旧地形を保持します。
 個別 API に GPU noise 出力を渡す場合は高さや変換設定の不一致をエラーにします。
-適用前に高さと mesh の readback が必要なため、描画を独立させた完全な GPU 常駐 pipeline ではありません。
+適用前に高さと compact 頂点 snapshot の readback が必要なため、描画を独立させた完全な GPU 常駐 pipeline ではありません。
 GPU mesh の頂点は複数 chunk と LOD でも Renderer が共有して参照します。CPU で作成した各 chunk の
 LOD index を全体グリッド用に変換して upload します。単一 chunk の LOD 0 は GPU の index も直接参照します。
-CPU で layer weight の精度補正が必要な場合は、補正結果を反映するため CPU mesh upload を使います。
+layer weight は GPU 計算結果をそのまま使い、狭い傾斜ブレンドでも CPU mesh upload に切り替えません。
 Compute queue の出力は readback copy 後に `COMMON` へ戻し、compute fence の完了後に公開します。
 Direct queue の頂点・インデックス読み取りには buffer の暗黙的な state promotion を使います。
 `GENERIC_READ` は描画専用 state を含むため、Compute Command List の遷移先には指定しません。
@@ -2419,6 +2424,24 @@ GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではあ
 GPU 作業は同じ hardware 上の描画と競合します。独立 queue でも同時実行、速度向上、特定 frame budget は
 保証されません。Readback と旧／置換 Terrain によってメモリ使用量が増えます。
 PhysX shape の最終接続と Renderer の初回 upload では、依然として適用時に負荷が発生する場合があります。
+
+### Terrain mesh 回帰テスト
+
+対象構成の `GameEngine.vcxproj` を x64 でビルドした後、次を実行します。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Tools\Terrain\TestTerrainMesh.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Tools\Terrain\TestTerrainMesh.ps1 -Configuration Release
+```
+
+既存ビルドの compiler／linker 設定と object を使うため、先に対象構成をビルドしてください。
+Visual Studio C++ tools、D3D12 対応 GPU と debug layer が必要で、GPU がない環境では失敗します。
+非正規化高さ／weight、ゼロ幅・狭い傾斜ブレンド、最大 1025×1025 grid、material 無効時の白色、
+noise と mesh の連結、chunk/LOD、
+GPU model cache、キャンセル、正確な readback bytes を検証します。検証時に限り全 GPU 描画バッファを
+読み戻し、CPU snapshot の全頂点と再構成した index が一致することも確認します。
+D3D12 debug layer／GPU-based validation の warning 以上は失敗とし、一時出力は終了時に削除します。
+チャンク別 CPU mesh 作成と完全な CPU Model の保持はまだ必要であり、このテストは描画画面の検証ではありません。
 
 ## 自動植生配置 (Phase 10)
 

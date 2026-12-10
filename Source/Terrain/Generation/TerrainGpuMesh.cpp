@@ -10,7 +10,6 @@
 #include "Core\Math\MathFunction.h"
 #include <cmath>
 #include <limits>
-#include <numbers>
 
 namespace Engine
 {
@@ -18,6 +17,12 @@ namespace Engine
 	{
 		struct Sample { float height, y; };
 		struct Axis { float position, uv; };
+		struct VertexSnapshot
+		{
+			Vector3 position, normal, tangent, bitangent;
+			Vector4 color;
+		};
+		static_assert(sizeof(VertexSnapshot) == 64 && offsetof(VertexSnapshot, color) == 48);
 		struct Layer
 		{
 			float minimumHeight, maximumHeight, heightBlend;
@@ -39,54 +44,6 @@ namespace Engine
 			&& offsetof(ModelVertex, bitangent) == 36 && offsetof(ModelVertex, texCoord) == 48
 			&& offsetof(ModelVertex, color) == 56 && offsetof(ModelVertex, boneIndices) == 72
 			&& offsetof(ModelVertex, boneWeights) == 80);
-
-		bool needsCpuWeights(const TerrainMaterialSettings& material)
-		{
-			if (!material.enabled)
-				return false;
-			for (std::size_t index = 1; index < material.layerCount; ++index)
-			{
-				const auto& layer = material.layers[index];
-				// Narrow slope bands amplify CPU/GPU normal and acos differences into visible classification changes.
-				if ((layer.slopeBlend <= 1.0f && (layer.minimumSlope > 0.0f || layer.maximumSlope < 90.0f))
-					|| std::fpclassify(layer.minimumHeight) == FP_SUBNORMAL
-					|| std::fpclassify(layer.maximumHeight) == FP_SUBNORMAL
-					|| std::fpclassify(layer.heightBlend) == FP_SUBNORMAL
-					|| std::fpclassify(layer.minimumSlope) == FP_SUBNORMAL
-					|| std::fpclassify(layer.maximumSlope) == FP_SUBNORMAL
-					|| std::fpclassify(layer.slopeBlend) == FP_SUBNORMAL
-					|| std::fpclassify(layer.strength) == FP_SUBNORMAL)
-					return true;
-			}
-			return false;
-		}
-
-		bool correctCpuWeights(const Heightmap& heights, const TerrainMaterialSettings& material, MeshResource& mesh,
-			const std::atomic<bool>* cancelled)
-		{
-			std::vector<Vector3> normals(mesh.vertices.size(), Vector3::Zero);
-			for (std::size_t index = 0; index < mesh.indices.size(); index += 3)
-			{
-				if (index % 24576 == 0 && cancelled && cancelled->load(std::memory_order_acquire))
-					return false;
-				const auto a = mesh.indices[index], b = mesh.indices[index + 1], c = mesh.indices[index + 2];
-				const Vector3 normal = (mesh.vertices[b].position - mesh.vertices[a].position)
-					.Cross(mesh.vertices[c].position - mesh.vertices[a].position);
-				normals[a] += normal;
-				normals[b] += normal;
-				normals[c] += normal;
-			}
-			for (std::size_t index = 0; index < normals.size(); ++index)
-			{
-				if (index % 4096 == 0 && cancelled && cancelled->load(std::memory_order_acquire))
-					return false;
-				normals[index].Normalize();
-				const float slope = std::acos(std::clamp(normals[index].y, 0.0f, 1.0f))
-					* 180.0f / std::numbers::pi_v<float>;
-				mesh.vertices[index].color = terrainLayerWeights(material, heights.samples()[index], slope);
-			}
-			return true;
-		}
 	}
 
 	TerrainGpuMesh& TerrainGpuMesh::instance()
@@ -103,7 +60,7 @@ namespace Engine
 		m_device = &device;
 		DX12Shader shader;
 		DX12Shader vegetationShader;
-		std::array<D3D12_ROOT_PARAMETER, 5> parameters{};
+		std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[0].Constants = { 0, 0, sizeof(Recipe) / sizeof(std::uint32_t) };
 		for (std::uint32_t index = 0; index < 3; ++index)
@@ -112,6 +69,8 @@ namespace Engine
 			parameters[index + 1].Descriptor.ShaderRegister = index;
 		}
 		parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		parameters[5].Descriptor.ShaderRegister = 1;
 		std::array<D3D12_ROOT_PARAMETER, 3> vegetationParameters{};
 		vegetationParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		vegetationParameters[0].Constants = { 0, 0, sizeof(VegetationRecipe) / sizeof(std::uint32_t) };
@@ -178,6 +137,7 @@ namespace Engine
 		m_meshProfilingAvailable = false;
 		m_vegetationProfilingAvailable = false;
 		m_noise.samples.reset();
+		m_snapshot.finalize();
 		m_vegetationOutput.finalize();
 		m_initialized.store(false, std::memory_order_release);
 		m_output.reset();
@@ -316,6 +276,7 @@ namespace Engine
 				layer.minimumSlope, layer.maximumSlope, layer.slopeBlend, layer.strength };
 		}
 		const auto vertexBytes = static_cast<std::uint64_t>(width) * height * sizeof(ModelVertex);
+		const auto snapshotBytes = static_cast<std::uint64_t>(width) * height * sizeof(VertexSnapshot);
 		const auto indexCount = static_cast<std::uint64_t>(width - 1) * (height - 1) * 6;
 		const auto outputBytes = vertexBytes + indexCount * sizeof(std::uint32_t);
 		D3D12_RESOURCE_DESC description{};
@@ -326,6 +287,8 @@ namespace Engine
 		description.SampleDesc = { 1, 0 };
 		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		D3D12_RESOURCE_DESC snapshotDescription = description;
+		snapshotDescription.Width = snapshotBytes;
 		try
 		{
 			m_output = std::make_shared<DX12Resource>();
@@ -352,7 +315,8 @@ namespace Engine
 			|| !m_axes.write(std::as_bytes(std::span(axes)))
 			|| !m_layers.initialize(*m_device.Get(), m_fence, sizeof(layers))
 			|| !m_layers.write(std::as_bytes(std::span(layers)))
-			|| !m_readback.initialize(*m_device.Get(), m_fence, outputBytes)
+			|| !m_readback.initialize(*m_device.Get(), m_fence, snapshotBytes)
+			|| !m_snapshot.initialize(*m_device.Get(), { .description = snapshotDescription })
 			|| !m_output->initialize(*m_device.Get(), { .description = description })
 			|| !m_commands.begin(m_fence))
 			return false;
@@ -380,7 +344,8 @@ namespace Engine
 			|| !noiseTimestamp.end(m_commands)))
 			|| (flat && !TerrainGpuNoise::instance().recordFlat(width, height, heights->samples().front(),
 				settings, *m_device.Get(), m_fence, m_commands, m_noise))
-			|| !m_pipeline.bind(m_commands) || !m_output->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			|| !m_pipeline.bind(m_commands) || !m_output->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+			|| !m_snapshot.transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 		{
 			if (!m_commands.close())
 				m_available.store(false, std::memory_order_release);
@@ -395,6 +360,7 @@ namespace Engine
 		list->SetComputeRootShaderResourceView(2, m_axes.getGpuVirtualAddress());
 		list->SetComputeRootShaderResourceView(3, m_layers.getGpuVirtualAddress());
 		list->SetComputeRootUnorderedAccessView(4, m_output->get()->GetGPUVirtualAddress());
+		list->SetComputeRootUnorderedAccessView(5, m_snapshot.get()->GetGPUVirtualAddress());
 		if (!meshTimestamp.begin(metrics && m_meshProfilingAvailable ? &m_meshProfiler : nullptr, m_commands))
 		{
 			if (!m_commands.close())
@@ -431,13 +397,13 @@ namespace Engine
 				return false;
 			}
 		}
-		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+		if (!m_snapshot.transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 		{
 			if (!m_commands.close())
 				m_available.store(false, std::memory_order_release);
 			return false;
 		}
-		list->CopyBufferRegion(m_readback.get(), 0, m_output->get(), 0, outputBytes);
+		list->CopyBufferRegion(m_readback.get(), 0, m_snapshot.get(), 0, snapshotBytes);
 		// GENERIC_READ includes graphics-only states; hand off through COMMON after the compute fence.
 		if (!m_output->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
 		{
@@ -511,22 +477,8 @@ namespace Engine
 				return false;
 			if (!matches)
 			{
-				LOG_WARNING("[TerrainGpuMesh] GPU heights or height transform differ from CPU; regenerating mesh with CPU-prepared samples.");
-				if (metrics)
-				{
-					metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackWait
-						+ readbackCopy).count();
-					metrics->bytes += static_cast<std::uint64_t>(width) * height * sizeof(Sample);
-					++metrics->count;
-				}
-				lock.unlock();
-				const Heightmap& fallbackHeights = noise ? generatedNoiseHeights : *heights;
-				if (!generate(fallbackHeights, settings, material, destination, gpuDestination,
-					cancelled, stage, metrics))
-					return false;
-				if (noise)
-					*noiseHeights = std::move(generatedNoiseHeights);
-				return true;
+				LOG_ERROR("[TerrainGpuMesh] GPU heights or height transform differ from the CPU snapshot.");
+				return false;
 			}
 			if (noise)
 				heights = &generatedNoiseHeights;
@@ -535,18 +487,32 @@ namespace Engine
 		MeshResource mesh;
 		mesh.name = "Terrain";
 		mesh.vertices.resize(static_cast<std::size_t>(width) * height);
-		mesh.indices.resize(static_cast<std::size_t>(indexCount));
+		if (!buildTerrainGridIndices(width, height, mesh.indices))
+			return false;
+		std::vector<VertexSnapshot> snapshots(mesh.vertices.size());
 		const auto copyStart = std::chrono::steady_clock::now();
-		const bool read = m_readback.read(std::as_writable_bytes(std::span(mesh.vertices)))
-			&& m_readback.read(std::as_writable_bytes(std::span(mesh.indices)), vertexBytes);
+		const bool read = m_readback.read(std::as_writable_bytes(std::span(snapshots)));
 		readbackCopy += std::chrono::steady_clock::now() - copyStart;
 		if (!read || stopped())
 			return false;
+		for (std::size_t index = 0; index < snapshots.size(); ++index)
+		{
+			if (index % 4096 == 0 && stopped())
+				return false;
+			const auto& source = snapshots[index];
+			auto& vertex = mesh.vertices[index];
+			vertex.position = source.position;
+			vertex.normal = source.normal;
+			vertex.tangent = source.tangent;
+			vertex.bitangent = source.bitangent;
+			vertex.color = source.color;
+			vertex.texCoord = Vector2(axes[index % width].uv, axes[width + index / width].uv);
+		}
 		if (metrics)
 		{
 			metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackWait
 				+ readbackCopy).count();
-			metrics->bytes += outputBytes;
+			metrics->bytes += snapshotBytes;
 			++metrics->count;
 			if (generatedHeights)
 			{
@@ -556,19 +522,15 @@ namespace Engine
 		}
 		float minimumY = std::numeric_limits<float>::max();
 		float maximumY = std::numeric_limits<float>::lowest();
-		bool correctWeights = needsCpuWeights(material);
 		std::size_t sampleIndex = 0;
 		for (const float sample : heights->samples())
 		{
 			if (sampleIndex++ % 4096 == 0 && stopped())
 				return false;
 			const float y = settings.heightOffset + sample * settings.heightScale;
-			correctWeights = correctWeights || (material.enabled && std::fpclassify(sample) == FP_SUBNORMAL);
 			minimumY = std::min(minimumY, y);
 			maximumY = std::max(maximumY, y);
 		}
-		if ((correctWeights && !correctCpuWeights(*heights, material, mesh, cancelled)) || stopped())
-			return false;
 		mesh.subMeshes.push_back({ .indexCount = static_cast<std::uint32_t>(indexCount) });
 		const Vector3 minimum(-settings.sizeX * 0.5f, minimumY, -settings.sizeZ * 0.5f);
 		const Vector3 maximum(settings.sizeX * 0.5f, maximumY, settings.sizeZ * 0.5f);
@@ -588,7 +550,6 @@ namespace Engine
 		gpuData->vertexCount = static_cast<std::uint32_t>(width * height);
 		gpuData->indexCount = static_cast<std::uint32_t>(indexCount);
 		gpuData->gridWidth = width;
-		gpuData->vertexColorsMatchCpu = !correctWeights;
 		gpuData->heights = std::make_shared<TerrainGpuHeightData>(
 			generatedHeights ? m_noise.samples : (gpuSamples ? gpuSamples->resource : uploadedSamples), width, height,
 			settings.heightScale, settings.heightOffset,

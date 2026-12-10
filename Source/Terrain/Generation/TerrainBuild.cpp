@@ -222,7 +222,7 @@ namespace Engine
 			prepared.lod = std::make_shared<TerrainLodSnapshot>();
 			if (!buildTerrainLods(prepared.model, prepared.chunks, request.lod, *prepared.lod))
 				return false;
-			if (prepared.gpuMesh && prepared.gpuMesh->vertexColorsMatchCpu)
+			if (prepared.gpuMesh)
 			{
 				prepared.gpuMesh->chunkIndices.reserve(prepared.chunks.size());
 				for (const auto& chunk : prepared.chunks)
@@ -259,8 +259,6 @@ namespace Engine
 					}
 				}
 			}
-			else if (prepared.gpuMesh)
-				LOG_WARNING("[TerrainBuild] CPU mesh upload is required for precision-corrected terrain layer weights.");
 		}
 		if (!enter(TerrainGenerationStage::Vegetation))
 			return false;

@@ -262,19 +262,16 @@ namespace Engine
 			if (mesh && sample.y != mesh->heightOffset + sample.height * mesh->heightScale)
 				matches = false;
 		}
+		if (!matches)
+		{
+			LOG_ERROR("[TerrainGpuNoise] GPU height transform differs from the CPU snapshot.");
+			return false;
+		}
 		if (!destination.assign(settings.width, settings.height, heights))
 			return false;
 		if (gpuDestination)
-		{
-			if (matches)
-				*gpuDestination = std::make_shared<TerrainGpuHeightData>(
-					m_output, settings.width, settings.height, mesh->heightScale, mesh->heightOffset, std::move(heights));
-			else
-			{
-				LOG_WARNING("[TerrainGpuNoise] GPU height transform differs from CPU; using CPU-prepared mesh samples.");
-				gpuDestination->reset();
-			}
-		}
+			*gpuDestination = std::make_shared<TerrainGpuHeightData>(
+				m_output, settings.width, settings.height, mesh->heightScale, mesh->heightOffset, std::move(heights));
 		return true;
 	}
 

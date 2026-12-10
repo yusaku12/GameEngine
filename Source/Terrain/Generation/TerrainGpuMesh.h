@@ -25,7 +25,6 @@ namespace Engine
 		std::uint32_t vertexCount = 0;
 		std::uint32_t indexCount = 0;
 		std::uint32_t gridWidth = 0;
-		bool vertexColorsMatchCpu = true;
 		std::vector<std::vector<std::uint32_t>> chunkIndices;
 		/** @brief GPU height input retained independently of the generated vertex/index resource. */
 		std::shared_ptr<const TerrainGpuHeightData> heights;
@@ -59,8 +58,8 @@ namespace Engine
 		bool isVegetationAvailable() const noexcept { return m_vegetationAvailable.load(std::memory_order_acquire); }
 		/**
 		 * @brief Generates a GPU-resident grid and reads back a CPU model for collision and terrain processing.
-		 * @details Narrow slope bands and subnormal material/height values use CPU weight correction
-		 * to avoid discontinuities caused by GPU arithmetic precision and denormal handling.
+		 * @details GPU weights are authoritative, including narrow slope bands; the CPU snapshot retains them unchanged.
+		 * A compact 64-byte vertex snapshot is read back; UVs, skinning defaults and grid indices are reconstructed.
 		 * @param heights Canonical normalized height samples.
 		 * @param mesh Validated terrain dimensions and UV repeats.
 		 * @param material Validated automatic layer settings.
@@ -147,6 +146,7 @@ namespace Engine
 		bool m_vegetationProfilingAvailable = false;
 		std::shared_ptr<DX12Resource> m_output;
 		std::shared_ptr<DX12Resource> m_input;
+		DX12Resource m_snapshot;
 		DX12UploadBuffer m_samples;
 		DX12UploadBuffer m_axes;
 		DX12UploadBuffer m_layers;

@@ -95,6 +95,7 @@ $dependencies = @()
 $compiled = 0
 foreach ($job in $jobs) {
     $optimization = "-O3"
+    $preserveDenormals = (Split-Path -Leaf $job.Source) -in @("TerrainNoise.hlsl", "TerrainMesh.hlsl", "TerrainVegetation.hlsl")
     $output = Join-Path $OutputRoot $job.Output
     $recordFile = Join-Path $stateRoot ($job.Output + ".json")
     $settings = "$toolIdentity|$sourceInventory|$ShaderRoot|$($job.Source)|$($job.Entry)|$($job.Target)|$optimization|$($job.WarningsAsErrors)|-HV 2021 -Zi -Qembed_debug"
@@ -109,6 +110,7 @@ foreach ($job in $jobs) {
             $arguments = @("-HV", "2021", "-E", $job.Entry, "-T", $job.Target, "-Fo", $temporaryOutput,
                 "-I", $ShaderRoot, "-Zi", "-Qembed_debug", $optimization)
             if ($job.WarningsAsErrors) { $arguments += "-WX" }
+            if ($preserveDenormals) { $arguments += @("-denorm", "preserve") }
             & $Dxc @arguments $job.Source
             if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($job.Source)::$($job.Entry)" }
             & $Dxc @arguments -MD -MF $dependencyFile $job.Source
