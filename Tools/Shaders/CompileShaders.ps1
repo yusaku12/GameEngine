@@ -85,6 +85,7 @@ $jobs = @(
     @{ Source = Join-Path $ShaderRoot "HiZ.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "HiZ_csMain_cs.cso" },
     @{ Source = Join-Path $ShaderRoot "Occlusion.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "Occlusion_csMain_cs.cso" },
     @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainNoise_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csFlat"; Target = "cs_6_6"; Output = "TerrainNoise_csFlat_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainMesh.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainMesh_csMain_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainVegetation_csMain_cs.cso"; WarningsAsErrors = $true }
 )

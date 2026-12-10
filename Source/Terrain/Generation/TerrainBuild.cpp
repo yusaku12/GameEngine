@@ -140,7 +140,7 @@ namespace Engine
 						|| !TerrainGpuNoise::instance().generate(request.noise, request.heightmap, cancelled, stage,
 							metrics ? &metrics->gpu : nullptr,
 							request.applyErosion ? nullptr : &request.mesh, request.applyErosion ? nullptr : &gpuNoise))
-					: !generateTerrainNoise(request.noise, request.heightmap, cancelled))
+					: !generateTerrainNoiseCpu(request.noise, request.heightmap, cancelled))
 					return false;
 				break;
 			case TerrainBuildSource::Flat:
@@ -172,13 +172,20 @@ namespace Engine
 			{
 				if (chainedGpuNoise && !enter(TerrainGenerationStage::GpuNoise))
 					return false;
-				if (chainedGpuNoise
-					? !TerrainGpuMesh::instance().generateFromNoise(request.noise, request.mesh, request.material,
+				bool meshBuilt;
+				if (chainedGpuNoise)
+					meshBuilt = TerrainGpuMesh::instance().generateFromNoise(request.noise, request.mesh, request.material,
 						request.heightmap, prepared.model, prepared.gpuMesh, cancelled, stage,
-						metrics ? &metrics->gpu : nullptr)
-					: !TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
-					prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
-					request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get())))
+						metrics ? &metrics->gpu : nullptr);
+				else if (request.source == TerrainBuildSource::Flat && !request.applyErosion
+					&& TerrainGpuNoise::instance().isInitialized())
+					meshBuilt = TerrainGpuMesh::instance().generateFromFlat(request.heightmap, request.mesh, request.material,
+						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr);
+				else
+					meshBuilt = TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
+						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
+						request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get()));
+				if (!meshBuilt)
 					return false;
 			}
 			else if (!buildTerrainModel(request.heightmap, request.mesh, prepared.model))

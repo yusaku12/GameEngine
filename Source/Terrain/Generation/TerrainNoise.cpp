@@ -1,5 +1,6 @@
 #include "Pch.h"
 #include "Terrain\Generation\TerrainNoise.h"
+#include "Terrain\Generation\TerrainGpuNoise.h"
 #include "Terrain\Data\Heightmap.h"
 #include <cmath>
 #include "Core\Logging\Logger.h"
@@ -83,6 +84,13 @@ namespace Engine
 	}
 
 	bool generateTerrainNoise(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled)
+	{
+		auto& gpu = TerrainGpuNoise::instance();
+		return gpu.isInitialized() ? gpu.generate(settings, destination, cancelled)
+			: generateTerrainNoiseCpu(settings, destination, cancelled);
+	}
+
+	bool generateTerrainNoiseCpu(const TerrainNoiseSettings& settings, Heightmap& destination, const std::atomic<bool>* cancelled)
 	{
 		if (!validateTerrainNoiseSettings(settings))
 			return false;

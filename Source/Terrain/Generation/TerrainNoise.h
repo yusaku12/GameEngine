@@ -14,7 +14,7 @@ namespace Engine
 		FBM
 	};
 
-	/** @brief Reproducible CPU terrain recipe; independent of mesh dimensions and global RNG state. */
+	/** @brief Terrain noise recipe; independent of mesh dimensions and global RNG state. */
 	struct TerrainNoiseSettings
 	{
 		TerrainNoiseMode mode = TerrainNoiseMode::FBM;
@@ -42,6 +42,19 @@ namespace Engine
 
 	/**
 	 * @brief Generates seeded 2D Perlin noise or amplitude-normalized FBM into [0, 1] heights.
+	 * @details Uses GPU noise after backend initialization, otherwise the CPU implementation.
+	 * GPU and CPU results may differ slightly. An initialized backend failure is logged and never silently falls back.
+	 * @param settings Validated generation recipe.
+	 * @param destination Replaced only on success.
+	 * @param cancelled Optional cancellation flag.
+	 * @return True when assigned successfully; false on logged failure or explicit cancellation.
+	 * @thread_safety Independent destinations are safe; backend initialization/shutdown require external exclusion.
+	 */
+	bool generateTerrainNoise(const TerrainNoiseSettings& settings, Heightmap& destination,
+		const std::atomic<bool>* cancelled = nullptr);
+
+	/**
+	 * @brief Generates seeded noise using the CPU implementation.
 	 * @details Uses quintic interpolation and fixed unit gradients. Base coordinates are
 	 * (x / (width - 1) * frequency + offsetX, z / (height - 1) * frequency + offsetZ).
 	 * FBM scales coordinates by lacunarity and amplitude by persistence each octave.
@@ -53,6 +66,6 @@ namespace Engine
 	 * @return True when assigned successfully; false on logged invalid input or explicit cancellation.
 	 * @thread_safety Thread-safe for independent destinations; no shared mutable state.
 	 */
-	bool generateTerrainNoise(const TerrainNoiseSettings& settings, Heightmap& destination,
+	bool generateTerrainNoiseCpu(const TerrainNoiseSettings& settings, Heightmap& destination,
 		const std::atomic<bool>* cancelled = nullptr);
 }

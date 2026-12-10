@@ -1773,9 +1773,9 @@ Terrain Inspector では次の項目を設定できます。
 - **Create Flat**: 指定した X/Z サンプル数と一定の正規化値で高さを置き換えます。
   インポート済み高さデータも置き換えられます。
 - **Generate Noise**: seed 付き Perlin noise または FBM で高さを置き換え、編集済み mesh 寸法を適用します。
-  以下のプロシージャル生成設定を参照してください。
+  GPU backend の初期化後は GPU を使用し、未初期化の headless 環境では CPU を使用します。
 - **Generate Noise (GPU)**: Compute Shader による Perlin/FBM を明示的に使用し、正準高さデータを
-  非同期で読み戻します。既定は CPU です。
+  非同期で読み戻します。GPU backend が未初期化の場合は失敗します。
 - **Background** の段階／時間と **Cancel Terrain Generation**: 生成とすべての Apply ボタンは
   作業をキューに入れ、完了結果が安全なフレーム境界で適用されるまで現在の Terrain を維持します。
 
@@ -2130,7 +2130,7 @@ Material texture reference の登録は owner thread で行い、テクスチャ
 
 Worker の処理手順:
 
-1. 取得済みの高さをコピーし、CPU Perlin/FBM (または Phase 9 の明示的な GPU noise と readback)、
+1. 取得済みの高さをコピーし、GPU Perlin/FBM と readback (headless 時は CPU noise)、
    平坦 sample の生成、WIC デコードのいずれかを行います。
 2. 明示的な要求があった場合のみ hydraulic erosion (Phase 8) を適用し、グリッド全体の頂点、
    平滑法線、tangent、UV を生成します。
@@ -2175,7 +2175,7 @@ mesh buffer は生成された buffer の論理サイズであり、複数チャ
 総 RAM／VRAM 使用量でもピーク値でもありません。同期 API の build は対象外です。
 
 GPU mesh の生成時は入力の高さ buffer を保持し、同じ高さと高さ変換を使う material／chunk／LOD／
-植生の再構築、および植生候補の GPU 生成に再利用します。GPU noise 以外の入力は最初に CPU から
+植生の再構築、および植生候補の GPU 生成に再利用します。画像や既存 sample は最初に CPU から
 upload します。CPU snapshot と一致しない buffer は拒否します。高さ buffer の保持量は上記の
 Generated GPU mesh buffer には含まれません。
 
@@ -2326,8 +2326,11 @@ save/load、noise／画像／平坦化による置換で自動的に侵食する
 
 Terrain Inspector で **Generate Noise** の隣にある **Generate Noise (GPU)** をクリックします。
 どちらの操作も同じ Perlin/FBM recipe と mesh 寸法の下書きを取得します。
-通常のボタンと `generateNoise`／`requestNoise` は CPU 処理のままです。
-GPU 実行は明示的に選択する操作であり、永続的な backend 設定や自動 fallback ではありません。
+通常のボタンと `generateNoise`／`requestNoise`／`generateTerrainNoise` は GPU backend 初期化後は GPU を使い、
+初期化前・headless では CPU を使います。初期化済み backend の失敗時に CPU へ切り替えることは
+ありません。**Generate Noise (GPU)** と `requestGpuNoise` は未初期化時にも失敗します。
+明示的に CPU 結果が必要な場合は `generateTerrainNoiseCpu` を使えます。この実行方式は保存されず、
+CPU／GPU の生成結果は完全一致しません。
 
 ```cpp
 if (terrain->requestGpuNoise(recipe, meshSettings))
@@ -2344,6 +2347,9 @@ double 精度を使います (`O((width + height) * octaves)`)。符号付き64-
 小数 offset を個別に upload するため、大きな offset／高 octave でも float 座標が潰れません。
 Hash、勾配、5次補間、octave の累積、正規化は shader 内で実行します。
 Hash 演算は32-bit pair と正確な下位64-bit 乗算を使い、任意の GPU double／Int64 機能には依存しません。
+この座標分解は CPU の double 精度を要するため現時点では残します。mesh の位置・UV 軸も CPU で
+各軸につき一度準備し、CPU のサーフェスクエリ／PhysX と同じ頂点座標を使います。
+GPU 上での軸生成や、optional な GPU double 対応は未実装です。
 
 GPU の補間／累積には CPU の double ではなく float を使います。同じ shader/device/build では、
 同じ GPU recipe から正確に同じ sample が得られますが、異なる device/build 間で bit 単位の一致は
@@ -2363,6 +2369,10 @@ upload/UAV/readback buffer、fence を所有します。専用 Terrain worker �
 間で CPU readback を待たずに実行します。その後、同じ高さ sample と mesh を読み戻して
 chunk、フル解像度 PhysX cook、LOD を構築します。侵食を適用する場合は、侵食前に高さを
 読み戻し、CPU 侵食の後に mesh を生成します。
+平坦地形は GPU 初期化後、compute shader で高さを生成して同じ queue の mesh に渡します。
+CPU snapshot も作成し、GPU の高さや変換結果が一致しない場合は CPU で準備した sample を再 upload
+して mesh を再生成します。画像は引き続き WIC で CPU デコードし、normalized sample を GPU に upload
+して mesh と植生候補に渡します。画像デコード自体は GPU 化されていません。
 その後フレーム境界の transaction で Terrain を置き換えます。保存データ、高さ query、衝突形状、
 描画結果がそれぞれ独立に再生成され、食い違うことはありません。現行 Payload は **8** です。
 正準 sample と既存の noise/erosion authoring recipe を保存し、queue、GPU handle、実行方式は保存しません。

@@ -143,6 +143,7 @@ namespace Engine
 		request.source = TerrainBuildSource::Noise;
 		request.noise = noise;
 		request.mesh = mesh;
+		request.gpuNoise = TerrainGpuNoise::instance().isInitialized();
 		return queueBuild(std::move(request));
 	}
 
@@ -738,13 +739,20 @@ namespace Engine
 
 	bool TerrainComponent::generateNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh)
 	{
-		if (!validateTerrainMeshSettings(mesh))
+		if (!validateTerrainNoiseSettings(noise) || !validateTerrainMeshSettings(mesh))
 			return false;
-		Heightmap heightmap;
-		if (!generateTerrainNoise(noise, heightmap) || !setTerrain(heightmap, mesh))
+		cancelSculptStroke();
+		auto request = makeBuildRequest();
+		request.source = TerrainBuildSource::Noise;
+		request.noise = noise;
+		request.mesh = mesh;
+		request.gpuNoise = TerrainGpuNoise::instance().isInitialized();
+		if (!resolveTerrainMaterialTextures(request.material))
 			return false;
-		m_noiseSettings = noise;
-		m_editNoiseSettings = noise;
+		TerrainBuildResult result;
+		if (!buildTerrain(std::move(request), result) || !applyBuild(std::move(result)))
+			return false;
+		cancelGeneration();
 		return true;
 	}
 
@@ -1165,8 +1173,8 @@ namespace Engine
 		if (ImGui::Button("Generate Noise (GPU)"))
 			m_status = requestGpuNoise(m_editNoiseSettings, m_editSettings)
 			? "GPU noise generation queued." : "GPU request failed; previous terrain preserved. See log.";
-		ImGui::TextWrapped("GPU uses an independent Compute Queue and readback on the terrain worker. "
-			"Float interpolation can differ slightly from CPU noise. Saved samples and PhysX use the same GPU result.");
+		ImGui::TextWrapped("Noise uses the GPU when initialized and the CPU in headless mode. "
+			"GPU float interpolation can differ slightly from CPU noise. Saved samples and PhysX use the generated result.");
 		ImGui::Separator();
 		if (ImGui::TreeNode("Hydraulic Erosion"))
 		{

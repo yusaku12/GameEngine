@@ -4,6 +4,7 @@
 #include "Terrain\Generation\TerrainBuild.h"
 #include "Terrain\Generation\TerrainGpuProfiling.h"
 #include "Graphics\Shader\Shader.h"
+#include <bit>
 #include <cmath>
 #include "Core\Logging\Logger.h"
 
@@ -25,6 +26,26 @@ namespace Engine
 		};
 		struct Sample { float height, y; };
 		static_assert(sizeof(Recipe) == 28 && sizeof(Sample) == 8);
+
+		bool prepareRecordedSamples(ID3D12Device& device, const DX12Fence& fence,
+			const std::uint32_t width, const std::uint32_t height, TerrainGpuNoiseRecording& recording)
+		{
+			const auto bytes = static_cast<std::uint64_t>(width) * height * sizeof(Sample);
+			D3D12_RESOURCE_DESC description{};
+			description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			description.Width = bytes;
+			description.Height = 1;
+			description.DepthOrArraySize = description.MipLevels = 1;
+			description.SampleDesc = { 1, 0 };
+			description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			auto samples = std::make_shared<DX12Resource>();
+			if (!recording.readback.initialize(device, fence, bytes)
+				|| !samples->initialize(device, { .description = description }))
+				return false;
+			recording.samples = std::move(samples);
+			return true;
+		}
 
 		std::vector<Coordinate> makeCoordinates(const TerrainNoiseSettings& settings, const std::uint32_t octaves)
 		{
@@ -65,8 +86,10 @@ namespace Engine
 		if (!shutdown())
 			return false;
 		const std::scoped_lock lock(m_mutex);
+		m_initialized.store(true, std::memory_order_release);
 		m_device = &device;
 		DX12Shader shader;
+		DX12Shader flatShader;
 		std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[0].Constants = { 0, 0, sizeof(Recipe) / sizeof(std::uint32_t) };
@@ -76,6 +99,8 @@ namespace Engine
 		parameters[2].Descriptor.ShaderRegister = 0;
 		if (!shader.load({ "Assets\\Shaders\\Compiled\\TerrainNoise_csMain_cs.cso" })
 			|| !m_pipeline.initialize(device, shader, parameters)
+			|| !flatShader.load({ "Assets\\Shaders\\Compiled\\TerrainNoise_csFlat_cs.cso" })
+			|| !m_flatPipeline.initialize(device, flatShader, parameters)
 			|| !m_queue.initialize(device, DX12CommandQueueType::COMPUTE)
 			|| !m_fence.initialize(device) || !m_commands.initialize(device, DX12CommandQueueType::COMPUTE))
 		{
@@ -114,10 +139,12 @@ namespace Engine
 		m_profilingAvailable = false;
 		m_output.reset();
 		m_commands.finalize();
+		m_flatPipeline.finalize();
 		m_pipeline.finalize();
 		m_fence.finalize();
 		m_queue.finalize();
 		m_device.Reset();
+		m_initialized.store(false, std::memory_order_release);
 		return true;
 	}
 
@@ -264,20 +291,9 @@ namespace Engine
 		}
 		const std::uint32_t octaves = settings.mode == TerrainNoiseMode::Perlin ? 1 : settings.octaves;
 		const auto coordinates = makeCoordinates(settings, octaves);
-		const auto bytes = static_cast<std::uint64_t>(settings.width) * settings.height * sizeof(Sample);
-		D3D12_RESOURCE_DESC description{};
-		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		description.Width = bytes;
-		description.Height = 1;
-		description.DepthOrArraySize = description.MipLevels = 1;
-		description.SampleDesc = { 1, 0 };
-		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		recording.samples = std::make_shared<DX12Resource>();
 		if (!recording.coordinates.initialize(device, fence, coordinates.size() * sizeof(Coordinate))
 			|| !recording.coordinates.write(std::as_bytes(std::span(coordinates)))
-			|| !recording.readback.initialize(device, fence, bytes)
-			|| !recording.samples->initialize(device, { .description = description })
+			|| !prepareRecordedSamples(device, fence, settings.width, settings.height, recording)
 			|| !m_pipeline.bind(commands)
 			|| !recording.samples->transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
@@ -288,6 +304,35 @@ namespace Engine
 		list->SetComputeRootShaderResourceView(1, recording.coordinates.getGpuVirtualAddress());
 		list->SetComputeRootUnorderedAccessView(2, recording.samples->get()->GetGPUVirtualAddress());
 		list->Dispatch((settings.width + 7) / 8, (settings.height + 7) / 8, 1);
+		return recording.samples->transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	}
+
+	bool TerrainGpuNoise::recordFlat(const std::uint32_t width, const std::uint32_t height, const float value,
+		const TerrainMeshSettings& mesh, ID3D12Device& device, const DX12Fence& fence,
+		DX12CommandList& commands, TerrainGpuNoiseRecording& recording)
+	{
+		if (width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
+			|| !std::isfinite(value) || value < 0.0f || value > 1.0f || !validateTerrainMeshSettings(mesh))
+		{
+			LOG_ERROR("[TerrainGpuNoise] Invalid flat height grid.");
+			return false;
+		}
+		const std::scoped_lock lock(m_mutex);
+		if (!isAvailable() || m_device.Get() != &device || commands.getForRecording() == nullptr)
+		{
+			LOG_ERROR("[TerrainGpuNoise] Cannot record flat heights on an unavailable backend, device, or command list.");
+			return false;
+		}
+		if (!recording.coordinates.finalize() || !prepareRecordedSamples(device, fence, width, height, recording)
+			|| !m_flatPipeline.bind(commands)
+			|| !recording.samples->transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			return false;
+		const Recipe recipe{ width, height, 0, std::bit_cast<std::uint32_t>(value), 0.0f,
+			mesh.heightScale, mesh.heightOffset };
+		auto* list = commands.getForRecording();
+		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
+		list->SetComputeRootUnorderedAccessView(2, recording.samples->get()->GetGPUVirtualAddress());
+		list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 		return recording.samples->transition(commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	}
 }

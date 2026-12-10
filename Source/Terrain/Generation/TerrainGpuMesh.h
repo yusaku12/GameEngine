@@ -95,6 +95,22 @@ namespace Engine
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
 			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
 		/**
+		 * @brief Generates a validated flat height grid and mesh on the compute queue.
+		 * @param heights Flat CPU snapshot retained for queries and precision validation.
+		 * @param mesh Terrain dimensions and height transform.
+		 * @param material Automatic layer settings.
+		 * @param destination CPU model, replaced only on success.
+		 * @param gpuDestination GPU buffers, replaced only on success.
+		 * @param cancelled Optional cancellation flag.
+		 * @param stage Optional progress sink.
+		 * @param metrics Optional accumulator for completed readbacks.
+		 * @return True on success, false on logged failure or cancellation.
+		 */
+		bool generateFromFlat(const Heightmap& heights, const TerrainMeshSettings& mesh,
+			const TerrainMaterialSettings& material, ModelResource& destination,
+			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
+		/**
 		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
 		 * @param heights Authoritative normalized terrain samples.
 		 * @param mesh Applied terrain dimensions and height transform.
@@ -112,7 +128,7 @@ namespace Engine
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
-		bool generateInternal(const Heightmap* heights, Heightmap* noiseHeights, const TerrainNoiseSettings* noise,
+		bool generateInternal(const Heightmap* heights, Heightmap* noiseHeights, const TerrainNoiseSettings* noise, bool flat,
 			const TerrainMeshSettings& settings, const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
 			std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,

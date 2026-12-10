@@ -58,6 +58,8 @@ namespace Engine
 		bool shutdown();
 		/** @brief True after successful initialization; never acquires the worker's execution lock. */
 		bool isAvailable() const noexcept { return m_available.load(std::memory_order_acquire); }
+		/** @brief True after initialization starts until a successful shutdown, including backend failure. */
+		bool isInitialized() const noexcept { return m_initialized.load(std::memory_order_acquire); }
 		/**
 		 * @brief Dispatches noise and reads normalized heights after an independent compute fence.
 		 * @details Blocks only the caller (the terrain worker for component requests); no renderer frames/pumping required.
@@ -88,6 +90,21 @@ namespace Engine
 		 */
 		bool record(const TerrainNoiseSettings& settings, const TerrainMeshSettings& mesh, ID3D12Device& device,
 			const DX12Fence& fence, DX12CommandList& commands, TerrainGpuNoiseRecording& recording);
+		/**
+		 * @brief Records a flat height grid and prepares readback for precision validation.
+		 * @param width Number of X samples.
+		 * @param height Number of Z samples.
+		 * @param value Normalized height.
+		 * @param mesh Height transform used by the mesh shader.
+		 * @param device Device shared with this backend.
+		 * @param fence Fence of the caller's compute queue.
+		 * @param commands Caller-owned recording command list.
+		 * @param recording Caller-owned resources retained until its submitted fence completes.
+		 * @return True when dispatch and the UAV-to-SRV transition were recorded.
+		 * @thread_safety Initialization and shutdown require external exclusion from recording and execution.
+		 */
+		bool recordFlat(std::uint32_t width, std::uint32_t height, float value, const TerrainMeshSettings& mesh,
+			ID3D12Device& device, const DX12Fence& fence, DX12CommandList& commands, TerrainGpuNoiseRecording& recording);
 	private:
 		TerrainGpuNoise() = default;
 		bool drain();
@@ -96,12 +113,14 @@ namespace Engine
 		DX12Fence m_fence;
 		DX12CommandList m_commands;
 		DX12ComputePipeline m_pipeline;
+		DX12ComputePipeline m_flatPipeline;
 		DX12GpuProfiler m_profiler;
 		bool m_profilingAvailable = false;
 		std::shared_ptr<DX12Resource> m_output;
 		DX12UploadBuffer m_coordinates;
 		DX12ReadbackBuffer m_readback;
 		std::mutex m_mutex;
+		std::atomic<bool> m_initialized{ false };
 		std::atomic<bool> m_available{ false };
 		bool m_submitted = false;
 		std::uint64_t m_pendingFence = 0;

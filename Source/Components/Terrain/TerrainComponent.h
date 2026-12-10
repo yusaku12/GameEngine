@@ -47,6 +47,8 @@ namespace Engine
 		 * @param noise Generation recipe to retain for reproducible editing.
 		 * @param mesh Local-space dimensions and UV tiling.
 		 * @return True on success. Failure preserves the previous geometry and applied recipe.
+		 * @details Uses GPU noise when the backend has been initialized, otherwise CPU noise.
+		 * GPU interpolation may differ slightly from the headless CPU result. GPU failures do not fall back.
 		 */
 		bool generateNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);
 
@@ -75,7 +77,7 @@ namespace Engine
 		 * @thread_safety Owner thread only; do not call concurrently with rendering/scene updates.
 		 */
 		bool requestTerrain(const Heightmap& heightmap, const TerrainMeshSettings& mesh);
-		/** @brief Queues noise generation and terrain preparation; last applied noise recipe changes only on success. */
+		/** @brief Queues GPU noise when initialized, otherwise CPU noise; failures do not fall back. */
 		bool requestNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);
 		/**
 		 * @brief Queues explicit Compute Shader Perlin/FBM generation, readback and existing CPU terrain preparation.
@@ -83,7 +85,7 @@ namespace Engine
 		 * @param mesh Dimensions/UVs captured at acceptance.
 		 * @return True if accepted. Unavailable GPU/invalid input logs failure and preserves pending work.
 		 * @details Readback samples are authoritative for rendering, saved data, queries and PhysX.
-		 * CPU generation remains the default; this execution choice is not saved or replayed on load.
+		 * Unlike requestNoise, this explicit request fails when the GPU backend is uninitialized.
 		 * @thread_safety Owner thread only. Renderer/GPU backend must remain initialized until worker shutdown.
 		 */
 		bool requestGpuNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);

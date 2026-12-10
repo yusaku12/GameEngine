@@ -18,6 +18,17 @@ cbuffer Recipe : register(b0)
 StructuredBuffer<Coordinate> coordinates : register(t0);
 RWStructuredBuffer<float2> heights : register(u0);
 
+[numthreads(8, 8, 1)]
+void csFlat(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= width || id.y >= height)
+        return;
+    float height = asfloat(seed);
+    precise float scaled = height * heightScale;
+    precise float y = heightOffset + scaled;
+    heights[id.y * width + id.x] = float2(height, y);
+}
+
 uint2 add64(uint2 a, uint2 b)
 {
     uint low = a.x + b.x;

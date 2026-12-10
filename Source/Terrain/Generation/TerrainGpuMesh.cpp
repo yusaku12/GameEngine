@@ -196,7 +196,7 @@ namespace Engine
 		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
 		const TerrainGpuHeightData* gpuSamples)
 	{
-		return generateInternal(&heights, nullptr, nullptr, settings, material, destination, gpuDestination,
+		return generateInternal(&heights, nullptr, nullptr, false, settings, material, destination, gpuDestination,
 			cancelled, stage, metrics, gpuSamples);
 	}
 
@@ -205,12 +205,21 @@ namespace Engine
 		std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
 		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics)
 	{
-		return generateInternal(nullptr, &heights, &noise, settings, material, destination, gpuDestination,
+		return generateInternal(nullptr, &heights, &noise, false, settings, material, destination, gpuDestination,
+			cancelled, stage, metrics, nullptr);
+	}
+
+	bool TerrainGpuMesh::generateFromFlat(const Heightmap& heights, const TerrainMeshSettings& settings,
+		const TerrainMaterialSettings& material, ModelResource& destination,
+		std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
+		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics)
+	{
+		return generateInternal(&heights, nullptr, nullptr, true, settings, material, destination, gpuDestination,
 			cancelled, stage, metrics, nullptr);
 	}
 
 	bool TerrainGpuMesh::generateInternal(const Heightmap* heights, Heightmap* noiseHeights,
-		const TerrainNoiseSettings* noise, const TerrainMeshSettings& settings, const TerrainMaterialSettings& material,
+		const TerrainNoiseSettings* noise, const bool flat, const TerrainMeshSettings& settings, const TerrainMaterialSettings& material,
 		ModelResource& destination, std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
 		const std::atomic<bool>* cancelled, std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
 		const TerrainGpuHeightData* gpuSamples)
@@ -230,6 +239,7 @@ namespace Engine
 		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
 		if (stopped())
 			return false;
+		const bool generatedHeights = noise || flat;
 		std::unique_lock lock(m_mutex);
 		if (!m_available.load(std::memory_order_acquire))
 		{
@@ -260,7 +270,7 @@ namespace Engine
 		}
 
 		std::vector<Sample> samples;
-		if (!noise && !gpuSamples)
+		if (!generatedHeights && !gpuSamples)
 			samples.reserve(heights->samples().size());
 		if (!noise)
 		{
@@ -271,12 +281,17 @@ namespace Engine
 				for (std::uint32_t x = 0; x < width; ++x)
 				{
 					const float sample = heights->samples()[static_cast<std::size_t>(z) * width + x];
+					if (flat && sample != heights->samples().front())
+					{
+						LOG_ERROR("[TerrainGpuMesh] Flat GPU generation requires uniform height samples.");
+						return false;
+					}
 					if (gpuSamples && sample != gpuSamples->samples[static_cast<std::size_t>(z) * width + x])
 					{
 						LOG_ERROR("[TerrainGpuMesh] GPU noise samples differ from the CPU heightmap.");
 						return false;
 					}
-					if (!gpuSamples)
+					if (!generatedHeights && !gpuSamples)
 						samples.push_back({ sample, settings.heightOffset + sample * settings.heightScale });
 				}
 			}
@@ -321,7 +336,7 @@ namespace Engine
 			return false;
 		}
 		std::shared_ptr<DX12Resource> uploadedSamples;
-		if (!noise && !gpuSamples)
+		if (!generatedHeights && !gpuSamples)
 		{
 			uploadedSamples = std::make_shared<DX12Resource>();
 			D3D12_RESOURCE_DESC sampleDescription = description;
@@ -330,7 +345,7 @@ namespace Engine
 			if (!uploadedSamples->initialize(*m_device.Get(), { .description = sampleDescription }))
 				return false;
 		}
-		if ((gpuSamples || noise ? !m_samples.finalize()
+		if ((gpuSamples || generatedHeights ? !m_samples.finalize()
 			: (!m_samples.initialize(*m_device.Get(), m_fence, samples.size() * sizeof(Sample))
 				|| !m_samples.write(std::as_bytes(std::span(samples)))))
 			|| !m_axes.initialize(*m_device.Get(), m_fence, axes.size() * sizeof(Axis))
@@ -363,6 +378,8 @@ namespace Engine
 		if ((noise && (!noiseTimestamp.begin(metrics && m_noiseProfilingAvailable ? &m_noiseProfiler : nullptr, m_commands)
 			|| !TerrainGpuNoise::instance().record(*noise, settings, *m_device.Get(), m_fence, m_commands, m_noise)
 			|| !noiseTimestamp.end(m_commands)))
+			|| (flat && !TerrainGpuNoise::instance().recordFlat(width, height, heights->samples().front(),
+				settings, *m_device.Get(), m_fence, m_commands, m_noise))
 			|| !m_pipeline.bind(m_commands) || !m_output->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 		{
 			if (!m_commands.close())
@@ -372,7 +389,7 @@ namespace Engine
 		const Recipe recipe{ width, height, material.enabled ? 1u : 0u, material.layerCount };
 		auto* list = m_commands.getForRecording();
 		list->SetComputeRoot32BitConstants(0, sizeof(Recipe) / sizeof(std::uint32_t), &recipe, 0);
-		list->SetComputeRootShaderResourceView(1, noise ? m_noise.samples->get()->GetGPUVirtualAddress()
+		list->SetComputeRootShaderResourceView(1, generatedHeights ? m_noise.samples->get()->GetGPUVirtualAddress()
 			: (gpuSamples ? gpuSamples->resource->get()->GetGPUVirtualAddress()
 				: uploadedSamples->get()->GetGPUVirtualAddress()));
 		list->SetComputeRootShaderResourceView(2, m_axes.getGpuVirtualAddress());
@@ -397,7 +414,7 @@ namespace Engine
 				m_available.store(false, std::memory_order_release);
 			return false;
 		}
-		if (noise)
+		if (generatedHeights)
 		{
 			if (!m_noise.samples->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			{
@@ -445,8 +462,9 @@ namespace Engine
 			stage->store(TerrainGenerationStage::GpuReadback, std::memory_order_relaxed);
 		m_pendingFence = m_fence.signal(*m_queue.get());
 		if (m_pendingFence == 0 || !m_commands.markSubmitted(m_pendingFence)
-			|| (!gpuSamples && !noise && !m_samples.markUsed(m_pendingFence))
-			|| (noise && (!m_noise.coordinates.markUsed(m_pendingFence) || !m_noise.readback.markPending(m_pendingFence)))
+			|| (!gpuSamples && !generatedHeights && !m_samples.markUsed(m_pendingFence))
+			|| (noise && !m_noise.coordinates.markUsed(m_pendingFence))
+			|| (generatedHeights && !m_noise.readback.markPending(m_pendingFence))
 			|| !m_axes.markUsed(m_pendingFence)
 			|| !m_layers.markUsed(m_pendingFence) || !m_readback.markPending(m_pendingFence)
 			|| !noiseTimestamp.submit(m_pendingFence) || !meshTimestamp.submit(m_pendingFence) || !drain())
@@ -466,8 +484,8 @@ namespace Engine
 		if (stopped())
 			return false;
 		std::chrono::steady_clock::duration readbackCopy{};
-		Heightmap generatedHeights;
-		if (noise)
+		Heightmap generatedNoiseHeights;
+		if (generatedHeights)
 		{
 			std::vector<Sample> noiseSamples(static_cast<std::size_t>(width) * height);
 			const auto copyStart = std::chrono::steady_clock::now();
@@ -476,20 +494,24 @@ namespace Engine
 			if (!read || stopped())
 				return false;
 			std::vector<float> values;
-			values.reserve(noiseSamples.size());
+			if (noise)
+				values.reserve(noiseSamples.size());
 			bool matches = true;
-			for (const auto& sample : noiseSamples)
+			for (std::size_t index = 0; index < noiseSamples.size(); ++index)
 			{
-				if (values.size() % 4096 == 0 && stopped())
+				if (index % 4096 == 0 && stopped())
 					return false;
-				values.push_back(sample.height);
-				matches = matches && sample.y == settings.heightOffset + sample.height * settings.heightScale;
+				const auto& sample = noiseSamples[index];
+				if (noise)
+					values.push_back(sample.height);
+				matches = matches && sample.y == settings.heightOffset + sample.height * settings.heightScale
+					&& (!flat || sample.height == heights->samples()[index]);
 			}
-			if (!generatedHeights.assign(width, height, values))
+			if (noise && !generatedNoiseHeights.assign(width, height, values))
 				return false;
 			if (!matches)
 			{
-				LOG_WARNING("[TerrainGpuMesh] GPU height transform differs from CPU; regenerating mesh with CPU-prepared samples.");
+				LOG_WARNING("[TerrainGpuMesh] GPU heights or height transform differ from CPU; regenerating mesh with CPU-prepared samples.");
 				if (metrics)
 				{
 					metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackWait
@@ -498,13 +520,16 @@ namespace Engine
 					++metrics->count;
 				}
 				lock.unlock();
-				if (!generate(generatedHeights, settings, material, destination, gpuDestination,
+				const Heightmap& fallbackHeights = noise ? generatedNoiseHeights : *heights;
+				if (!generate(fallbackHeights, settings, material, destination, gpuDestination,
 					cancelled, stage, metrics))
 					return false;
-				*noiseHeights = std::move(generatedHeights);
+				if (noise)
+					*noiseHeights = std::move(generatedNoiseHeights);
 				return true;
 			}
-			heights = &generatedHeights;
+			if (noise)
+				heights = &generatedNoiseHeights;
 		}
 		ModelResource model;
 		MeshResource mesh;
@@ -523,7 +548,7 @@ namespace Engine
 				+ readbackCopy).count();
 			metrics->bytes += outputBytes;
 			++metrics->count;
-			if (noise)
+			if (generatedHeights)
 			{
 				metrics->bytes += static_cast<std::uint64_t>(width) * height * sizeof(Sample);
 				++metrics->count;
@@ -565,7 +590,7 @@ namespace Engine
 		gpuData->gridWidth = width;
 		gpuData->vertexColorsMatchCpu = !correctWeights;
 		gpuData->heights = std::make_shared<TerrainGpuHeightData>(
-			noise ? m_noise.samples : (gpuSamples ? gpuSamples->resource : uploadedSamples), width, height,
+			generatedHeights ? m_noise.samples : (gpuSamples ? gpuSamples->resource : uploadedSamples), width, height,
 			settings.heightScale, settings.heightOffset,
 			std::vector<float>(heights->samples().begin(), heights->samples().end()));
 		const D3D12_GPU_VIRTUAL_ADDRESS address = m_output->get()->GetGPUVirtualAddress();
@@ -582,7 +607,7 @@ namespace Engine
 		destination = std::move(model);
 		gpuDestination = std::move(gpuData);
 		if (noise)
-			*noiseHeights = std::move(generatedHeights);
+			*noiseHeights = std::move(generatedNoiseHeights);
 		return true;
 	}
 
