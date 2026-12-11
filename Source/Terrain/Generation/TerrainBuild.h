@@ -43,6 +43,7 @@ namespace Engine
 		double milliseconds = 0;                         //!< CPU readback fence wait and copy wall time.
 		std::uint64_t bytes = 0;                        //!< Completed readback payload bytes.
 		std::uint32_t count = 0;                        //!< Completed readback operations.
+		std::uint64_t meshVerticesProcessed = 0;        //!< Grid vertices evaluated by completed mesh dispatches.
 		std::optional<double> noiseMilliseconds;        //!< Sum of completed GPU noise timestamps.
 		std::optional<double> meshMilliseconds;         //!< Sum of completed GPU mesh timestamps.
 		std::optional<double> vegetationMilliseconds;   //!< Sum of completed GPU vegetation timestamps.
@@ -83,6 +84,8 @@ namespace Engine
 		std::shared_ptr<const TerrainGpuHeightData> gpuHeights;
 		/** @brief Optional GPU brush stroke applied to the supplied heightmap before building. */
 		std::optional<TerrainSculptStroke> sculptStroke;
+		/** @brief Previous live GPU grid for an unchanged-settings sculpt update. */
+		std::shared_ptr<const TerrainGpuMeshData> sculptPreviousMesh;
 		/** @brief Skip a no-op stroke only when all other requested settings already match the live terrain. */
 		bool skipUnchangedSculpt = false;
 		TerrainNoiseSettings noise;

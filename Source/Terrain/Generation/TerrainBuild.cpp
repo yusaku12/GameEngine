@@ -162,6 +162,11 @@ namespace Engine
 			LOG_ERROR("[TerrainBuild] Skipping an unchanged stroke requires a GPU sculpt request.");
 			return false;
 		}
+		if (request.sculptPreviousMesh && (!request.sculptStroke || request.cpuModel))
+		{
+			LOG_ERROR("[TerrainBuild] Partial GPU mesh updates require a sculpt stroke without a CPU model.");
+			return false;
+		}
 		if (request.gpuNoise && (request.source != TerrainBuildSource::Noise || !TerrainGpuNoise::instance().isAvailable()))
 		{
 			LOG_ERROR("[TerrainBuild] GPU noise requires a Noise request and an initialized available GPU backend.");
@@ -241,6 +246,7 @@ namespace Engine
 			}
 		}
 		TerrainBuildResult prepared;
+		std::optional<TerrainGpuMeshUpdate> meshUpdate;
 		if (request.sculptStroke)
 		{
 			std::optional<TerrainSculptBounds> changed;
@@ -263,6 +269,8 @@ namespace Engine
 				request.collisionReuse->maxX = changed->maxX;
 				request.collisionReuse->maxZ = changed->maxZ;
 			}
+			if (changed && request.sculptPreviousMesh)
+				meshUpdate = TerrainGpuMeshUpdate{ request.sculptPreviousMesh, *changed };
 		}
 		if (request.applyErosion)
 		{
@@ -293,7 +301,8 @@ namespace Engine
 					meshBuilt = TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
 						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
 						request.applyErosion ? nullptr : (gpuSculpt ? gpuSculpt.get()
-							: (gpuNoise ? gpuNoise.get() : request.gpuHeights.get())), request.cpuModel);
+							: (gpuNoise ? gpuNoise.get() : request.gpuHeights.get())), request.cpuModel,
+						meshUpdate ? &*meshUpdate : nullptr);
 				if (!meshBuilt)
 					return false;
 			}

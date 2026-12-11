@@ -484,6 +484,8 @@ namespace Engine
 			request.heightmap = std::move(sculpted);
 			request.sculptStroke = std::move(m_gpuSculptStroke);
 			request.skipUnchangedSculpt = request.sculptStroke.has_value();
+			if (request.sculptStroke)
+				request.sculptPreviousMesh = m_gpuMesh;
 			if (auto* object = getGameObject())
 				if (const auto* collider = object->getComponent<TerrainColliderComponent>();
 					collider && collider->m_sourceRevision == m_revision && !collider->m_assets.empty())

@@ -959,7 +959,7 @@ namespace
 		return valid && finalized;
 	}
 
-	bool testGpuSculpt()
+	bool testGpuSculpt(DX12Device& device)
 	{
 		constexpr std::uint32_t width = 37, height = 19;
 		std::vector<float> original(width * height);
@@ -972,6 +972,17 @@ namespace
 		mesh.heightScale = 15;
 		mesh.heightOffset = -3;
 		if (!source.assign(width, height, original))
+			return false;
+		TerrainMaterialSettings material;
+		material.enabled = true;
+		material.layers[1].slopeBlend = 0;
+		ModelResource originalModel;
+		std::shared_ptr<TerrainGpuMeshData> previous;
+		if (!TerrainGpuMesh::instance().generate(source, mesh, material, originalModel, previous,
+			nullptr, nullptr, nullptr, nullptr, false))
+			return false;
+		std::vector<std::byte> originalBytes(previous->resource->getDescription().Width);
+		if (!readBuffer(device, *previous->resource->get(), D3D12_RESOURCE_STATE_COMMON, originalBytes))
 			return false;
 		for (const auto mode : { TerrainSculptMode::Raise, TerrainSculptMode::Lower,
 			TerrainSculptMode::Flatten, TerrainSculptMode::Smooth })
@@ -1010,8 +1021,29 @@ namespace
 					return false;
 			ModelResource model;
 			std::shared_ptr<TerrainGpuMeshData> gpuMesh;
-			if (!TerrainGpuMesh::instance().generate(result, mesh, {}, model, gpuMesh,
+			if (!TerrainGpuMesh::instance().generate(result, mesh, material, model, gpuMesh,
 				nullptr, nullptr, nullptr, gpu.get(), false))
+				return false;
+			TerrainGpuMeshUpdate update{ previous, *changedBounds };
+			ModelResource partialModel;
+			std::shared_ptr<TerrainGpuMeshData> partial;
+			TerrainGpuMetrics partialMetrics;
+			if (!TerrainGpuMesh::instance().generate(result, mesh, material, partialModel, partial,
+				nullptr, nullptr, &partialMetrics, gpu.get(), false, &update)
+				|| !check(partialMetrics.meshVerticesProcessed
+					== static_cast<std::uint64_t>(std::min(width - 1, changedBounds->maxX + 1)
+						- (changedBounds->minX > 0 ? changedBounds->minX - 1 : 0) + 1)
+						* (std::min(height - 1, changedBounds->maxZ + 1)
+						- (changedBounds->minZ > 0 ? changedBounds->minZ - 1 : 0) + 1)
+					&& partialMetrics.meshVerticesProcessed < width * height,
+					"partial GPU mesh must process exactly the changed rectangle and normal halo"))
+				return false;
+			std::vector<std::byte> fullBytes(gpuMesh->resource->getDescription().Width);
+			std::vector<std::byte> partialBytes(fullBytes.size());
+			if (!readBuffer(device, *gpuMesh->resource->get(), D3D12_RESOURCE_STATE_COMMON, fullBytes)
+				|| !readBuffer(device, *partial->resource->get(), D3D12_RESOURCE_STATE_COMMON, partialBytes)
+				|| !check(fullBytes == partialBytes && partial->resource != previous->resource,
+					"partial GPU mesh must match a full rebuild and preserve the previous buffer"))
 				return false;
 			std::atomic<bool> cancelled{ true };
 			const auto oldGpu = gpu;
@@ -1057,7 +1089,67 @@ namespace
 				if (!check(std::abs(result.samples()[i] - expected[i]) < 2e-6f,
 					"GPU smooth must clamp the snapshot halo at terrain edges"))
 					return false;
+			std::optional<TerrainSculptBounds> bounds;
+			if (!TerrainGpuMesh::instance().sculpt(source, mesh, edge, result, gpu, nullptr, nullptr, nullptr, &bounds)
+				|| !bounds)
+				return false;
+			ModelResource fullModel, partialModel;
+			std::shared_ptr<TerrainGpuMeshData> full, partial;
+			TerrainGpuMeshUpdate update{ previous, *bounds };
+			if (!TerrainGpuMesh::instance().generate(result, mesh, material, fullModel, full,
+				nullptr, nullptr, nullptr, gpu.get(), false)
+				|| !TerrainGpuMesh::instance().generate(result, mesh, material, partialModel, partial,
+					nullptr, nullptr, nullptr, gpu.get(), false, &update))
+				return false;
+			std::vector<std::byte> fullBytes(full->resource->getDescription().Width), partialBytes(fullBytes.size());
+			if (!readBuffer(device, *full->resource->get(), D3D12_RESOURCE_STATE_COMMON, fullBytes)
+				|| !readBuffer(device, *partial->resource->get(), D3D12_RESOURCE_STATE_COMMON, partialBytes)
+				|| !check(fullBytes == partialBytes, "partial mesh update must handle terrain-edge halos"))
+				return false;
+			update.changed = { width - 1, height - 1, width - 1, height - 1 };
+			const auto retained = partial;
+			if (!check(!TerrainGpuMesh::instance().generate(result, mesh, material, partialModel, partial,
+				nullptr, nullptr, nullptr, gpu.get(), false, &update) && partial == retained,
+				"out-of-bounds height changes must reject a partial update without replacing its output"))
+				return false;
 		}
+		{
+			TerrainBuildRequest request;
+			request.heightmap = source;
+			request.mesh = mesh;
+			request.material = material;
+			request.chunks.cellsPerChunk = 16;
+			request.cpuModel = false;
+			request.sculptStroke.emplace();
+			request.sculptStroke->brush.radius = 3;
+			request.sculptStroke->points.push_back({ 0, 0 });
+			request.sculptPreviousMesh = previous;
+			TerrainBuildResult partial, full;
+			TerrainBuildMetrics partialMetrics, fullMetrics;
+			if (!buildTerrain(request, partial, nullptr, nullptr, &partialMetrics))
+				return false;
+			request.sculptPreviousMesh.reset();
+			if (!buildTerrain(request, full, nullptr, nullptr, &fullMetrics)
+				|| !check(partialMetrics.gpu.meshVerticesProcessed < fullMetrics.gpu.meshVerticesProcessed
+					&& fullMetrics.gpu.meshVerticesProcessed == width * height,
+					"sculpt builds must use the partial mesh dispatch"))
+				return false;
+			std::vector<std::byte> partialBytes(partial.gpuMesh->resource->getDescription().Width);
+			std::vector<std::byte> fullBytes(partialBytes.size());
+			std::vector<std::byte> partialChunks(partial.gpuMesh->chunkMetadataResource->getDescription().Width);
+			std::vector<std::byte> fullChunks(partialChunks.size());
+			if (!readBuffer(device, *partial.gpuMesh->resource->get(), D3D12_RESOURCE_STATE_COMMON, partialBytes)
+				|| !readBuffer(device, *full.gpuMesh->resource->get(), D3D12_RESOURCE_STATE_COMMON, fullBytes)
+				|| !readBuffer(device, *partial.gpuMesh->chunkMetadataResource->get(), D3D12_RESOURCE_STATE_COMMON, partialChunks)
+				|| !readBuffer(device, *full.gpuMesh->chunkMetadataResource->get(), D3D12_RESOURCE_STATE_COMMON, fullChunks)
+				|| !check(partialBytes == fullBytes && partialChunks == fullChunks,
+					"partial sculpt builds must match full geometry and chunk bounds"))
+				return false;
+		}
+		std::vector<std::byte> retainedBytes(originalBytes.size());
+		if (!readBuffer(device, *previous->resource->get(), D3D12_RESOURCE_STATE_COMMON, retainedBytes)
+			|| !check(retainedBytes == originalBytes, "partial updates must not modify the live source mesh"))
+			return false;
 		{
 			TerrainBuildRequest request;
 			request.cpuModel = false;
@@ -1082,7 +1174,7 @@ namespace
 
 	bool runTests(DX12Device& device)
 	{
-		if (!testGpuSculpt() || !testSnapshotFreeBuild(device))
+		if (!testGpuSculpt(device) || !testSnapshotFreeBuild(device))
 			return false;
 		for (const auto dimensions : { std::pair{ 2u, 2u }, { 3u, 7u }, { 4u, 4u }, { 4u, 5u },
 			{ 5u, 5u }, { 6u, 7u }, { 17u, 17u }, { 18u, 35u },

@@ -22,6 +22,10 @@ cbuffer Recipe : register(b0)
     uint materialEnabled;
     uint layerCount;
     uint snapshotEnabled;
+    uint originX;
+    uint originZ;
+    uint endX;
+    uint endZ;
 };
 
 StructuredBuffer<Sample> samples : register(t0);
@@ -64,8 +68,8 @@ float band(float value, float minimum, float maximum, float blend)
 [numthreads(8, 8, 1)]
 void csMain(uint3 id : SV_DispatchThreadID)
 {
-    uint x = id.x, z = id.y;
-    if (x >= width || z >= height)
+    uint x = originX + id.x, z = originZ + id.y;
+    if (x > endX || z > endZ)
         return;
 
     precise float3 sum = 0.0f;

@@ -14,6 +14,8 @@
 #include "Terrain\Vegetation\TerrainVegetation.h"
 #include "Terrain\Geometry\TerrainLod.h"
 #include "Terrain\Geometry\TerrainChunks.h"
+#include "Terrain\Geometry\TerrainMeshBuilder.h"
+#include "Terrain\Material\TerrainMaterial.h"
 
 namespace Engine
 {
@@ -31,6 +33,9 @@ namespace Engine
 		std::uint32_t vertexCount = 0;
 		std::uint32_t indexCount = 0;
 		std::uint32_t gridWidth = 0;
+		/** @brief Settings used to generate vertex positions and weights. */
+		TerrainMeshSettings meshSettings;
+		TerrainMaterialSettings materialSettings;
 		/** @brief Conservative local bounds for the complete GPU terrain. */
 		AABB localBounds{};
 		/** @brief Applied view-independent LOD recipe for GPU draw preparation. */
@@ -42,6 +47,13 @@ namespace Engine
 		std::shared_ptr<const DX12Resource> chunkMetadataResource;
 		/** @brief GPU height input retained independently of the generated vertex/index resource. */
 		std::shared_ptr<const TerrainGpuHeightData> heights;
+	};
+
+	/** @brief Previous immutable grid and inclusive changed height rectangle for a partial mesh build. */
+	struct TerrainGpuMeshUpdate
+	{
+		std::shared_ptr<const TerrainGpuMeshData> previous;
+		TerrainSculptBounds changed;
 	};
 
 	class Heightmap;
@@ -84,6 +96,7 @@ namespace Engine
 		 * @param metrics Optional accumulator for completed readbacks.
 		 * @param gpuSamples Optional retained GPU heights matching the snapshot and height transform.
 		 * @param cpuSnapshot Whether to read back the compatibility model.
+		 * @param update Optional previous immutable mesh and exact changed-height bounds; incompatible inputs fail.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generate(const Heightmap& heights, const TerrainMeshSettings& mesh,
@@ -91,7 +104,7 @@ namespace Engine
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
 			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuHeightData* gpuSamples = nullptr,
-			bool cpuSnapshot = true);
+			bool cpuSnapshot = true, const TerrainGpuMeshUpdate* update = nullptr);
 		/**
 		 * @brief Records noise and mesh generation on one compute queue before waiting for either readback.
 		 * @param noise Noise recipe.
@@ -189,7 +202,7 @@ namespace Engine
 			const TerrainMeshSettings& settings, const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
 			std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
-			const TerrainGpuHeightData* gpuSamples, bool cpuSnapshot);
+			const TerrainGpuHeightData* gpuSamples, bool cpuSnapshot, const TerrainGpuMeshUpdate* update);
 		Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 		DX12CommandQueue m_queue;
 		DX12Fence m_fence;
@@ -208,6 +221,7 @@ namespace Engine
 		bool m_vegetationProfilingAvailable = false;
 		std::shared_ptr<DX12Resource> m_output;
 		std::shared_ptr<DX12Resource> m_input;
+		std::shared_ptr<DX12Resource> m_previousInput;
 		DX12Resource m_snapshot;
 		std::shared_ptr<DX12Resource> m_chunkMetadata;
 		std::shared_ptr<DX12Resource> m_chunkOutput;
