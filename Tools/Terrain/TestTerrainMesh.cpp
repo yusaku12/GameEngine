@@ -12,6 +12,7 @@
 #include "Graphics\DirectX12\Diagnostics\FrameCapture.h"
 #include "Graphics\Camera\CameraRenderSubmission.h"
 #include "Graphics\Camera\CameraUtils.h"
+#include "Graphics\Shader\Shader.h"
 #include "Assets\Material\MaterialAsset.h"
 #include "Core\Scene\Scene.h"
 #include "Core\Profiling\FrameProfiler.h"
@@ -127,6 +128,66 @@ namespace
 		const auto submitted = fence.signal(*queue.get());
 		return submitted && commands.markSubmitted(submitted) && readback.markPending(submitted)
 			&& fence.waitOnCpu(submitted) && readback.read(destination);
+	}
+
+	bool testTopologyCapacityGuard(DX12Device& device, const TerrainGpuMeshData& gpu, const std::size_t indexCount)
+	{
+		DX12Shader shader;
+		DX12ComputePipeline pipeline;
+		DX12CommandQueue queue;
+		DX12Fence fence;
+		DX12CommandList commands;
+		DX12UploadBuffer upload;
+		DX12Resource output;
+		const std::vector<std::uint32_t> expected(indexCount, UINT32_MAX);
+		const auto bytes = std::as_bytes(std::span(expected));
+		std::array<D3D12_ROOT_PARAMETER, 5> parameters{};
+		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		parameters[0].Constants = { 0, 0, 6 };
+		for (std::uint32_t index = 0; index < 2; ++index)
+		{
+			parameters[index + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+			parameters[index + 1].Descriptor.ShaderRegister = index;
+			parameters[index + 3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+			parameters[index + 3].Descriptor.ShaderRegister = index;
+		}
+		if (!shader.load({ "Assets\\Shaders\\Compiled\\TerrainTopology_csIndices_cs.cso" })
+			|| !pipeline.initialize(*device.get(), shader, parameters)
+			|| !queue.initialize(*device.get(), DX12CommandQueueType::COMPUTE)
+			|| !fence.initialize(*device.get()) || !commands.initialize(*device.get(), DX12CommandQueueType::COMPUTE)
+			|| !upload.initialize(*device.get(), fence, bytes.size()) || !upload.write(bytes)
+			|| !output.initialize(*device.get(), { .description = gpu.chunkIndexResource->getDescription() })
+			|| !commands.begin(fence) || !pipeline.bind(commands)
+			|| !output.transition(commands, D3D12_RESOURCE_STATE_COPY_DEST))
+			return false;
+		const std::array recipe{ 37u, 19u, 16u, 4u, 1u, 0u };
+		auto* native = commands.getForRecording();
+		D3D12_RESOURCE_BARRIER metadataBarrier{};
+		metadataBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		metadataBarrier.Transition = { gpu.chunkMetadataResource->get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+			D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+		native->ResourceBarrier(1, &metadataBarrier);
+		native->CopyBufferRegion(output.get(), 0, upload.get(), 0, bytes.size());
+		if (!output.transition(commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			return false;
+		native->SetComputeRoot32BitConstants(0, static_cast<UINT>(recipe.size()), recipe.data(), 0);
+		native->SetComputeRootShaderResourceView(2, gpu.chunkMetadataResource->get()->GetGPUVirtualAddress());
+		native->SetComputeRootUnorderedAccessView(4, output.get()->GetGPUVirtualAddress());
+		native->Dispatch(static_cast<UINT>(gpu.chunkIndexBufferViews.size()), 1, 1);
+		std::swap(metadataBarrier.Transition.StateBefore, metadataBarrier.Transition.StateAfter);
+		native->ResourceBarrier(1, &metadataBarrier);
+		if (!output.transition(commands, D3D12_RESOURCE_STATE_COMMON) || !commands.close())
+			return false;
+		ID3D12CommandList* lists[]{ commands.getForExecution() };
+		if (!queue.execute(lists))
+			return false;
+		const auto submitted = fence.signal(*queue.get());
+		if (!submitted || !commands.markSubmitted(submitted) || !upload.markUsed(submitted) || !fence.waitOnCpu(submitted))
+			return false;
+		std::vector<std::uint32_t> actual(expected.size());
+		return readBuffer(device, *output.get(), D3D12_RESOURCE_STATE_COMMON,
+			std::as_writable_bytes(std::span(actual)))
+			&& check(actual == expected, "index generation must not write chunks beyond the declared capacity");
 	}
 
 	bool testSelection(DX12Device& device, const std::vector<TerrainChunk>& chunks,
@@ -325,6 +386,9 @@ namespace
 		std::vector<std::uint32_t> indices(gpu->chunkIndexResource->getDescription().Width / 4);
 		if (!readBuffer(device, *gpu->chunkIndexResource->get(), D3D12_RESOURCE_STATE_COMMON,
 			std::as_writable_bytes(std::span(indices))))
+			return false;
+		if (width == 37 && height == 19 && chunkCells == 16 && enabled && maxLevel == 4
+			&& !testTopologyCapacityGuard(device, *gpu, indices.size()))
 			return false;
 		for (std::size_t i = 0; i < chunks.size(); ++i)
 		{
@@ -651,7 +715,8 @@ namespace
 
 	bool runTests(DX12Device& device)
 	{
-		for (const auto dimensions : { std::pair{ 2u, 2u }, { 3u, 7u }, { 17u, 17u }, { 18u, 35u },
+		for (const auto dimensions : { std::pair{ 2u, 2u }, { 3u, 7u }, { 4u, 4u }, { 4u, 5u },
+			{ 5u, 5u }, { 6u, 7u }, { 17u, 17u }, { 18u, 35u },
 			{ 33u, 33u }, { 37u, 19u }, { 66u, 50u }, { 129u, 70u }, { 1025u, 1025u } })
 			for (const auto chunkCells : { 16u, 17u, 31u, 64u, 1024u })
 				if (!testTopology(device, dimensions.first, dimensions.second, chunkCells, true, 4))

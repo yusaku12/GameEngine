@@ -2017,6 +2017,10 @@ LOD 0 と衝突形状は元の対角線を維持します。高さクエリは T
 UV とスキニング既定値、単体 API の固定 grid index は CPU で再構成します。
 この mesh 段階の readback は `64*頂点数` bytes です（高さ readback は別）。
 続く Terrain build の chunk/LOD 段階では、GPU が分割座標、bounds、LOD range と全体 grid 向け index を生成します。
+index buffer サイズは chunk の寸法と LOD 設定から事前に算出し、metadata と index の生成を
+同じ compute submission に記録します。metadata の CPU readback を待ってから index を生成する必要はありません。
+shader は index 容量を超える chunk を書き込まず、readback 後に GPU の index 総数が事前算出値と
+一致することも検証します。
 描画はその GPU index buffer を直接参照し、CPU による描画用 index 変換・upload は行いません。
 生成時の chunk metadata も不変 GPU resource として保持し、次の worker build と共有して書き換えません。
 既存 Model／PhysX API 用に、104 bytes/chunk の metadata と全 chunk/LOD index は別途 readback し、

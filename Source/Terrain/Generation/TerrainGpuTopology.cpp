@@ -4,6 +4,7 @@
 #include "Terrain\Generation\TerrainBuild.h"
 #include "Assets\Model\Resource\ModelResource.h"
 #include "Core\Logging\Logger.h"
+#include <limits>
 
 namespace Engine
 {
@@ -21,6 +22,28 @@ namespace Engine
 			std::array<TerrainLodRange, 5> levels;
 		};
 		static_assert(sizeof(ChunkSnapshot) == TerrainGpuMeshData::CHUNK_METADATA_STRIDE && offsetof(ChunkSnapshot, levels) == 64);
+
+		std::uint32_t chunkIndexCount(const std::uint32_t cellsX, const std::uint32_t cellsZ,
+			const TerrainLodSettings& lod) noexcept
+		{
+			// Match TerrainTopology.hlsl totalSize so the index buffer can be allocated before dispatch.
+			std::uint32_t total = cellsX * cellsZ * 6;
+			std::uint32_t previous = total;
+			if (!lod.enabled || cellsX <= 2 || cellsZ <= 2)
+				return total;
+			for (std::uint32_t level = 1; level <= lod.maxLevel; ++level)
+			{
+				const auto step = 1u << level;
+				const auto innerX = (cellsX - 3) / step + 1;
+				const auto innerZ = (cellsZ - 3) / step + 1;
+				const auto count = (2 * innerX * innerZ + 2 * (cellsX + innerX + cellsZ + innerZ)) * 3;
+				if (count >= previous)
+					break;
+				total += count;
+				previous = count;
+			}
+			return total;
+		}
 
 		D3D12_RESOURCE_DESC topologyBuffer(const std::uint64_t bytes)
 		{
@@ -66,11 +89,25 @@ namespace Engine
 		const auto columns = (width - 2) / chunks.cellsPerChunk + 1;
 		const auto rows = (height - 2) / chunks.cellsPerChunk + 1;
 		const auto count = columns * rows;
-		const std::array recipe{ width, height, chunks.cellsPerChunk, lod.maxLevel, lod.enabled ? 1u : 0u };
 		const auto metadataBytes = static_cast<std::uint64_t>(count) * sizeof(ChunkSnapshot);
+		std::uint64_t indexCount = 0;
+		for (std::uint32_t z = 0; z < rows; ++z)
+			for (std::uint32_t x = 0; x < columns; ++x)
+				indexCount += chunkIndexCount(std::min(chunks.cellsPerChunk, width - 1 - x * chunks.cellsPerChunk),
+					std::min(chunks.cellsPerChunk, height - 1 - z * chunks.cellsPerChunk), lod);
+		const auto indexBytes = indexCount * sizeof(std::uint32_t);
+		if (indexCount == 0 || indexBytes > (std::numeric_limits<UINT>::max)())
+		{
+			LOG_ERROR("[TerrainTopology] Chunk index buffer exceeds DirectX 12 view limits.");
+			return false;
+		}
+		const std::array recipe{ width, height, chunks.cellsPerChunk, lod.maxLevel, lod.enabled ? 1u : 0u,
+			static_cast<std::uint32_t>(indexCount) };
 		m_chunkMetadata = std::make_shared<DX12Resource>();
+		m_chunkOutput = std::make_shared<DX12Resource>();
 		if (!m_chunkMetadata->initialize(*m_device.Get(), { .description = topologyBuffer(metadataBytes) })
-			|| !m_readback.initialize(*m_device.Get(), m_fence, metadataBytes))
+			|| !m_chunkOutput->initialize(*m_device.Get(), { .description = topologyBuffer(indexBytes) })
+			|| !m_readback.initialize(*m_device.Get(), m_fence, metadataBytes + indexBytes))
 			return false;
 
 		std::chrono::steady_clock::duration readbackTime{};
@@ -116,9 +153,23 @@ namespace Engine
 		native->SetComputeRootShaderResourceView(1, gpu.resource->get()->GetGPUVirtualAddress());
 		native->SetComputeRootUnorderedAccessView(3, m_chunkMetadata->get()->GetGPUVirtualAddress());
 		native->Dispatch(count, 1, 1);
+		if (!m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			|| !m_indexPipeline.bind(m_commands)
+			|| !m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+			return abortRecording();
+		native->SetComputeRoot32BitConstants(0, static_cast<UINT>(recipe.size()), recipe.data(), 0);
+		native->SetComputeRootShaderResourceView(2, m_chunkMetadata->get()->GetGPUVirtualAddress());
+		native->SetComputeRootUnorderedAccessView(4, m_chunkOutput->get()->GetGPUVirtualAddress());
+		native->Dispatch(count, 1, 1);
 		if (!m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			return abortRecording();
 		native->CopyBufferRegion(m_readback.get(), 0, m_chunkMetadata->get(), 0, metadataBytes);
+		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+			return abortRecording();
+		native->CopyBufferRegion(m_readback.get(), metadataBytes, m_chunkOutput->get(), 0, indexBytes);
+		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON)
+			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
+			return abortRecording();
 		if (!submit())
 			return false;
 		std::vector<ChunkSnapshot> cpuChunks(count);
@@ -168,31 +219,14 @@ namespace Engine
 			}
 			total += chunk.count;
 		}
-		const auto indexBytes = static_cast<std::uint64_t>(total) * sizeof(std::uint32_t);
-		m_chunkOutput = std::make_shared<DX12Resource>();
-		if (!m_chunkOutput->initialize(*m_device.Get(), { .description = topologyBuffer(indexBytes) })
-			|| !m_readback.initialize(*m_device.Get(), m_fence, indexBytes) || !m_commands.begin(m_fence))
+		if (total != indexCount)
+		{
+			LOG_ERROR("[TerrainTopology] GPU index count does not match the allocated buffer.");
 			return false;
-		if (!m_indexPipeline.bind(m_commands)
-			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
-			|| !m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-			return abortRecording();
-		native = m_commands.getForRecording();
-		native->SetComputeRoot32BitConstants(0, static_cast<UINT>(recipe.size()), recipe.data(), 0);
-		native->SetComputeRootShaderResourceView(2, m_chunkMetadata->get()->GetGPUVirtualAddress());
-		native->SetComputeRootUnorderedAccessView(4, m_chunkOutput->get()->GetGPUVirtualAddress());
-		native->Dispatch(count, 1, 1);
-		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
-			return abortRecording();
-		native->CopyBufferRegion(m_readback.get(), 0, m_chunkOutput->get(), 0, indexBytes);
-		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON)
-			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
-			return abortRecording();
-		if (!submit())
-			return false;
+		}
 		std::vector<std::uint32_t> cpuIndices(total);
 		copyStart = std::chrono::steady_clock::now();
-		if (!m_readback.read(std::as_writable_bytes(std::span(cpuIndices))))
+		if (!m_readback.read(std::as_writable_bytes(std::span(cpuIndices)), metadataBytes))
 			return false;
 		readbackTime += std::chrono::steady_clock::now() - copyStart;
 		if (metrics)

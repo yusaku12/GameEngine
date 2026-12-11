@@ -63,7 +63,7 @@ namespace Engine
 		DX12Shader chunkShader, indexShader;
 		std::array<D3D12_ROOT_PARAMETER, 5> topologyParameters{};
 		topologyParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		topologyParameters[0].Constants = { 0, 0, 5 };
+		topologyParameters[0].Constants = { 0, 0, 6 };
 		for (std::uint32_t index = 0; index < 2; ++index)
 		{
 			topologyParameters[index + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;

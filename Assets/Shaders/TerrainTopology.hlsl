@@ -7,6 +7,7 @@ cbuffer Recipe : register(b0)
     uint cellsPerChunk;
     uint maxLevel;
     uint lodEnabled;
+    uint indexCapacity;
 };
 
 ByteAddressBuffer vertices : register(t0);
@@ -131,6 +132,8 @@ uint2 stripVertex(uint side, uint coordinate, uint2 cells, bool inner)
 void csIndices(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
     TerrainChunk chunk = chunks[group.x];
+    if (chunk.indexOffset > indexCapacity || chunk.indexCount > indexCapacity - chunk.indexOffset)
+        return;
     uint address = chunk.indexOffset;
     for (uint cell = lane; cell < chunk.cells.x * chunk.cells.y; cell += 64)
     {
