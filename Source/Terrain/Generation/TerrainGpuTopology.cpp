@@ -262,6 +262,7 @@ namespace Engine
 		gpu.chunkDrawIndexBufferView = { m_chunkOutput->get()->GetGPUVirtualAddress(),
 			static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT };
 		gpu.chunkMetadataResource = m_chunkMetadata;
+		gpu.lodSettings = lod;
 		return true;
 	}
 }

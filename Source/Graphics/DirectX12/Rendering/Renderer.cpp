@@ -35,6 +35,46 @@ namespace Engine
 		static_assert(offsetof(CachedSkinningVertex, previousPosition) == 96
 			&& offsetof(CachedSkinningVertex, positionW) == 112 && sizeof(CachedSkinningVertex) == 116);
 
+		bool validateTerrainDrawResources(const TerrainGpuMeshData& terrain, ID3D12Device& device)
+		{
+			const auto& vertices = terrain.resource;
+			const auto& indices = terrain.chunkIndexResource;
+			const auto& metadata = terrain.chunkMetadataResource;
+			const auto& vertexView = terrain.vertexBufferView;
+			const auto& indexView = terrain.chunkDrawIndexBufferView;
+			const auto& center = terrain.localBounds.Center;
+			const auto& extents = terrain.localBounds.Extents;
+			if (!vertices || !vertices->get() || !indices || !indices->get() || !metadata || !metadata->get()
+				|| terrain.chunkIndexBufferViews.empty() || !validateTerrainLodSettings(terrain.lodSettings)
+				|| !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)
+				|| !std::isfinite(extents.x) || !std::isfinite(extents.y) || !std::isfinite(extents.z)
+				|| extents.x < 0 || extents.y < 0 || extents.z < 0
+				|| metadata->getDescription().Width != terrain.chunkIndexBufferViews.size() * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
+				|| vertexView.BufferLocation != vertices->get()->GetGPUVirtualAddress()
+				|| terrain.vertexCount == 0
+				|| vertexView.StrideInBytes != sizeof(ModelVertex)
+				|| vertexView.SizeInBytes != static_cast<std::uint64_t>(terrain.vertexCount) * sizeof(ModelVertex)
+				|| vertexView.SizeInBytes > vertices->getDescription().Width
+				|| indexView.BufferLocation != indices->get()->GetGPUVirtualAddress()
+				|| indexView.Format != DXGI_FORMAT_R32_UINT
+				|| indexView.SizeInBytes != indices->getDescription().Width
+				|| terrain.indexCount == 0 || terrain.indexCount > indexView.SizeInBytes / sizeof(std::uint32_t))
+			{
+				LOG_ERROR("[TerrainDraw] Invalid GPU terrain resources or buffer views.");
+				return false;
+			}
+			for (ID3D12Resource* resource : { vertices->get(), indices->get(), metadata->get() })
+			{
+				Microsoft::WRL::ComPtr<ID3D12Device> owner;
+				if (FAILED(resource->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != &device)
+				{
+					LOG_ERROR("[TerrainDraw] GPU terrain resource belongs to another device.");
+					return false;
+				}
+			}
+			return true;
+		}
+
 		/**
 		 * @brief モデル頂点の入力レイアウト
 		 * @details
@@ -559,6 +599,15 @@ namespace Engine
 	bool DX12Renderer::prepareTerrainModel(const ModelHandle model,
 		const std::shared_ptr<const TerrainGpuMeshData>& gpuMesh)
 	{
+		if (gpuMesh)
+		{
+			if (!m_device.get())
+			{
+				LOG_ERROR("[Renderer] Cannot prepare GPU terrain without an initialized device.");
+				return false;
+			}
+			return validateTerrainDrawResources(*gpuMesh, *m_device.get());
+		}
 		if (!m_modelGpuCache.getOrCreate(model, {}, gpuMesh))
 		{
 			LOG_ERROR("[Renderer] Failed to prepare terrain model {}:{}.", model.index, model.generation);
@@ -657,6 +706,9 @@ namespace Engine
 
 		ModelRenderSubmissionQueue::instance().clear();
 		m_modelRenderQueue.clear();
+		m_modelSubmissions.clear();
+		for (auto& resources : m_terrainFrameResources)
+			resources.clear();
 		if (!m_particleRenderer.finalize())
 			return false;
 		if (!DebugPrimitive::instance().finalize())
@@ -1228,6 +1280,11 @@ namespace Engine
 				return false;
 			}
 		}
+		auto& terrainResources = m_terrainFrameResources[frameIndex];
+		terrainResources.clear();
+		for (const auto& submission : m_modelSubmissions)
+			if (submission.terrainGpuMesh)
+				terrainResources.push_back(submission.terrainGpuMesh);
 		if (!m_occlusionCulling[frameIndex].collectCompletedResults(m_frameStatistics.completedOcclusion))
 			return false;
 		bool gpuMeasurementAvailable = false;
@@ -2525,11 +2582,13 @@ namespace Engine
 				}
 
 				const bool gpuTerrain = submission.terrainGpuMesh != nullptr;
-				if (gpuTerrain && (!submission.terrainLod || submission.skinningPalette))
+				if (gpuTerrain && (submission.skinningPalette || submission.instanceTransforms))
 				{
-					LOG_ERROR("[TerrainDraw] GPU terrain requires LOD settings and cannot use skeletal animation.");
+					LOG_ERROR("[TerrainDraw] GPU terrain does not support instancing or skeletal animation.");
 					return false;
 				}
+				if (gpuTerrain && !validateTerrainDrawResources(*submission.terrainGpuMesh, *m_device.get()))
+					return false;
 				const bool submitsShadow = m_shadowViewProjection.has_value() && submission.castShadows;
 				bool outsideCamera = !gpuTerrain && submission.skinningPalette == nullptr && m_frustum
 					&& !isVisible(*m_frustum, submission.worldBounds);
@@ -2542,11 +2601,11 @@ namespace Engine
 					continue;
 				}
 
-				ModelGpuResource* const gpuModel = m_modelGpuCache.getOrCreate(
-					submission.model, submission.modelSnapshot, submission.terrainGpuMesh);
-				if (gpuModel == nullptr || gpuModel->source == nullptr)
+				ModelGpuResource* const gpuModel = gpuTerrain ? nullptr
+					: m_modelGpuCache.getOrCreate(submission.model, submission.modelSnapshot);
+				if (!gpuTerrain && (gpuModel == nullptr || gpuModel->source == nullptr))
 					continue;
-				if (submission.terrainLod && (submission.terrainLod->chunks.size() != gpuModel->meshes.size()
+				if (!gpuTerrain && submission.terrainLod && (submission.terrainLod->chunks.size() != gpuModel->meshes.size()
 					|| !validateTerrainLodSettings(submission.terrainLod->settings)))
 				{
 					LOG_ERROR("[TerrainLod] Queued LOD metadata does not match the model snapshot.");
@@ -2592,12 +2651,13 @@ namespace Engine
 				bool objectVisible = false;
 				bool modelResourceUsed = false;
 				const auto drawMeshCount = gpuTerrain ? std::size_t{ 1 } : gpuModel->meshes.size();
+				const MeshResource gpuTerrainPlaceholder;
 				for (std::size_t meshIndex = 0; meshIndex < drawMeshCount; ++meshIndex)
 				{
-					const std::unique_ptr<ModelGpuMesh>& gpuMesh = gpuModel->meshes[meshIndex];
-					if (gpuMesh == nullptr)
+					const ModelGpuMesh* const gpuMesh = gpuTerrain ? nullptr : gpuModel->meshes[meshIndex].get();
+					if (!gpuTerrain && gpuMesh == nullptr)
 						continue;
-					const MeshResource& mesh = gpuModel->source->meshes[meshIndex];
+					const MeshResource& mesh = gpuTerrain ? gpuTerrainPlaceholder : gpuModel->source->meshes[meshIndex];
 					const Matrix meshWorldMatrix = gpuTerrain ? submission.worldMatrix : gpuMesh->nodeTransform * submission.worldMatrix;
 					AABB meshWorldBounds = submission.worldBounds;
 					if (!gpuTerrain)
@@ -2671,7 +2731,7 @@ namespace Engine
 							}
 							const Vector3 cameraRelativePosition = Vector3(meshWorldBounds.Center) - m_cameraPosition;
 							RenderItem colorItem{
-								.vertexBuffer = &gpuMesh->vertexBufferView,
+								.vertexBuffer = gpuTerrain ? &submission.terrainGpuMesh->vertexBufferView : &gpuMesh->vertexBufferView,
 								.indexBuffer = gpuTerrain ? &submission.terrainGpuMesh->chunkDrawIndexBufferView : &gpuMesh->indexBufferView,
 								.worldMatrix = meshWorldMatrix,
 								.worldBounds = meshWorldBounds,
@@ -2685,9 +2745,9 @@ namespace Engine
 								.surfaceType = gpuMaterial->source->renderState.surfaceType,
 								.materialProperties = submission.materialProperties,
 								.textureID = gpuMaterial->baseColorTexture.index,
-								.hasSkinWeights = gpuMesh->hasSkinWeights,
+								.hasSkinWeights = !gpuTerrain && gpuMesh->hasSkinWeights,
 								.skinningPalette = submission.skinningPalette,
-								.bonePaletteBuffer = &gpuModel->bonePaletteBuffer,
+								.bonePaletteBuffer = gpuTerrain ? nullptr : &gpuModel->bonePaletteBuffer,
 								.meshID = static_cast<std::uint32_t>(meshIndex),
 								.cameraDepth = cameraRelativePosition.x * m_cameraForward.x
 									+ cameraRelativePosition.y * m_cameraForward.y
@@ -2696,7 +2756,7 @@ namespace Engine
 								.animationBoundsValid = submission.skinningPalette != nullptr && boundsCullable,
 								.receiveSssr = submission.receiveSssr,
 								.terrainGpuMesh = gpuTerrain ? submission.terrainGpuMesh.get() : nullptr,
-								.terrainLodSettings = gpuTerrain ? &submission.terrainLod->settings : nullptr,
+								.terrainLodSettings = gpuTerrain ? &submission.terrainGpuMesh->lodSettings : nullptr,
 							};
 							const CameraFrustum* const cullingFrustum = !gpuTerrain && m_frustum ? &*m_frustum : nullptr;
 							const bool submitted = terrainInCamera && m_modelRenderQueue.submit(colorItem, cullingFrustum);
@@ -2779,7 +2839,7 @@ namespace Engine
 				{
 					++m_frameStatistics.visibleObjects;
 				}
-				if (modelResourceUsed
+				if (!gpuTerrain && modelResourceUsed
 					&& std::find(usedModels.begin(), usedModels.end(), submission.model) == usedModels.end())
 					usedModels.push_back(submission.model);
 			}
@@ -3066,6 +3126,7 @@ namespace Engine
 		}
 
 		TextureManager& textureManager = TextureManager::instance();
+		DX12UploadBuffer* terrainIdentityPalette = nullptr;
 		std::unordered_map<const SkinningPaletteSnapshot*,
 			std::unordered_map<std::uint32_t, DX12UploadBuffer*>> uploadedPalettes;
 		std::unordered_map<D3D12_GPU_VIRTUAL_ADDRESS,
@@ -3154,6 +3215,21 @@ namespace Engine
 				}
 			}
 			const DX12UploadBuffer* bonePalette = item.bonePaletteBuffer;
+			if (item.terrainGpuMesh && !bonePalette)
+			{
+				if (!terrainIdentityPalette)
+				{
+					SkinningPaletteSnapshot identity{};
+					identity.jointCount = 1;
+					identity.constants.boneMatrices.fill(Matrix::Identity);
+					identity.constants.boneNormalMatrices.fill(Matrix::Identity);
+					identity.constants.previousBoneMatrices.fill(Matrix::Identity);
+					terrainIdentityPalette = uploadSkinningPalette(frameIndex, identity, nullptr);
+					if (!terrainIdentityPalette)
+						return false;
+				}
+				bonePalette = terrainIdentityPalette;
+			}
 			if (item.skinningPalette != nullptr)
 			{
 				const SkinningPaletteSnapshot* const snapshot = item.skinningPalette.get();

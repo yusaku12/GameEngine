@@ -114,10 +114,10 @@ namespace Engine
 		bool render();
 
 		/**
-		 * @brief Prepares terrain geometry in the model cache before a background result is applied.
+		 * @brief Validates GPU terrain or prepares CPU terrain in the model cache before application.
 		 * @param model Registered replacement model.
 		 * @param gpuMesh Optional GPU-generated terrain geometry; null uploads the CPU model.
-		 * @return True when the model resource was prepared.
+		 * @return True when GPU resources are valid or the CPU model was prepared.
 		 * @thread_safety Call only at a frame barrier after render work has joined.
 		 */
 		bool prepareTerrainModel(ModelHandle model, const std::shared_ptr<const TerrainGpuMeshData>& gpuMesh);
@@ -515,6 +515,7 @@ namespace Engine
 		MaterialGpuCache m_materialGpuCache;                                                              //!< MaterialHandle単位のGPU Resource Cache
 		RenderQueue m_modelRenderQueue;                                                                   //!< 現在フレームのModel描画Queue
 		std::vector<ModelRenderSubmission> m_modelSubmissions;                                            //!< Frame間で容量を再利用する提出Buffer
+		std::array<std::vector<std::shared_ptr<const TerrainGpuMeshData>>, FRAME_COUNT> m_terrainFrameResources; //!< Retained until each direct-queue frame fence completes.
 		struct AnimatedMeshBounds
 		{
 			AABB worldBounds{};

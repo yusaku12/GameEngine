@@ -2097,6 +2097,9 @@ pop が生じることがあります。この段階では geomorphing、hystere
 
 GPU 地形は LOD が無効でも、CPU による地形全体／各チャンクの frustum 判定を行いません。
 CPU は material、instance constants、RenderItem を**地形×pass 単位**で準備します。
+GPU 地形の描画提出は CPU Model handle／snapshot や CPU LOD snapshot を必要としません。
+GPU resource に地形全体 bounds と LOD 設定を保持し、描画後は対応する frame fence 完了まで
+Renderer が resource を保持します。既存 API／PhysX 用の CPU snapshot 構築は引き続き必要です。
 不透明／alpha-test の color と depth が各1 item、影が有効なら各 cascade が1 item で、通常は最大5 item です。
 各 pass の GPU 入力は208 bytes の world matrix、clip plane、カメラ／LOD 設定だけです。
 チャンクごとの bounds／LOD range の再計算・毎フレーム upload や可視数の同期 readback はありません。
@@ -2115,7 +2118,7 @@ Shadow は**各 cascade の light-space 範囲と level 0**を使います。カ
 カメラ LOD を変更しても shadow geometry は簡略化されません。Cast Shadows と camera layer は
 通常のエンジン動作に従います。Frustum が無効な場合は保守的にカリングを迂回します。
 GPU 地形の shadow depth 範囲は地形全体の bounds から保守的に拡張し、light-space XY の
-チャンク判定は GPU で行います。CPU snapshot／PhysX の構築と初回 cache 準備は引き続き別途必要です。
+チャンク判定は GPU で行います。CPU snapshot／PhysX の構築は引き続き別途必要です。
 
 正準高さクエリと PhysX は常にフル解像度三角形を使います。LOD 生成後に TerrainCollider を追加／再有効化しても、
 追加された代替 index が重複する衝突ジオメトリとして cook されることはありません。
@@ -2226,8 +2229,8 @@ material／texture や各 frame の描画準備、総メモリの計測はまだ
 `TerrainGenerationQueue::applyCompleted()` を呼び出します。Worker の完了を待つことはなく、
 1フレームで適用を試みる準備済み Terrain 結果は**最大1件**です。新しい heightmap、ジオメトリ、
 マテリアル、チャンク／LOD 設定、noise recipe をまとめて確定する前に、resource 登録と
-PhysX shape 置換を staging します。通常の Window 実行では Renderer の terrain model cache も
-確定前に準備し、失敗した場合は旧地形を保持します。material／texture と植生モデルの GPU 準備は
+PhysX shape 置換を staging します。通常の Window 実行では GPU 地形の resource を検証し、CPU 地形は model cache を
+確定前に準備します。失敗した場合は旧地形を保持します。material／texture と植生モデルの GPU 準備は
 まだ遅延実行され、同期 API の適用もこの事前準備の対象外です。独自の GPU 対応 headless caller が
 バックグラウンド結果を適用する場合は、`applyCompleted` に model preparation callback が必要です。
 無効入力、デコード／cook の失敗、backend の失敗時は、
@@ -2453,7 +2456,7 @@ layer weight は GPU 計算結果をそのまま使い、狭い傾斜ブレン�
 Compute queue の出力は readback copy 後に `COMMON` へ戻し、compute fence の完了後に公開します。
 Direct queue の頂点・インデックス読み取りには buffer の暗黙的な state promotion を使います。
 `GENERIC_READ` は描画専用 state を含むため、Compute Command List の遷移先には指定しません。
-画像デコード、CPU chunk 頂点の互換用コピーと index のローカル化、frustum 判定、PhysX cooking、
+画像デコード、CPU chunk 頂点の互換用コピーと index のローカル化、CPU 地形の frustum 判定、PhysX cooking、
 Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。Headless では従来の CPU chunk/LOD 生成を維持します。
 GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
 GPU 作業は同じ hardware 上の描画と競合します。独立 queue でも同時実行、速度向上、特定 frame budget は

@@ -789,7 +789,7 @@ namespace Engine
 	{
 		if (getGameObject() == nullptr)
 			return;
-		if (!m_model.isValid())
+		if (!m_model.isValid() && !m_gpuMesh)
 		{
 			if (getGenerationStatus().pending())
 				return;
@@ -802,17 +802,19 @@ namespace Engine
 				return;
 			}
 		}
-		auto source = ModelManager::instance().get(m_model);
-		if (source == nullptr)
-		{
-			LOG_ERROR("[Terrain] Generated model was unloaded externally.");
-			return;
-		}
 		ModelRenderSubmission submission;
-		submission.model = m_model;
-		submission.modelSnapshot = std::move(source);
-		submission.terrainLod = m_lodSnapshot;
 		submission.terrainGpuMesh = m_gpuMesh;
+		if (!submission.terrainGpuMesh)
+		{
+			submission.model = m_model;
+			submission.modelSnapshot = ModelManager::instance().get(m_model);
+			if (!submission.modelSnapshot)
+			{
+				LOG_ERROR("[Terrain] Generated model was unloaded externally.");
+				return;
+			}
+			submission.terrainLod = m_lodSnapshot;
+		}
 		submission.materials.push_back(m_materialSettings.enabled
 			? m_material : MaterialManager::instance().getDefaultMaterial());
 		if (m_materialSettings.enabled)
@@ -825,7 +827,9 @@ namespace Engine
 			}
 		}
 		submission.worldMatrix = getGameObject()->getWorldMatrix();
-		submission.modelSnapshot->boundingBox.Transform(submission.worldBounds, submission.worldMatrix);
+		const auto& localBounds = submission.terrainGpuMesh
+			? submission.terrainGpuMesh->localBounds : submission.modelSnapshot->boundingBox;
+		localBounds.Transform(submission.worldBounds, submission.worldMatrix);
 		submission.objectID = m_objectID;
 		submission.layer = getGameObject()->getLayer();
 		submission.castShadows = m_castShadows;

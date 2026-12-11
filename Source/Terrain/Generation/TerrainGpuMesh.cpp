@@ -569,6 +569,7 @@ namespace Engine
 		gpuData->vertexCount = static_cast<std::uint32_t>(width * height);
 		gpuData->indexCount = static_cast<std::uint32_t>(indexCount);
 		gpuData->gridWidth = width;
+		gpuData->localBounds = model.boundingBox;
 		gpuData->heights = std::make_shared<TerrainGpuHeightData>(
 			generatedHeights ? m_noise.samples : (gpuSamples ? gpuSamples->resource : uploadedSamples), width, height,
 			settings.heightScale, settings.heightOffset,

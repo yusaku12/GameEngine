@@ -443,6 +443,20 @@ namespace
 		TerrainBuildResult built;
 		if (!buildTerrain(std::move(request), built))
 			return false;
+		if (!check(renderer->prepareTerrainModel(ModelHandle{}, built.gpuMesh),
+			"GPU terrain preparation must not require a CPU model"))
+			return false;
+		auto invalidGpuMesh = std::make_shared<TerrainGpuMeshData>(*built.gpuMesh);
+		invalidGpuMesh->vertexBufferView.StrideInBytes = 0;
+		if (!check(!renderer->prepareTerrainModel(ModelHandle{}, invalidGpuMesh),
+			"invalid GPU terrain geometry must be rejected before publication"))
+			return false;
+		invalidGpuMesh->vertexBufferView = built.gpuMesh->vertexBufferView;
+		invalidGpuMesh->localBounds.Center.x = std::numeric_limits<float>::quiet_NaN();
+		if (!check(!renderer->prepareTerrainModel(ModelHandle{}, invalidGpuMesh),
+			"invalid GPU terrain bounds must be rejected before publication"))
+			return false;
+		invalidGpuMesh.reset();
 		Microsoft::WRL::ComPtr<ID3D12Device> device;
 		Microsoft::WRL::ComPtr<ID3D12InfoQueue> info;
 		if (FAILED(built.gpuMesh->resource->get()->GetDevice(IID_PPV_ARGS(&device)))
@@ -451,7 +465,6 @@ namespace
 		info->ClearStoredMessages();
 		const auto modelSnapshot = std::make_shared<ModelResource>(std::move(built.model));
 		const auto cpuModel = ModelManager::instance().create(*modelSnapshot);
-		const auto gpuModel = ModelManager::instance().create(*modelSnapshot);
 		Heightmap flat;
 		ModelResource occluder;
 		TerrainMeshSettings occluderSettings;
@@ -461,7 +474,7 @@ namespace
 			return false;
 		const auto occluderSnapshot = std::make_shared<ModelResource>(std::move(occluder));
 		const auto occluderModel = ModelManager::instance().create(*occluderSnapshot);
-		if (!cpuModel.isValid() || !gpuModel.isValid() || !occluderModel.isValid())
+		if (!cpuModel.isValid() || !occluderModel.isValid())
 			return false;
 		Scene lights({}, "Terrain test light");
 		auto* sun = lights.createGameObject();
@@ -532,12 +545,15 @@ namespace
 					{
 						CameraRenderSubmissionQueue::instance().submit(view);
 						ModelRenderSubmission submission;
-						submission.model = variant == 0 ? cpuModel : gpuModel;
-						submission.modelSnapshot = modelSnapshot;
+						if (variant == 0)
+						{
+							submission.model = cpuModel;
+							submission.modelSnapshot = modelSnapshot;
+							submission.terrainLod = built.lod;
+						}
 						submission.materialSnapshot = viewMaterial;
-						submission.terrainLod = built.lod;
 						submission.terrainGpuMesh = variant == 0 ? nullptr : built.gpuMesh;
-						submission.worldBounds = modelSnapshot->boundingBox;
+						submission.worldBounds = variant == 0 ? modelSnapshot->boundingBox : built.gpuMesh->localBounds;
 						submission.objectID = 123;
 						ModelRenderSubmissionQueue::instance().submit(std::move(submission));
 						if (mixed)
@@ -590,11 +606,43 @@ namespace
 					}
 				}
 			}
+		const std::weak_ptr<const TerrainGpuMeshData> retiredTerrain = built.gpuMesh;
+		built.gpuMesh.reset();
+		RenderView retireView;
+		retireView.camera.position = Vector3(0, 30, 0);
+		retireView.camera.forward = Vector3(0, -1, 0);
+		retireView.camera.nearClip = 0.1f;
+		retireView.camera.farClip = 200;
+		retireView.camera.view = Matrix(DirectX::XMMatrixLookToLH(
+			retireView.camera.position, retireView.camera.forward, Vector3::UnitZ));
+		retireView.camera.projection = CameraUtils::buildOrthographic(55, 1, 0.1f, 200);
+		retireView.camera.viewProjection = retireView.camera.view * retireView.camera.projection;
+		retireView.camera.inverseView = retireView.camera.view.Invert();
+		retireView.camera.inverseProjection = retireView.camera.projection.Invert();
+		retireView.camera.inverseViewProjection = retireView.camera.viewProjection.Invert();
+		retireView.camera.viewportSize = Vector2(256, 256);
+		retireView.camera.inverseViewportSize = Vector2(1.0f / 256, 1.0f / 256);
+		retireView.frustum = CameraUtils::buildWorldFrustum(retireView.camera.projection, retireView.camera.inverseView);
+		for (std::uint32_t frame = 0; frame < 3; ++frame)
+		{
+			CameraRenderSubmissionQueue::instance().submit(retireView);
+			ModelRenderSubmission plane;
+			plane.model = occluderModel;
+			plane.modelSnapshot = occluderSnapshot;
+			plane.materialSnapshot = material;
+			plane.worldBounds = occluderSnapshot->boundingBox;
+			ModelRenderSubmissionQueue::instance().submit(std::move(plane));
+			const auto profile = FrameProfiler::instance().beginFrame();
+			if (!renderer->render() || !FrameProfiler::instance().endFrame(profile, 0.1)
+				|| !check(frame != 0 || !retiredTerrain.expired(),
+					"submitted terrain must survive until its frame slot is reusable"))
+				return false;
+		}
+		if (!check(retiredTerrain.expired(), "retired terrain resources must be released after frame-slot reuse"))
+			return false;
 		ModelManager::instance().unload(cpuModel);
-		ModelManager::instance().unload(gpuModel);
 		ModelManager::instance().unload(occluderModel);
 		const bool valid = validationMessages(*info.Get());
-		built.gpuMesh.reset();
 		info.Reset();
 		device.Reset();
 		const bool finalized = renderer->finalize();

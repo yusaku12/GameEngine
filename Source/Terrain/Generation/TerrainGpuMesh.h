@@ -29,6 +29,10 @@ namespace Engine
 		std::uint32_t vertexCount = 0;
 		std::uint32_t indexCount = 0;
 		std::uint32_t gridWidth = 0;
+		/** @brief Conservative local bounds for the complete GPU terrain. */
+		AABB localBounds{};
+		/** @brief Applied view-independent LOD recipe for GPU draw preparation. */
+		TerrainLodSettings lodSettings;
 		std::shared_ptr<DX12Resource> chunkIndexResource;
 		std::vector<D3D12_INDEX_BUFFER_VIEW> chunkIndexBufferViews;
 		D3D12_INDEX_BUFFER_VIEW chunkDrawIndexBufferView{};
