@@ -959,9 +959,130 @@ namespace
 		return valid && finalized;
 	}
 
+	bool testGpuSculpt()
+	{
+		constexpr std::uint32_t width = 37, height = 19;
+		std::vector<float> original(width * height);
+		for (std::size_t i = 0; i < original.size(); ++i)
+			original[i] = static_cast<float>((i * 13) % 97) / 96.0f;
+		Heightmap source;
+		TerrainMeshSettings mesh;
+		mesh.sizeX = 80;
+		mesh.sizeZ = 50;
+		mesh.heightScale = 15;
+		mesh.heightOffset = -3;
+		if (!source.assign(width, height, original))
+			return false;
+		for (const auto mode : { TerrainSculptMode::Raise, TerrainSculptMode::Lower,
+			TerrainSculptMode::Flatten, TerrainSculptMode::Smooth })
+		{
+			TerrainSculptStroke stroke;
+			stroke.brush.mode = mode;
+			stroke.brush.radius = 6;
+			stroke.brush.strength = mode == TerrainSculptMode::Raise || mode == TerrainSculptMode::Lower ? 0.5f : 0.3f;
+			stroke.flattenTarget = 0.37f;
+			for (std::uint32_t i = 0; i < 35; ++i)
+				stroke.points.push_back({ static_cast<float>(i % 7) - 3, static_cast<float>(i % 5) - 2 });
+			auto expected = original;
+			std::vector<float> scratch;
+			for (const auto& point : stroke.points)
+			{
+				bool changed = false;
+				if (!applyTerrainSculptStamp(expected, width, height, mesh, stroke.brush,
+					point.x, point.z, stroke.flattenTarget, scratch, changed))
+					return false;
+			}
+			Heightmap result;
+			std::shared_ptr<const TerrainGpuHeightData> gpu;
+			TerrainGpuMetrics metrics;
+			std::optional<TerrainSculptBounds> changedBounds;
+			if (!TerrainGpuMesh::instance().sculpt(source, mesh, stroke, result, gpu, nullptr, nullptr, &metrics, &changedBounds)
+				|| !check(gpu && gpu->resource && metrics.count == 1
+					&& metrics.bytes < original.size() * sizeof(float) * 2 && changedBounds,
+					"GPU sculpt must retain heights and read back only the dirty rectangle"))
+				return false;
+			for (std::size_t i = 0; i < expected.size(); ++i)
+				if (!check(std::abs(result.samples()[i] - expected[i]) < 2e-5f
+					&& (result.samples()[i] == original[i]
+						|| (i % width >= changedBounds->minX && i % width <= changedBounds->maxX
+							&& i / width >= changedBounds->minZ && i / width <= changedBounds->maxZ)),
+					"GPU sculpt must match ordered CPU stamps within floating-point tolerance"))
+					return false;
+			ModelResource model;
+			std::shared_ptr<TerrainGpuMeshData> gpuMesh;
+			if (!TerrainGpuMesh::instance().generate(result, mesh, {}, model, gpuMesh,
+				nullptr, nullptr, nullptr, gpu.get(), false))
+				return false;
+			std::atomic<bool> cancelled{ true };
+			const auto oldGpu = gpu;
+			const auto oldSamples = std::vector<float>(result.samples().begin(), result.samples().end());
+			if (!check(!TerrainGpuMesh::instance().sculpt(source, mesh, stroke, result, gpu, &cancelled)
+				&& gpu == oldGpu && std::ranges::equal(result.samples(), oldSamples),
+				"cancelled GPU sculpt must preserve both outputs"))
+				return false;
+		}
+		for (const float heightScale : { 1.0f, std::numeric_limits<float>::denorm_min() })
+		{
+			Heightmap flat, result;
+			TerrainMeshSettings tinyMesh;
+			tinyMesh.sizeX = tinyMesh.sizeZ = 10;
+			tinyMesh.heightScale = heightScale;
+			TerrainSculptStroke stroke;
+			stroke.brush.radius = 1;
+			stroke.brush.strength = std::numeric_limits<float>::denorm_min();
+			stroke.points.push_back({ 0, 0 });
+			std::shared_ptr<const TerrainGpuHeightData> gpu;
+			if (!flat.createFlat(3, 3) || !TerrainGpuMesh::instance().sculpt(flat, tinyMesh, stroke, result, gpu)
+				|| !check(result.samples()[4] == (heightScale == 1.0f
+					? std::numeric_limits<float>::denorm_min() : 1.0f),
+					"GPU sculpt must preserve subnormal strength and height scale"))
+				return false;
+		}
+		{
+			TerrainSculptStroke edge;
+			edge.brush.mode = TerrainSculptMode::Smooth;
+			edge.brush.radius = 5;
+			edge.brush.strength = 1;
+			edge.points.push_back({ -mesh.sizeX * 0.5f, -mesh.sizeZ * 0.5f });
+			auto expected = original;
+			std::vector<float> scratch;
+			bool changed = false;
+			Heightmap result;
+			std::shared_ptr<const TerrainGpuHeightData> gpu;
+			if (!applyTerrainSculptStamp(expected, width, height, mesh, edge.brush,
+				edge.points[0].x, edge.points[0].z, 0, scratch, changed)
+				|| !TerrainGpuMesh::instance().sculpt(source, mesh, edge, result, gpu))
+				return false;
+			for (std::size_t i = 0; i < expected.size(); ++i)
+				if (!check(std::abs(result.samples()[i] - expected[i]) < 2e-6f,
+					"GPU smooth must clamp the snapshot halo at terrain edges"))
+					return false;
+		}
+		{
+			TerrainBuildRequest request;
+			request.cpuModel = false;
+			request.sculptStroke.emplace();
+			request.skipUnchangedSculpt = true;
+			request.sculptStroke->points.push_back({ 0, 0 });
+			TerrainBuildResult result;
+			if (!request.heightmap.createFlat(5, 5, 1)
+				|| !buildTerrain(request, result)
+				|| !check(result.unchanged && !result.gpuMesh,
+					"an unchanged GPU stroke must not rebuild dependent resources"))
+				return false;
+			request.skipUnchangedSculpt = false;
+			TerrainBuildResult rebuilt;
+			if (!buildTerrain(request, rebuilt)
+				|| !check(!rebuilt.unchanged && rebuilt.gpuMesh,
+					"a no-op stroke must build resources unless explicitly skipped"))
+				return false;
+		}
+		return true;
+	}
+
 	bool runTests(DX12Device& device)
 	{
-		if (!testSnapshotFreeBuild(device))
+		if (!testGpuSculpt() || !testSnapshotFreeBuild(device))
 			return false;
 		for (const auto dimensions : { std::pair{ 2u, 2u }, { 3u, 7u }, { 4u, 4u }, { 4u, 5u },
 			{ 5u, 5u }, { 6u, 7u }, { 17u, 17u }, { 18u, 35u },
@@ -1132,7 +1253,10 @@ int main()
 		return 1;
 	info->ClearStoredMessages();
 	if (!TerrainGpuNoise::instance().initialize(*device.get()) || !TerrainGpuMesh::instance().initialize(*device.get()))
+	{
+		validationMessages(*info.Get());
 		return 1;
+	}
 	bool success = runTests(device);
 	success = TerrainGpuMesh::instance().shutdown() && success;
 	success = TerrainGpuNoise::instance().shutdown() && success;

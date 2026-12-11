@@ -3,12 +3,14 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include "Graphics\DirectX12\Command\Command.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Resource.h"
 #include "Terrain\Generation\TerrainGpuNoise.h"
+#include "Terrain\Editing\TerrainSculpt.h"
 #include "Terrain\Vegetation\TerrainVegetation.h"
 #include "Terrain\Geometry\TerrainLod.h"
 #include "Terrain\Geometry\TerrainChunks.h"
@@ -163,6 +165,23 @@ namespace Engine
 			const TerrainVegetationLayer& layer, std::vector<TerrainVegetationCandidate>& destination,
 			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr,
 			const std::shared_ptr<const TerrainGpuHeightData>& gpuSamples = {});
+		/**
+		 * @brief Applies an ordered stroke on a private GPU height buffer and reads back its changed rectangle.
+		 * @param source Valid normalized input heights.
+		 * @param mesh Height transform and terrain dimensions.
+		 * @param stroke Captured brush settings and ordered local-space stamp centers.
+		 * @param destination Height snapshot, replaced only on success; may alias source.
+		 * @param gpuDestination Matching GPU samples, replaced only on success.
+		 * @param cancelled Optional cancellation flag, checked between submitted batches.
+		 * @param stage Optional progress sink.
+		 * @param metrics Optional readback metrics.
+		 * @param changed Optional exact inclusive bounds of changed samples, empty when unchanged.
+		 * @return True on success, false on logged error or cancellation.
+		 */
+		bool sculpt(const Heightmap& source, const TerrainMeshSettings& mesh, const TerrainSculptStroke& stroke,
+			Heightmap& destination, std::shared_ptr<const TerrainGpuHeightData>& gpuDestination,
+			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
+			TerrainGpuMetrics* metrics = nullptr, std::optional<TerrainSculptBounds>* changed = nullptr);
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();
@@ -179,6 +198,8 @@ namespace Engine
 		DX12ComputePipeline m_chunkPipeline;
 		DX12ComputePipeline m_indexPipeline;
 		DX12ComputePipeline m_vegetationPipeline;
+		DX12ComputePipeline m_sculptPipeline;
+		DX12ComputePipeline m_sculptInfluencePipeline;
 		DX12GpuProfiler m_noiseProfiler;
 		DX12GpuProfiler m_meshProfiler;
 		DX12GpuProfiler m_vegetationProfiler;
@@ -198,6 +219,11 @@ namespace Engine
 		DX12Resource m_vegetationOutput;
 		DX12UploadBuffer m_vegetationInput;
 		DX12ReadbackBuffer m_vegetationReadback;
+		std::shared_ptr<DX12Resource> m_sculptOutput;
+		DX12Resource m_sculptSnapshot;
+		DX12Resource m_sculptInfluence;
+		DX12UploadBuffer m_sculptUpload;
+		DX12ReadbackBuffer m_sculptReadback;
 		std::mutex m_mutex;
 		std::atomic<bool> m_initialized{ false };
 		std::atomic<bool> m_available{ false };

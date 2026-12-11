@@ -87,6 +87,8 @@ $jobs = @(
     @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainNoise_csMain_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csFlat"; Target = "cs_6_6"; Output = "TerrainNoise_csFlat_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainMesh.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainMesh_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainSculpt.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainSculpt_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainSculptInfluence.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainSculptInfluence_csMain_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainVegetation_csMain_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainTopology.hlsl"; Entry = "csChunks"; Target = "cs_6_6"; Output = "TerrainTopology_csChunks_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainTopology.hlsl"; Entry = "csIndices"; Target = "cs_6_6"; Output = "TerrainTopology_csIndices_cs.cso"; WarningsAsErrors = $true },
@@ -100,7 +102,7 @@ $dependencies = @()
 $compiled = 0
 foreach ($job in $jobs) {
     $optimization = "-O3"
-    $preserveDenormals = (Split-Path -Leaf $job.Source) -in @("TerrainNoise.hlsl", "TerrainMesh.hlsl", "TerrainVegetation.hlsl", "TerrainTopology.hlsl")
+    $preserveDenormals = (Split-Path -Leaf $job.Source) -in @("TerrainNoise.hlsl", "TerrainMesh.hlsl", "TerrainSculpt.hlsl", "TerrainVegetation.hlsl", "TerrainTopology.hlsl")
     $output = Join-Path $OutputRoot $job.Output
     $recordFile = Join-Path $stateRoot ($job.Output + ".json")
     $settings = "$toolIdentity|$sourceInventory|$ShaderRoot|$($job.Source)|$($job.Entry)|$($job.Target)|$optimization|$($job.WarningsAsErrors)|-HV 2021 -Zi -Qembed_debug"

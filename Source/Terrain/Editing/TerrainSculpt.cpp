@@ -56,6 +56,34 @@ namespace Engine
 		}
 	}
 
+	bool terrainSculptBounds(const std::uint32_t width, const std::uint32_t height,
+		const TerrainMeshSettings& mesh, const TerrainSculptBrush& brush,
+		const float centerX, const float centerZ, TerrainSculptBounds& bounds) noexcept
+	{
+		if (!validateTerrainSculptBrush(brush) || !validateTerrainMeshSettings(mesh)
+			|| width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
+			|| !std::isfinite(centerX) || !std::isfinite(centerZ)
+			|| centerX < -mesh.sizeX * 0.5f || centerX > mesh.sizeX * 0.5f
+			|| centerZ < -mesh.sizeZ * 0.5f || centerZ > mesh.sizeZ * 0.5f)
+		{
+			LOG_ERROR("[TerrainSculpt] Invalid grid, mesh or brush center.");
+			return false;
+		}
+		const double minWorldX = std::max(-static_cast<double>(mesh.sizeX) * 0.5,
+			static_cast<double>(centerX) - brush.radius);
+		const double maxWorldX = std::min(static_cast<double>(mesh.sizeX) * 0.5,
+			static_cast<double>(centerX) + brush.radius);
+		const double minWorldZ = std::max(-static_cast<double>(mesh.sizeZ) * 0.5,
+			static_cast<double>(centerZ) - brush.radius);
+		const double maxWorldZ = std::min(static_cast<double>(mesh.sizeZ) * 0.5,
+			static_cast<double>(centerZ) + brush.radius);
+		bounds = { gridCoordinate(minWorldX, width, mesh.sizeX, false),
+			gridCoordinate(minWorldZ, height, mesh.sizeZ, false),
+			gridCoordinate(maxWorldX, width, mesh.sizeX, true),
+			gridCoordinate(maxWorldZ, height, mesh.sizeZ, true) };
+		return true;
+	}
+
 	bool applyTerrainSculptStamp(const std::span<float> samples, const std::uint32_t width,
 		const std::uint32_t height, const TerrainMeshSettings& mesh, const TerrainSculptBrush& brush,
 		const float centerX, const float centerZ, const float flattenTarget, std::vector<float>& scratch,
@@ -82,18 +110,10 @@ namespace Engine
 		if (brush.strength == 0.0f)
 			return true;
 
-		const double minWorldX = std::max(-static_cast<double>(mesh.sizeX) * 0.5,
-			static_cast<double>(centerX) - brush.radius);
-		const double maxWorldX = std::min(static_cast<double>(mesh.sizeX) * 0.5,
-			static_cast<double>(centerX) + brush.radius);
-		const double minWorldZ = std::max(-static_cast<double>(mesh.sizeZ) * 0.5,
-			static_cast<double>(centerZ) - brush.radius);
-		const double maxWorldZ = std::min(static_cast<double>(mesh.sizeZ) * 0.5,
-			static_cast<double>(centerZ) + brush.radius);
-		const auto minX = gridCoordinate(minWorldX, width, mesh.sizeX, false);
-		const auto maxX = gridCoordinate(maxWorldX, width, mesh.sizeX, true);
-		const auto minZ = gridCoordinate(minWorldZ, height, mesh.sizeZ, false);
-		const auto maxZ = gridCoordinate(maxWorldZ, height, mesh.sizeZ, true);
+		TerrainSculptBounds bounds;
+		if (!terrainSculptBounds(width, height, mesh, brush, centerX, centerZ, bounds))
+			return false;
+		const auto minX = bounds.minX, maxX = bounds.maxX, minZ = bounds.minZ, maxZ = bounds.maxZ;
 		const auto patchMinX = minX > 0 ? minX - 1 : 0;
 		const auto patchMaxX = std::min(width - 1, maxX + 1);
 		const auto patchMinZ = minZ > 0 ? minZ - 1 : 0;

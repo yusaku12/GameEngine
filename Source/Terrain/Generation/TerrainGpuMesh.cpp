@@ -37,8 +37,14 @@ namespace Engine
 			float minimumScale, maximumScale;
 			std::uint32_t padding0, padding1;
 		};
+		struct SculptRecipe
+		{
+			std::uint32_t width, height, minX, minZ, maxX, maxZ, mode;
+			float sizeX, sizeZ, heightScale, heightOffset, centerX, centerZ, radius, strength, falloff, flattenTarget;
+		};
 		static_assert(sizeof(Sample) == 8 && sizeof(Axis) == 8 && sizeof(Layer) == 28 && sizeof(Recipe) == 20);
 		static_assert(sizeof(VegetationRecipe) == 64);
+		static_assert(sizeof(SculptRecipe) == 68);
 		static_assert(sizeof(ModelVertex) == 96 && offsetof(ModelVertex, position) == 0
 			&& offsetof(ModelVertex, normal) == 12 && offsetof(ModelVertex, tangent) == 24
 			&& offsetof(ModelVertex, bitangent) == 36 && offsetof(ModelVertex, texCoord) == 48
@@ -60,6 +66,7 @@ namespace Engine
 		m_device = &device;
 		DX12Shader shader;
 		DX12Shader vegetationShader;
+		DX12Shader sculptShader, sculptInfluenceShader;
 		DX12Shader chunkShader, indexShader;
 		std::array<D3D12_ROOT_PARAMETER, 5> topologyParameters{};
 		topologyParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -88,6 +95,16 @@ namespace Engine
 		vegetationParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		vegetationParameters[1].Descriptor.ShaderRegister = 0;
 		vegetationParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		std::array<D3D12_ROOT_PARAMETER, 4> sculptParameters{};
+		sculptParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		sculptParameters[0].Constants = { 0, 0, sizeof(SculptRecipe) / sizeof(std::uint32_t) };
+		sculptParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		sculptParameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		sculptParameters[2].Descriptor.ShaderRegister = 1;
+		sculptParameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		std::array<D3D12_ROOT_PARAMETER, 2> sculptInfluenceParameters{};
+		sculptInfluenceParameters[0] = sculptParameters[0];
+		sculptInfluenceParameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
 		if (!shader.load({ "Assets\\Shaders\\Compiled\\TerrainMesh_csMain_cs.cso" })
 			|| !m_pipeline.initialize(device, shader, parameters)
 			|| !chunkShader.load({ "Assets\\Shaders\\Compiled\\TerrainTopology_csChunks_cs.cso" })
@@ -98,6 +115,14 @@ namespace Engine
 			|| !m_fence.initialize(device) || !m_commands.initialize(device, DX12CommandQueueType::COMPUTE))
 		{
 			LOG_ERROR("[TerrainGpuMesh] Cannot initialize compute pipeline/queue.");
+			return false;
+		}
+		if (!sculptShader.load({ "Assets\\Shaders\\Compiled\\TerrainSculpt_csMain_cs.cso" })
+			|| !m_sculptPipeline.initialize(device, sculptShader, sculptParameters)
+			|| !sculptInfluenceShader.load({ "Assets\\Shaders\\Compiled\\TerrainSculptInfluence_csMain_cs.cso" })
+			|| !m_sculptInfluencePipeline.initialize(device, sculptInfluenceShader, sculptInfluenceParameters))
+		{
+			LOG_ERROR("[TerrainGpuMesh] Cannot initialize the GPU sculpt pipeline.");
 			return false;
 		}
 		if (vegetationShader.load({ "Assets\\Shaders\\Compiled\\TerrainVegetation_csMain_cs.cso" })
@@ -148,6 +173,8 @@ namespace Engine
 			|| !m_noise.coordinates.finalize() || !m_noise.readback.finalize()
 			|| !m_vegetationInput.finalize() || !m_vegetationReadback.finalize())
 			return false;
+		if (!m_sculptUpload.finalize() || !m_sculptReadback.finalize())
+			return false;
 		m_noiseProfilingAvailable = false;
 		m_meshProfilingAvailable = false;
 		m_vegetationProfilingAvailable = false;
@@ -156,10 +183,15 @@ namespace Engine
 		m_chunkMetadata.reset();
 		m_chunkOutput.reset();
 		m_vegetationOutput.finalize();
+		m_sculptOutput.reset();
+		m_sculptSnapshot.finalize();
+		m_sculptInfluence.finalize();
 		m_initialized.store(false, std::memory_order_release);
 		m_output.reset();
 		m_commands.finalize();
 		m_vegetationPipeline.finalize();
+		m_sculptPipeline.finalize();
+		m_sculptInfluencePipeline.finalize();
 		m_pipeline.finalize();
 		m_chunkPipeline.finalize();
 		m_indexPipeline.finalize();
@@ -609,6 +641,251 @@ namespace Engine
 		m_output.reset();
 		if (noise)
 			*noiseHeights = std::move(generatedNoiseHeights);
+		return true;
+	}
+
+	bool TerrainGpuMesh::sculpt(const Heightmap& source, const TerrainMeshSettings& mesh,
+		const TerrainSculptStroke& stroke, Heightmap& destination,
+		std::shared_ptr<const TerrainGpuHeightData>& gpuDestination, const std::atomic<bool>* cancelled,
+		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
+		std::optional<TerrainSculptBounds>* changed)
+	{
+		const auto width = source.width(), height = source.height();
+		if (!validateTerrainSculptBrush(stroke.brush) || !validateTerrainMeshSettings(mesh)
+			|| width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
+			|| source.samples().size() != static_cast<std::size_t>(width) * height || stroke.points.empty()
+			|| !std::isfinite(stroke.flattenTarget) || stroke.flattenTarget < 0 || stroke.flattenTarget > 1
+			|| ((stroke.brush.mode == TerrainSculptMode::Raise || stroke.brush.mode == TerrainSculptMode::Lower)
+				&& mesh.heightScale <= 0))
+		{
+			LOG_ERROR("[TerrainSculpt] Invalid GPU stroke or heightmap.");
+			return false;
+		}
+		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
+		if (stopped())
+			return false;
+		std::vector<TerrainSculptBounds> bounds;
+		bounds.reserve(stroke.points.size());
+		TerrainSculptBounds dirty{ width - 1, height - 1, 0, 0 };
+		for (const auto& point : stroke.points)
+		{
+			TerrainSculptBounds stamp;
+			if (stopped() || !terrainSculptBounds(width, height, mesh, stroke.brush, point.x, point.z, stamp))
+				return false;
+			bounds.push_back(stamp);
+			dirty.minX = std::min(dirty.minX, stamp.minX);
+			dirty.minZ = std::min(dirty.minZ, stamp.minZ);
+			dirty.maxX = std::max(dirty.maxX, stamp.maxX);
+			dirty.maxZ = std::max(dirty.maxZ, stamp.maxZ);
+		}
+		std::vector<Sample> samples;
+		samples.reserve(source.samples().size());
+		for (const float sample : source.samples())
+			samples.push_back({ sample, mesh.heightOffset + sample * mesh.heightScale });
+		const auto bytes = static_cast<std::uint64_t>(samples.size()) * sizeof(Sample);
+		const auto dirtyWidth = dirty.maxX - dirty.minX + 1;
+		const auto dirtyHeight = dirty.maxZ - dirty.minZ + 1;
+		const auto dirtyBytes = static_cast<std::uint64_t>(dirtyWidth) * dirtyHeight * sizeof(Sample);
+		const std::scoped_lock lock(m_mutex);
+		if (!m_available.load(std::memory_order_acquire) || !drain())
+		{
+			LOG_ERROR("[TerrainSculpt] GPU backend is unavailable.");
+			return false;
+		}
+		D3D12_RESOURCE_DESC description{};
+		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		description.Width = bytes;
+		description.Height = 1;
+		description.DepthOrArraySize = description.MipLevels = 1;
+		description.SampleDesc = { 1, 0 };
+		description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		m_sculptOutput = std::make_shared<DX12Resource>();
+		auto influenceDescription = description;
+		influenceDescription.Width = static_cast<std::uint64_t>(samples.size()) * sizeof(std::uint32_t);
+		if (!m_sculptUpload.initialize(*m_device.Get(), m_fence, bytes)
+			|| !m_sculptUpload.write(std::as_bytes(std::span(samples)))
+			|| !m_sculptReadback.initialize(*m_device.Get(), m_fence, dirtyBytes)
+			|| !m_sculptOutput->initialize(*m_device.Get(), { .description = description })
+			|| !m_sculptSnapshot.initialize(*m_device.Get(), { .description = description })
+			|| !m_sculptInfluence.initialize(*m_device.Get(), { .description = influenceDescription }))
+			return false;
+		const auto abortRecording = [&]()
+			{
+				if (!m_commands.close())
+					m_available.store(false, std::memory_order_release);
+				return false;
+			};
+		const auto submit = [&]()
+			{
+				if (!m_commands.close())
+				{
+					m_available.store(false, std::memory_order_release);
+					return false;
+				}
+				if (stopped())
+					return false;
+				ID3D12CommandList* lists[]{ m_commands.getForExecution() };
+				if (!m_queue.execute(lists))
+					return false;
+				m_submitted = true;
+				m_pendingFence = m_fence.signal(*m_queue.get());
+				if (!m_pendingFence || !m_commands.markSubmitted(m_pendingFence)
+					|| !m_sculptUpload.markUsed(m_pendingFence)
+					|| !m_sculptReadback.markPending(m_pendingFence) || !drain())
+				{
+					m_available.store(false, std::memory_order_release);
+					LOG_ERROR("[TerrainSculpt] Cannot retire GPU brush work.");
+					return false;
+				}
+				return !stopped();
+			};
+		if (!m_commands.begin(m_fence))
+			return false;
+		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_DEST))
+			return abortRecording();
+		m_commands.getForRecording()->CopyBufferRegion(m_sculptOutput->get(), 0, m_sculptUpload.get(), 0, bytes);
+		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+			|| !m_sculptSnapshot.transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+			return abortRecording();
+		std::uint32_t batchStamps = 0;
+		std::uint64_t batchSamples = 0;
+		for (std::size_t i = 0; i < stroke.points.size(); ++i)
+		{
+			if (stopped())
+				return abortRecording();
+			const auto& stamp = bounds[i];
+			const auto stampSamples = static_cast<std::uint64_t>(stamp.maxX - stamp.minX + 1)
+				* (stamp.maxZ - stamp.minZ + 1);
+			if (batchStamps && (batchStamps == 32 || batchSamples + stampSamples > 1048576))
+			{
+				if (!submit() || !m_commands.begin(m_fence))
+					return false;
+				batchStamps = 0;
+				batchSamples = 0;
+			}
+			if (stroke.brush.mode == TerrainSculptMode::Smooth)
+			{
+				if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE)
+					|| !m_sculptSnapshot.transition(m_commands, D3D12_RESOURCE_STATE_COPY_DEST))
+					return abortRecording();
+				const auto firstX = stamp.minX > 0 ? stamp.minX - 1 : 0;
+				const auto lastX = std::min(width - 1, stamp.maxX + 1);
+				const auto firstZ = stamp.minZ > 0 ? stamp.minZ - 1 : 0;
+				const auto lastZ = std::min(height - 1, stamp.maxZ + 1);
+				for (auto z = firstZ; z <= lastZ; ++z)
+				{
+					const auto offset = (static_cast<std::uint64_t>(z) * width + firstX) * sizeof(Sample);
+					m_commands.getForRecording()->CopyBufferRegion(m_sculptSnapshot.get(), offset,
+						m_sculptOutput->get(), offset, static_cast<std::uint64_t>(lastX - firstX + 1) * sizeof(Sample));
+				}
+				if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+					|| !m_sculptSnapshot.transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+					return abortRecording();
+			}
+			const auto& point = stroke.points[i];
+			const double strength = stroke.brush.mode == TerrainSculptMode::Raise
+				|| stroke.brush.mode == TerrainSculptMode::Lower
+				? static_cast<double>(stroke.brush.strength) / mesh.heightScale : stroke.brush.strength;
+			const float logStrength = strength > 0 ? static_cast<float>(std::log2(strength))
+				: -(std::numeric_limits<float>::max)();
+			const SculptRecipe recipe{ width, height, stamp.minX, stamp.minZ, stamp.maxX, stamp.maxZ,
+				static_cast<std::uint32_t>(stroke.brush.mode), mesh.sizeX, mesh.sizeZ, mesh.heightScale,
+				mesh.heightOffset, point.x, point.z, stroke.brush.radius, logStrength,
+				stroke.brush.falloff, stroke.flattenTarget };
+			if (!m_sculptInfluence.transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+				|| !m_sculptInfluencePipeline.bind(m_commands))
+				return abortRecording();
+			auto* list = m_commands.getForRecording();
+			list->SetComputeRoot32BitConstants(0, sizeof(recipe) / sizeof(std::uint32_t), &recipe, 0);
+			list->SetComputeRootUnorderedAccessView(1, m_sculptInfluence.get()->GetGPUVirtualAddress());
+			list->Dispatch((stamp.maxX - stamp.minX + 8) / 8, (stamp.maxZ - stamp.minZ + 8) / 8, 1);
+			if (!m_sculptInfluence.transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+				|| !m_sculptPipeline.bind(m_commands))
+				return abortRecording();
+			list->SetComputeRoot32BitConstants(0, sizeof(recipe) / sizeof(std::uint32_t), &recipe, 0);
+			list->SetComputeRootShaderResourceView(1, m_sculptSnapshot.get()->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(2, m_sculptInfluence.get()->GetGPUVirtualAddress());
+			list->SetComputeRootUnorderedAccessView(3, m_sculptOutput->get()->GetGPUVirtualAddress());
+			list->Dispatch((stamp.maxX - stamp.minX + 8) / 8, (stamp.maxZ - stamp.minZ + 8) / 8, 1);
+			D3D12_RESOURCE_BARRIER barrier{};
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			barrier.UAV.pResource = m_sculptOutput->get();
+			list->ResourceBarrier(1, &barrier);
+			++batchStamps;
+			batchSamples += stampSamples;
+		}
+		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+			return abortRecording();
+		for (std::uint32_t z = 0; z < dirtyHeight; ++z)
+		{
+			const auto sourceOffset = (static_cast<std::uint64_t>(dirty.minZ + z) * width + dirty.minX) * sizeof(Sample);
+			m_commands.getForRecording()->CopyBufferRegion(m_sculptReadback.get(),
+				static_cast<std::uint64_t>(z) * dirtyWidth * sizeof(Sample), m_sculptOutput->get(), sourceOffset,
+				static_cast<std::uint64_t>(dirtyWidth) * sizeof(Sample));
+		}
+		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
+			return abortRecording();
+		if (stage)
+			stage->store(TerrainGenerationStage::GpuReadback, std::memory_order_relaxed);
+		const auto waitStart = std::chrono::steady_clock::now();
+		if (!submit())
+			return false;
+		std::vector<Sample> readback(static_cast<std::size_t>(dirtyWidth) * dirtyHeight);
+		if (!m_sculptReadback.read(std::as_writable_bytes(std::span(readback))) || stopped())
+			return false;
+		std::vector<float> heights(source.samples().begin(), source.samples().end());
+		std::optional<TerrainSculptBounds> actualChanges;
+		for (std::uint32_t z = 0; z < dirtyHeight; ++z)
+			for (std::uint32_t x = 0; x < dirtyWidth; ++x)
+			{
+				const auto& sample = readback[static_cast<std::size_t>(z) * dirtyWidth + x];
+				if (!std::isfinite(sample.height) || sample.height < 0 || sample.height > 1
+					|| sample.y != mesh.heightOffset + sample.height * mesh.heightScale)
+				{
+					LOG_ERROR("[TerrainSculpt] GPU brush produced invalid or inconsistent height samples.");
+					return false;
+				}
+				const auto sampleX = dirty.minX + x, sampleZ = dirty.minZ + z;
+				const auto index = static_cast<std::size_t>(sampleZ) * width + sampleX;
+				if (sample.height != heights[index])
+				{
+					if (!actualChanges)
+						actualChanges = TerrainSculptBounds{ sampleX, sampleZ, sampleX, sampleZ };
+					else
+					{
+						actualChanges->minX = std::min(actualChanges->minX, sampleX);
+						actualChanges->minZ = std::min(actualChanges->minZ, sampleZ);
+						actualChanges->maxX = std::max(actualChanges->maxX, sampleX);
+						actualChanges->maxZ = std::max(actualChanges->maxZ, sampleZ);
+					}
+				}
+				heights[index] = sample.height;
+			}
+		Heightmap replacement;
+		if (!replacement.assign(width, height, heights))
+			return false;
+		auto gpu = std::make_shared<TerrainGpuHeightData>(
+			m_sculptOutput, width, height, mesh.heightScale, mesh.heightOffset, std::move(heights));
+		if (!m_sculptUpload.finalize() || !m_sculptReadback.finalize())
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot retire GPU brush staging resources.");
+			return false;
+		}
+		if (metrics)
+		{
+			metrics->milliseconds += std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - waitStart).count();
+			metrics->bytes += dirtyBytes;
+			++metrics->count;
+		}
+		destination = std::move(replacement);
+		gpuDestination = std::move(gpu);
+		if (changed)
+			*changed = actualChanges;
+		m_sculptOutput.reset();
+		m_sculptSnapshot.finalize();
+		m_sculptInfluence.finalize();
 		return true;
 	}
 

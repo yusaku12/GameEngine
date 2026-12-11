@@ -150,6 +150,18 @@ namespace Engine
 			LOG_ERROR("[TerrainBuild] Collision reuse requires an unchanged-settings heightmap edit.");
 			return false;
 		}
+		if (request.sculptStroke && (request.source != TerrainBuildSource::Heightmap || request.applyErosion
+			|| request.gpuHeights || !TerrainGpuMesh::instance().isInitialized()
+			|| !validateTerrainSculptBrush(request.sculptStroke->brush) || request.sculptStroke->points.empty()))
+		{
+			LOG_ERROR("[TerrainBuild] GPU sculpt requires an initialized backend and an unmodified heightmap source.");
+			return false;
+		}
+		if (request.skipUnchangedSculpt && !request.sculptStroke)
+		{
+			LOG_ERROR("[TerrainBuild] Skipping an unchanged stroke requires a GPU sculpt request.");
+			return false;
+		}
 		if (request.gpuNoise && (request.source != TerrainBuildSource::Noise || !TerrainGpuNoise::instance().isAvailable()))
 		{
 			LOG_ERROR("[TerrainBuild] GPU noise requires a Noise request and an initialized available GPU backend.");
@@ -193,7 +205,7 @@ namespace Engine
 					stage->store(value, std::memory_order_relaxed);
 				return true;
 			};
-		std::shared_ptr<const TerrainGpuHeightData> gpuNoise;
+		std::shared_ptr<const TerrainGpuHeightData> gpuNoise, gpuSculpt;
 		const bool useGpuMesh = TerrainGpuMesh::instance().isInitialized();
 		const bool chainedGpuNoise = request.source == TerrainBuildSource::Noise && request.gpuNoise
 			&& !request.applyErosion && useGpuMesh;
@@ -229,6 +241,29 @@ namespace Engine
 			}
 		}
 		TerrainBuildResult prepared;
+		if (request.sculptStroke)
+		{
+			std::optional<TerrainSculptBounds> changed;
+			if (!TerrainGpuMesh::instance().sculpt(request.heightmap, request.mesh, *request.sculptStroke,
+				request.heightmap, gpuSculpt, cancelled, stage, metrics ? &metrics->gpu : nullptr, &changed))
+				return false;
+			if (!changed && request.skipUnchangedSculpt)
+			{
+				prepared.unchanged = true;
+				prepared.applied = std::move(request);
+				if (metrics)
+					metrics->completed = true;
+				result = std::move(prepared);
+				return true;
+			}
+			if (changed && request.collisionReuse)
+			{
+				request.collisionReuse->minX = changed->minX;
+				request.collisionReuse->minZ = changed->minZ;
+				request.collisionReuse->maxX = changed->maxX;
+				request.collisionReuse->maxZ = changed->maxZ;
+			}
+		}
 		if (request.applyErosion)
 		{
 			if (!enter(TerrainGenerationStage::Erosion))
@@ -257,7 +292,8 @@ namespace Engine
 				else
 					meshBuilt = TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
 						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
-						request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get()), request.cpuModel);
+						request.applyErosion ? nullptr : (gpuSculpt ? gpuSculpt.get()
+							: (gpuNoise ? gpuNoise.get() : request.gpuHeights.get())), request.cpuModel);
 				if (!meshBuilt)
 					return false;
 			}

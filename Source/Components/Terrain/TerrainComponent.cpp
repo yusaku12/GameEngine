@@ -306,7 +306,10 @@ namespace Engine
 			return false;
 		try
 		{
-			m_sculptStrokeSamples.assign(m_heightmap.samples().begin(), m_heightmap.samples().end());
+			if (TerrainGpuMesh::instance().isInitialized())
+				m_gpuSculptStroke.emplace();
+			else
+				m_sculptStrokeSamples.assign(m_heightmap.samples().begin(), m_heightmap.samples().end());
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -317,6 +320,11 @@ namespace Engine
 		m_activeSculptBrush = m_sculptBrush;
 		m_sculptFlattenTarget = std::clamp(
 			(surface->position.y - m_settings.heightOffset) / m_settings.heightScale, 0.0f, 1.0f);
+		if (m_gpuSculptStroke)
+		{
+			m_gpuSculptStroke->brush = m_activeSculptBrush;
+			m_gpuSculptStroke->flattenTarget = m_sculptFlattenTarget;
+		}
 		m_sculptStrokeActive = true;
 		m_sculptHasLastPoint = true;
 		m_sculptStrokeModified = false;
@@ -409,33 +417,54 @@ namespace Engine
 		{
 			m_sculptStrokeSamples.clear();
 			m_sculptScratch.clear();
+			m_gpuSculptStroke.reset();
 			return true;
 		}
 		TerrainCollisionReuse reuse;
 		reuse.minX = m_heightmap.width();
 		reuse.minZ = m_heightmap.height();
-		for (std::uint32_t z = 0; z < m_heightmap.height(); ++z)
-			for (std::uint32_t x = 0; x < m_heightmap.width(); ++x)
+		if (m_gpuSculptStroke)
+		{
+			for (const auto& point : m_gpuSculptStroke->points)
 			{
-				const auto index = static_cast<std::size_t>(z) * m_heightmap.width() + x;
-				if (m_sculptStrokeSamples[index] == m_heightmap.samples()[index])
-					continue;
-				reuse.minX = std::min(reuse.minX, x);
-				reuse.minZ = std::min(reuse.minZ, z);
-				reuse.maxX = std::max(reuse.maxX, x);
-				reuse.maxZ = std::max(reuse.maxZ, z);
+				TerrainSculptBounds bounds;
+				if (!terrainSculptBounds(m_heightmap.width(), m_heightmap.height(), m_settings,
+					m_activeSculptBrush, point.x, point.z, bounds))
+				{
+					cancelSculptStroke();
+					return false;
+				}
+				reuse.minX = std::min(reuse.minX, bounds.minX);
+				reuse.minZ = std::min(reuse.minZ, bounds.minZ);
+				reuse.maxX = std::max(reuse.maxX, bounds.maxX);
+				reuse.maxZ = std::max(reuse.maxZ, bounds.maxZ);
 			}
+		}
+		else
+			for (std::uint32_t z = 0; z < m_heightmap.height(); ++z)
+				for (std::uint32_t x = 0; x < m_heightmap.width(); ++x)
+				{
+					const auto index = static_cast<std::size_t>(z) * m_heightmap.width() + x;
+					if (m_sculptStrokeSamples[index] == m_heightmap.samples()[index])
+						continue;
+					reuse.minX = std::min(reuse.minX, x);
+					reuse.minZ = std::min(reuse.minZ, z);
+					reuse.maxX = std::max(reuse.maxX, x);
+					reuse.maxZ = std::max(reuse.maxZ, z);
+				}
 		if (reuse.minX == m_heightmap.width())
 		{
 			m_sculptStrokeSamples.clear();
 			m_sculptScratch.clear();
+			m_gpuSculptStroke.reset();
 			return true;
 		}
 		Heightmap sculpted;
 		bool assigned = false;
 		try
 		{
-			assigned = sculpted.assign(m_heightmap.width(), m_heightmap.height(), m_sculptStrokeSamples);
+			assigned = sculpted.assign(m_heightmap.width(), m_heightmap.height(),
+				m_gpuSculptStroke ? m_heightmap.samples() : std::span<const float>(m_sculptStrokeSamples));
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -453,6 +482,8 @@ namespace Engine
 		{
 			auto request = makeBuildRequest();
 			request.heightmap = std::move(sculpted);
+			request.sculptStroke = std::move(m_gpuSculptStroke);
+			request.skipUnchangedSculpt = request.sculptStroke.has_value();
 			if (auto* object = getGameObject())
 				if (const auto* collider = object->getComponent<TerrainColliderComponent>();
 					collider && collider->m_sourceRevision == m_revision && !collider->m_assets.empty())
@@ -483,10 +514,31 @@ namespace Engine
 		m_sculptDistanceSinceStamp = 0.0f;
 		m_sculptStrokeSamples.clear();
 		m_sculptScratch.clear();
+		m_gpuSculptStroke.reset();
 	}
 
 	bool TerrainComponent::applySculptStamp(const float x, const float z)
 	{
+		if (m_gpuSculptStroke)
+		{
+			TerrainSculptBounds bounds;
+			if (!terrainSculptBounds(m_heightmap.width(), m_heightmap.height(), m_settings,
+				m_activeSculptBrush, x, z, bounds))
+				return false;
+			if (m_activeSculptBrush.strength == 0)
+				return true;
+			try
+			{
+				m_gpuSculptStroke->points.push_back({ x, z });
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[TerrainSculpt] Cannot allocate the GPU stroke.");
+				return false;
+			}
+			m_sculptStrokeModified = true;
+			return true;
+		}
 		bool changed = false;
 		if (!applyTerrainSculptStamp(m_sculptStrokeSamples, m_heightmap.width(), m_heightmap.height(),
 			m_settings, m_activeSculptBrush, x, z, m_sculptFlattenTarget, m_sculptScratch, changed))
@@ -498,6 +550,8 @@ namespace Engine
 	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts,
 		const TerrainModelPreparer* prepareModel)
 	{
+		if (result.unchanged)
+			return true;
 		auto& request = result.applied;
 		auto* collider = getGameObject() ? getGameObject()->getComponent<TerrainColliderComponent>() : nullptr;
 		if (request.collision != (collider != nullptr))

@@ -3,6 +3,7 @@
 #include <span>
 
 #include <memory>
+#include <optional>
 #include "Assets\Model\ModelTypes.h"
 #include "Core\CoreDefines.h"
 #include "Core\GameObject\Component.h"
@@ -261,6 +262,7 @@ namespace Engine
 		TerrainSculptBrush m_activeSculptBrush;
 		std::vector<float> m_sculptStrokeSamples;
 		std::vector<float> m_sculptScratch;
+		std::optional<TerrainSculptStroke> m_gpuSculptStroke;
 		Vector2 m_sculptLastPoint = Vector2::Zero;
 		float m_sculptFlattenTarget = 0.0f;
 		float m_sculptDistanceSinceStamp = 0.0f;

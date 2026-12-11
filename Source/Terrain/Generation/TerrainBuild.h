@@ -14,6 +14,7 @@
 #include "Terrain\Geometry\TerrainMeshBuilder.h"
 #include "Terrain\Generation\TerrainNoise.h"
 #include "Terrain\Generation\TerrainErosion.h"
+#include "Terrain\Editing\TerrainSculpt.h"
 #include "Terrain\Vegetation\TerrainVegetation.h"
 
 namespace Engine
@@ -80,6 +81,10 @@ namespace Engine
 		Heightmap heightmap;
 		/** @brief Optional GPU copy of this exact heightmap and mesh height transform for reuse. */
 		std::shared_ptr<const TerrainGpuHeightData> gpuHeights;
+		/** @brief Optional GPU brush stroke applied to the supplied heightmap before building. */
+		std::optional<TerrainSculptStroke> sculptStroke;
+		/** @brief Skip a no-op stroke only when all other requested settings already match the live terrain. */
+		bool skipUnchangedSculpt = false;
 		TerrainNoiseSettings noise;
 		bool gpuNoise = false;
 		TerrainErosionSettings erosion;
@@ -102,6 +107,8 @@ namespace Engine
 	/** @brief Prepared result; live resources are replaced separately at a frame barrier. */
 	struct TerrainBuildResult
 	{
+		/** @brief GPU sculpt changed no samples; no other output needs publication. */
+		bool unchanged = false;
 		TerrainBuildRequest applied;
 		/** @brief Compatibility model, or bounds only when GPU-backed and cpuModel was disabled. */
 		ModelResource model;
@@ -146,6 +153,7 @@ namespace Engine
 	 * @param stage Optional atomic progress stage.
 	 * @param metrics Optional worker-only measurements, published by the caller after the build completes.
 	 * @return False on logged failure or explicit cancellation; no live terrain is modified.
+	 * A successful unchanged sculpt sets result.unchanged instead of rebuilding dependent resources.
 	 * @thread_safety Independent requests/results may be built concurrently while PhysX is initialized.
 	 * GPU noise additionally requires an initialized TerrainGpuNoise backend. When initialized, TerrainGpuMesh
 	 * builds the grid on the GPU; before renderer initialization the CPU implementation is used. Only the caller
