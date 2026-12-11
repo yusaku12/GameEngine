@@ -151,7 +151,7 @@ namespace Engine
 			return false;
 		}
 		if (request.sculptStroke && (request.source != TerrainBuildSource::Heightmap || request.applyErosion
-			|| request.gpuHeights || !TerrainGpuMesh::instance().isInitialized()
+			|| !TerrainGpuMesh::instance().isInitialized()
 			|| !validateTerrainSculptBrush(request.sculptStroke->brush) || request.sculptStroke->points.empty()))
 		{
 			LOG_ERROR("[TerrainBuild] GPU sculpt requires an initialized backend and an unmodified heightmap source.");
@@ -251,7 +251,8 @@ namespace Engine
 		{
 			std::optional<TerrainSculptBounds> changed;
 			if (!TerrainGpuMesh::instance().sculpt(request.heightmap, request.mesh, *request.sculptStroke,
-				request.heightmap, gpuSculpt, cancelled, stage, metrics ? &metrics->gpu : nullptr, &changed))
+				request.heightmap, gpuSculpt, cancelled, stage, metrics ? &metrics->gpu : nullptr, &changed,
+				request.gpuHeights))
 				return false;
 			if (!changed && request.skipUnchangedSculpt)
 			{

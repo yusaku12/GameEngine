@@ -189,12 +189,14 @@ namespace Engine
 		 * @param stage Optional progress sink.
 		 * @param metrics Optional readback metrics.
 		 * @param changed Optional exact inclusive bounds of changed samples, empty when unchanged.
+		 * @param gpuSource Optional immutable GPU copy of source with the same height transform.
 		 * @return True on success, false on logged error or cancellation.
 		 */
 		bool sculpt(const Heightmap& source, const TerrainMeshSettings& mesh, const TerrainSculptStroke& stroke,
 			Heightmap& destination, std::shared_ptr<const TerrainGpuHeightData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
-			TerrainGpuMetrics* metrics = nullptr, std::optional<TerrainSculptBounds>* changed = nullptr);
+			TerrainGpuMetrics* metrics = nullptr, std::optional<TerrainSculptBounds>* changed = nullptr,
+			const std::shared_ptr<const TerrainGpuHeightData>& gpuSource = {});
 	private:
 		TerrainGpuMesh() = default;
 		bool drain();

@@ -44,6 +44,7 @@ namespace Engine
 		std::uint64_t bytes = 0;                        //!< Completed readback payload bytes.
 		std::uint32_t count = 0;                        //!< Completed readback operations.
 		std::uint64_t meshVerticesProcessed = 0;        //!< Grid vertices evaluated by completed mesh dispatches.
+		std::uint64_t sculptHeightUploadBytes = 0;      //!< CPU height bytes uploaded for completed GPU strokes.
 		std::optional<double> noiseMilliseconds;        //!< Sum of completed GPU noise timestamps.
 		std::optional<double> meshMilliseconds;         //!< Sum of completed GPU mesh timestamps.
 		std::optional<double> vegetationMilliseconds;   //!< Sum of completed GPU vegetation timestamps.

@@ -50,6 +50,34 @@ namespace Engine
 			&& offsetof(ModelVertex, bitangent) == 36 && offsetof(ModelVertex, texCoord) == 48
 			&& offsetof(ModelVertex, color) == 56 && offsetof(ModelVertex, boneIndices) == 72
 			&& offsetof(ModelVertex, boneWeights) == 80);
+
+		bool validateGpuHeightInput(const TerrainGpuHeightData& input, const Heightmap& heights,
+			const TerrainMeshSettings& settings, ID3D12Device& device, const std::atomic<bool>* cancelled)
+		{
+			Microsoft::WRL::ComPtr<ID3D12Device> owner;
+			if (!input.resource || !input.resource->get()
+				|| input.width != heights.width() || input.height != heights.height()
+				|| input.heightScale != settings.heightScale || input.heightOffset != settings.heightOffset
+				|| input.resource->getCurrentState() != D3D12_RESOURCE_STATE_COMMON
+				|| input.resource->getDescription().Width != heights.samples().size() * sizeof(Sample)
+				|| input.samples.size() != heights.samples().size()
+				|| FAILED(input.resource->get()->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != &device)
+			{
+				LOG_ERROR("[TerrainGpuMesh] GPU heights do not match the terrain, transform or device.");
+				return false;
+			}
+			for (std::size_t i = 0; i < input.samples.size(); ++i)
+			{
+				if (i % 4096 == 0 && cancelled && cancelled->load(std::memory_order_acquire))
+					return false;
+				if (input.samples[i] != heights.samples()[i])
+				{
+					LOG_ERROR("[TerrainGpuMesh] GPU heights differ from the CPU heightmap.");
+					return false;
+				}
+			}
+			return true;
+		}
 	}
 
 	TerrainGpuMesh& TerrainGpuMesh::instance()
@@ -260,26 +288,13 @@ namespace Engine
 		}
 		if (!drain())
 			return false;
-		if (gpuSamples && (!gpuSamples->resource || !gpuSamples->resource->get()
-			|| gpuSamples->width != width || gpuSamples->height != height
-			|| gpuSamples->heightScale != settings.heightScale || gpuSamples->heightOffset != settings.heightOffset
-			|| gpuSamples->resource->getCurrentState() != D3D12_RESOURCE_STATE_COMMON
-			|| gpuSamples->samples.size() != heights->samples().size()
-			|| gpuSamples->resource->getDescription().Width != static_cast<std::uint64_t>(width) * height * sizeof(Sample)))
+		if (gpuSamples && noise)
 		{
-			LOG_ERROR("[TerrainGpuMesh] GPU noise samples do not match the terrain heightmap.");
+			LOG_ERROR("[TerrainGpuMesh] Noise generation cannot reuse existing GPU heights.");
 			return false;
 		}
-		if (gpuSamples)
-		{
-			Microsoft::WRL::ComPtr<ID3D12Device> inputDevice;
-			const HRESULT result = gpuSamples->resource->get()->GetDevice(IID_PPV_ARGS(&inputDevice));
-			if (FAILED(result) || inputDevice.Get() != m_device.Get())
-			{
-				LOG_ERROR("[TerrainGpuMesh] GPU noise samples belong to a different or unavailable device.");
-				return false;
-			}
-		}
+		if (gpuSamples && !validateGpuHeightInput(*gpuSamples, *heights, settings, *m_device.Get(), cancelled))
+			return false;
 
 		std::vector<Sample> samples;
 		if (!generatedHeights && !gpuSamples)
@@ -296,11 +311,6 @@ namespace Engine
 					if (flat && sample != heights->samples().front())
 					{
 						LOG_ERROR("[TerrainGpuMesh] Flat GPU generation requires uniform height samples.");
-						return false;
-					}
-					if (gpuSamples && sample != gpuSamples->samples[static_cast<std::size_t>(z) * width + x])
-					{
-						LOG_ERROR("[TerrainGpuMesh] GPU noise samples differ from the CPU heightmap.");
 						return false;
 					}
 					if (!generatedHeights && !gpuSamples)
@@ -707,7 +717,7 @@ namespace Engine
 		const TerrainSculptStroke& stroke, Heightmap& destination,
 		std::shared_ptr<const TerrainGpuHeightData>& gpuDestination, const std::atomic<bool>* cancelled,
 		std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
-		std::optional<TerrainSculptBounds>* changed)
+		std::optional<TerrainSculptBounds>* changed, const std::shared_ptr<const TerrainGpuHeightData>& gpuSource)
 	{
 		const auto width = source.width(), height = source.height();
 		if (!validateTerrainSculptBrush(stroke.brush) || !validateTerrainMeshSettings(mesh)
@@ -738,10 +748,13 @@ namespace Engine
 			dirty.maxZ = std::max(dirty.maxZ, stamp.maxZ);
 		}
 		std::vector<Sample> samples;
-		samples.reserve(source.samples().size());
-		for (const float sample : source.samples())
-			samples.push_back({ sample, mesh.heightOffset + sample * mesh.heightScale });
-		const auto bytes = static_cast<std::uint64_t>(samples.size()) * sizeof(Sample);
+		if (!gpuSource)
+		{
+			samples.reserve(source.samples().size());
+			for (const float sample : source.samples())
+				samples.push_back({ sample, mesh.heightOffset + sample * mesh.heightScale });
+		}
+		const auto bytes = static_cast<std::uint64_t>(width) * height * sizeof(Sample);
 		const auto dirtyWidth = dirty.maxX - dirty.minX + 1;
 		const auto dirtyHeight = dirty.maxZ - dirty.minZ + 1;
 		const auto dirtyBytes = static_cast<std::uint64_t>(dirtyWidth) * dirtyHeight * sizeof(Sample);
@@ -751,6 +764,8 @@ namespace Engine
 			LOG_ERROR("[TerrainSculpt] GPU backend is unavailable.");
 			return false;
 		}
+		if (gpuSource && !validateGpuHeightInput(*gpuSource, source, mesh, *m_device.Get(), cancelled))
+			return false;
 		D3D12_RESOURCE_DESC description{};
 		description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
 		description.Width = bytes;
@@ -761,9 +776,10 @@ namespace Engine
 		description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		m_sculptOutput = std::make_shared<DX12Resource>();
 		auto influenceDescription = description;
-		influenceDescription.Width = static_cast<std::uint64_t>(samples.size()) * sizeof(std::uint32_t);
-		if (!m_sculptUpload.initialize(*m_device.Get(), m_fence, bytes)
-			|| !m_sculptUpload.write(std::as_bytes(std::span(samples)))
+		influenceDescription.Width = static_cast<std::uint64_t>(width) * height * sizeof(std::uint32_t);
+		if ((gpuSource ? !m_sculptUpload.finalize()
+			: (!m_sculptUpload.initialize(*m_device.Get(), m_fence, bytes)
+				|| !m_sculptUpload.write(std::as_bytes(std::span(samples)))))
 			|| !m_sculptReadback.initialize(*m_device.Get(), m_fence, dirtyBytes)
 			|| !m_sculptOutput->initialize(*m_device.Get(), { .description = description })
 			|| !m_sculptSnapshot.initialize(*m_device.Get(), { .description = description })
@@ -788,9 +804,11 @@ namespace Engine
 				if (!m_queue.execute(lists))
 					return false;
 				m_submitted = true;
+				if (gpuSource)
+					m_input = gpuSource->resource;
 				m_pendingFence = m_fence.signal(*m_queue.get());
 				if (!m_pendingFence || !m_commands.markSubmitted(m_pendingFence)
-					|| !m_sculptUpload.markUsed(m_pendingFence)
+					|| (!gpuSource && !m_sculptUpload.markUsed(m_pendingFence))
 					|| !m_sculptReadback.markPending(m_pendingFence) || !drain())
 				{
 					m_available.store(false, std::memory_order_release);
@@ -803,7 +821,8 @@ namespace Engine
 			return false;
 		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_DEST))
 			return abortRecording();
-		m_commands.getForRecording()->CopyBufferRegion(m_sculptOutput->get(), 0, m_sculptUpload.get(), 0, bytes);
+		m_commands.getForRecording()->CopyBufferRegion(m_sculptOutput->get(), 0,
+			gpuSource ? gpuSource->resource->get() : m_sculptUpload.get(), 0, bytes);
 		if (!m_sculptOutput->transition(m_commands, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
 			|| !m_sculptSnapshot.transition(m_commands, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
 			return abortRecording();
@@ -936,6 +955,7 @@ namespace Engine
 			metrics->milliseconds += std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - waitStart).count();
 			metrics->bytes += dirtyBytes;
+			metrics->sculptHeightUploadBytes += gpuSource ? 0 : bytes;
 			++metrics->count;
 		}
 		destination = std::move(replacement);

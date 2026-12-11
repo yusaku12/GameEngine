@@ -982,7 +982,9 @@ namespace
 			nullptr, nullptr, nullptr, nullptr, false))
 			return false;
 		std::vector<std::byte> originalBytes(previous->resource->getDescription().Width);
-		if (!readBuffer(device, *previous->resource->get(), D3D12_RESOURCE_STATE_COMMON, originalBytes))
+		std::vector<std::byte> originalHeightBytes(previous->heights->resource->getDescription().Width);
+		if (!readBuffer(device, *previous->resource->get(), D3D12_RESOURCE_STATE_COMMON, originalBytes)
+			|| !readBuffer(device, *previous->heights->resource->get(), D3D12_RESOURCE_STATE_COMMON, originalHeightBytes))
 			return false;
 		for (const auto mode : { TerrainSculptMode::Raise, TerrainSculptMode::Lower,
 			TerrainSculptMode::Flatten, TerrainSculptMode::Smooth })
@@ -1009,8 +1011,29 @@ namespace
 			std::optional<TerrainSculptBounds> changedBounds;
 			if (!TerrainGpuMesh::instance().sculpt(source, mesh, stroke, result, gpu, nullptr, nullptr, &metrics, &changedBounds)
 				|| !check(gpu && gpu->resource && metrics.count == 1
-					&& metrics.bytes < original.size() * sizeof(float) * 2 && changedBounds,
+					&& metrics.bytes < original.size() * sizeof(float) * 2 && changedBounds
+					&& metrics.sculptHeightUploadBytes == original.size() * sizeof(float) * 2,
 					"GPU sculpt must retain heights and read back only the dirty rectangle"))
+				return false;
+			Heightmap retainedResult;
+			auto retainedGpu = previous->heights;
+			TerrainGpuMetrics retainedMetrics;
+			std::optional<TerrainSculptBounds> retainedBounds;
+			if (!TerrainGpuMesh::instance().sculpt(source, mesh, stroke, retainedResult, retainedGpu,
+				nullptr, nullptr, &retainedMetrics, &retainedBounds, retainedGpu)
+				|| !check(retainedGpu != previous->heights && retainedMetrics.sculptHeightUploadBytes == 0
+					&& std::ranges::equal(retainedResult.samples(), result.samples()) && retainedBounds
+					&& retainedBounds->minX == changedBounds->minX && retainedBounds->minZ == changedBounds->minZ
+					&& retainedBounds->maxX == changedBounds->maxX && retainedBounds->maxZ == changedBounds->maxZ,
+					"retained GPU heights must match uploaded strokes without a CPU height upload"))
+				return false;
+			Heightmap nextUploaded, nextRetained;
+			std::shared_ptr<const TerrainGpuHeightData> nextUploadedGpu, nextRetainedGpu;
+			if (!TerrainGpuMesh::instance().sculpt(result, mesh, stroke, nextUploaded, nextUploadedGpu)
+				|| !TerrainGpuMesh::instance().sculpt(retainedResult, mesh, stroke, nextRetained, nextRetainedGpu,
+					nullptr, nullptr, nullptr, nullptr, retainedGpu)
+				|| !check(std::ranges::equal(nextUploaded.samples(), nextRetained.samples()),
+					"consecutive retained GPU strokes must match CPU-uploaded inputs"))
 				return false;
 			for (std::size_t i = 0; i < expected.size(); ++i)
 				if (!check(std::abs(result.samples()[i] - expected[i]) < 2e-5f
@@ -1124,14 +1147,18 @@ namespace
 			request.sculptStroke->brush.radius = 3;
 			request.sculptStroke->points.push_back({ 0, 0 });
 			request.sculptPreviousMesh = previous;
+			request.gpuHeights = previous->heights;
 			TerrainBuildResult partial, full;
 			TerrainBuildMetrics partialMetrics, fullMetrics;
 			if (!buildTerrain(request, partial, nullptr, nullptr, &partialMetrics))
 				return false;
 			request.sculptPreviousMesh.reset();
+			request.gpuHeights.reset();
 			if (!buildTerrain(request, full, nullptr, nullptr, &fullMetrics)
 				|| !check(partialMetrics.gpu.meshVerticesProcessed < fullMetrics.gpu.meshVerticesProcessed
-					&& fullMetrics.gpu.meshVerticesProcessed == width * height,
+					&& fullMetrics.gpu.meshVerticesProcessed == width * height
+					&& partialMetrics.gpu.sculptHeightUploadBytes == 0
+					&& fullMetrics.gpu.sculptHeightUploadBytes == original.size() * sizeof(float) * 2,
 					"sculpt builds must use the partial mesh dispatch"))
 				return false;
 			std::vector<std::byte> partialBytes(partial.gpuMesh->resource->getDescription().Width);
@@ -1146,9 +1173,25 @@ namespace
 					"partial sculpt builds must match full geometry and chunk bounds"))
 				return false;
 		}
+		{
+			TerrainSculptStroke stroke;
+			stroke.points.push_back({ 0, 0 });
+			auto mismatch = std::make_shared<TerrainGpuHeightData>(*previous->heights);
+			mismatch->samples[0] = mismatch->samples[0] == 0.0f ? 1.0f : 0.0f;
+			Heightmap result = source;
+			auto output = previous->heights;
+			if (!check(!TerrainGpuMesh::instance().sculpt(source, mesh, stroke, result, output,
+				nullptr, nullptr, nullptr, nullptr, mismatch)
+				&& output == previous->heights && std::ranges::equal(result.samples(), source.samples()),
+				"mismatched retained GPU heights must preserve both outputs"))
+				return false;
+		}
 		std::vector<std::byte> retainedBytes(originalBytes.size());
+		std::vector<std::byte> retainedHeightBytes(originalHeightBytes.size());
 		if (!readBuffer(device, *previous->resource->get(), D3D12_RESOURCE_STATE_COMMON, retainedBytes)
-			|| !check(retainedBytes == originalBytes, "partial updates must not modify the live source mesh"))
+			|| !readBuffer(device, *previous->heights->resource->get(), D3D12_RESOURCE_STATE_COMMON, retainedHeightBytes)
+			|| !check(retainedBytes == originalBytes && retainedHeightBytes == originalHeightBytes,
+				"partial updates and GPU strokes must not modify live source buffers"))
 			return false;
 		{
 			TerrainBuildRequest request;

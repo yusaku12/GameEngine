@@ -2218,15 +2218,15 @@ mesh buffer は全体グリッド buffer と chunk/LOD index buffer の論理サ
 総 RAM／VRAM 使用量でもピーク値でもありません。同期 API の build は対象外です。
 
 GPU mesh の生成時は入力の高さ buffer を保持し、同じ高さと高さ変換を使う material／chunk／LOD／
-植生の再構築、および植生候補の GPU 生成に再利用します。画像や既存 sample は最初に CPU から
+植生の再構築、植生候補の GPU 生成、および GPU ブラシ編集に再利用します。画像や既存 sample は最初に CPU から
 upload します。CPU snapshot と一致しない buffer は拒否します。高さ buffer の保持量は上記の
 Generated GPU mesh buffer には含まれません。
 
 将来の GPU 移行では GPU の高さを正準とし、CPU snapshot と PhysX の準備を待たずに描画を先行する
 方針です。その間、CPU クエリ・保存・物理は旧世代を参照します。**描画先行はまだ未実装**であり、
 現在は必要な高さと chunk metadata の readback、および CPU／PhysX の準備を待ってから各世代を一括適用します。
-現在保持する GPU 高さ buffer は不変の再利用用コピーであり、GPU 上での侵食・編集更新や正準化は
-まだ行っていません。
+現在保持する GPU 高さ buffer は不変の再利用用コピーです。GPU ブラシはコピー先を更新しますが、
+GPU 高さの正準化と GPU 侵食はまだ行っていません。
 material／texture や各 frame の描画準備、総メモリの計測はまだ含まれません。
 既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
 
@@ -2590,8 +2590,9 @@ Height Scale が0の Terrain は編集できません。
 
 マウスを離した時点でストロークをバックグラウンド Terrain build へ送ります。GPU backend が初期化済みなら
 stamp を順にGPUで適用し、Smooth は各stampの変更前の近傍を参照します。変更範囲の外接矩形だけを
-readback してCPU高さスナップショットを更新し、そのGPU高さからメッシュを生成します。現時点では編集前の
-CPU高さ全体をGPUへアップロードし、readback完了後にメッシュを生成します。GPU演算の精度により
+readback してCPU高さスナップショットを更新し、そのGPU高さからメッシュを生成します。適用済みGPU高さが
+ある場合はそれを新しいbufferへコピーして編集し、CPUから高さ全体を再アップロードしません。GPU高さが
+ない場合はCPU高さをアップロードします。現在もreadback完了後にメッシュを生成します。GPU演算の精度により
 CPU版とわずかに異なる場合があります。レンダラー初期化前やheadless環境では従来のCPUブラシを使います。
 GPUエラー時はCPUへ黙って切り替えず、以前の地形を保持します。
 
