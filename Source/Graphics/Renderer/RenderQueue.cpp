@@ -86,7 +86,7 @@ namespace Engine
 			return 0;
 
 		const RenderItem& item = m_items[first];
-		if (item.pass == RenderPassType::Transparent || item.skinningPalette != nullptr
+		if (item.pass == RenderPassType::Transparent || item.skinningPalette != nullptr || item.terrainGpuMesh != nullptr
 			|| !item.materialProperties.empty())
 			return 1;
 
@@ -101,7 +101,7 @@ namespace Engine
 				|| candidate.vertexBuffer != item.vertexBuffer || candidate.indexBuffer != item.indexBuffer
 				|| candidate.indexStart != item.indexStart || candidate.indexCount != item.indexCount
 				|| candidate.baseVertex != item.baseVertex || candidate.bonePaletteBuffer != item.bonePaletteBuffer
-				|| candidate.skinningPalette != nullptr || !candidate.materialProperties.empty())
+				|| candidate.skinningPalette != nullptr || candidate.terrainGpuMesh != nullptr || !candidate.materialProperties.empty())
 				break;
 		}
 		return end - first;

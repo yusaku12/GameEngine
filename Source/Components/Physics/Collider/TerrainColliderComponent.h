@@ -3,7 +3,7 @@
 #include <span>
 
 #include "Components\Physics\Collider\ColliderComponent.h"
-#include "Assets\Model\ModelTypes.h"
+#include <cstdint>
 
 namespace Engine
 {
@@ -39,11 +39,11 @@ namespace Engine
 
 	private:
 		friend class TerrainComponent;
-		bool replaceAssets(std::vector<std::shared_ptr<const PhysicsMeshAsset>> assets, ModelHandle source) noexcept;
+		bool replaceAssets(std::vector<std::shared_ptr<const PhysicsMeshAsset>> assets, std::uint64_t revision) noexcept;
 		bool generateAsset();
 		void detachTerrain() noexcept;
 		std::vector<std::shared_ptr<const PhysicsMeshAsset>> m_assets;
-		ModelHandle m_sourceModel;
+		std::uint64_t m_sourceRevision = 0;
 		bool m_active = false;
 	};
 }

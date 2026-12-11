@@ -26,8 +26,11 @@ namespace Engine
 		{
 			value.buildMilliseconds = m_buildMilliseconds;
 			value.workerThread = m_workerThread;
+			if (m_workerThread != 0)
+				value.buildMetrics = m_buildMetrics;
 		}
 		value.applyMilliseconds = m_applyMilliseconds;
+		value.renderPreparationMilliseconds = m_renderPreparationMilliseconds;
 		value.applyThread = m_applyThread;
 		return value;
 	}
@@ -42,6 +45,27 @@ namespace Engine
 
 	std::shared_ptr<TerrainGenerationTask> TerrainGenerationQueue::submit(TerrainBuildRequest request,
 		std::function<bool(TerrainBuildResult&&)> apply)
+	{
+		if (!apply)
+		{
+			LOG_ERROR("[TerrainGeneration] Invalid completion callback.");
+			return nullptr;
+		}
+		try
+		{
+			return submitPrepared(std::move(request),
+				[apply = std::move(apply)](TerrainBuildResult&& result, const TerrainModelPreparer&)
+				{ return apply(std::move(result)); });
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainGeneration] Cannot allocate the terrain completion callback.");
+			return nullptr;
+		}
+	}
+
+	std::shared_ptr<TerrainGenerationTask> TerrainGenerationQueue::submitPrepared(TerrainBuildRequest request,
+		std::function<bool(TerrainBuildResult&&, const TerrainModelPreparer&)> apply)
 	{
 		if (!apply || !validateTerrainBuildRequest(request))
 		{
@@ -116,7 +140,8 @@ namespace Engine
 			try
 			{
 				auto result = std::make_unique<TerrainBuildResult>();
-				if (buildTerrain(std::move(*task->m_request), *result, &task->m_cancelled, &task->m_stage))
+				if (buildTerrain(std::move(*task->m_request), *result, &task->m_cancelled, &task->m_stage,
+					&task->m_buildMetrics))
 					task->m_result = std::move(result);
 			}
 			catch (const std::exception& exception)
@@ -136,7 +161,7 @@ namespace Engine
 		}
 	}
 
-	void TerrainGenerationQueue::applyCompleted()
+	void TerrainGenerationQueue::applyCompleted(const TerrainModelPreparer& prepareModel)
 	{
 		if (m_applying)
 		{
@@ -175,7 +200,22 @@ namespace Engine
 			if (task->m_result)
 			{
 				appliedResult = true;
-				try { applied = task->m_apply(std::move(*task->m_result)); }
+				try
+				{
+					TerrainModelPreparer measuredPreparer;
+					if (prepareModel)
+					{
+						measuredPreparer = [&](const ModelHandle handle, const std::shared_ptr<const TerrainGpuMeshData>& gpu)
+							{
+								const auto preparationStart = std::chrono::steady_clock::now();
+								const bool succeeded = prepareModel(handle, gpu);
+								task->m_renderPreparationMilliseconds = std::chrono::duration<double, std::milli>(
+									std::chrono::steady_clock::now() - preparationStart).count();
+								return succeeded;
+							};
+					}
+					applied = task->m_apply(std::move(*task->m_result), measuredPreparer);
+				}
 				catch (const std::exception& exception)
 				{
 					LOG_ERROR("[TerrainGeneration] Terrain application failed: {}.", exception.what());

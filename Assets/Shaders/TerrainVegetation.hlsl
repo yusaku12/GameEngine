@@ -11,6 +11,12 @@ struct Candidate
     uint valid;
 };
 
+struct Sample
+{
+    float height;
+    float y;
+};
+
 cbuffer Recipe : register(b0)
 {
     uint width;
@@ -31,7 +37,7 @@ cbuffer Recipe : register(b0)
     uint padding1;
 };
 
-StructuredBuffer<float> heights : register(t0);
+StructuredBuffer<Sample> heights : register(t0);
 RWStructuredBuffer<Candidate> candidates : register(u0);
 
 uint hashValue(uint value)
@@ -57,7 +63,7 @@ float gridPosition(uint index, uint count, float size)
 
 float3 vertex(uint x, uint z)
 {
-    const float sample = heights[z * width + x];
+    const float sample = heights[z * width + x].height;
     return float3(gridPosition(x, width, sizeX), heightOffset + sample * heightScale,
         gridPosition(z, height, sizeZ));
 }
@@ -93,10 +99,10 @@ void csMain(uint3 id : SV_DispatchThreadID)
     const float y = firstTriangle
         ? a.y + u * (b.y - a.y) + v * (c.y - a.y)
         : d.y + (1.0f - u) * (c.y - d.y) + (1.0f - v) * (b.y - d.y);
-    const float normalizedA = heights[cellZ * width + cellX];
-    const float normalizedB = heights[cellZ * width + cellX + 1];
-    const float normalizedC = heights[(cellZ + 1) * width + cellX];
-    const float normalizedD = heights[(cellZ + 1) * width + cellX + 1];
+    const float normalizedA = heights[cellZ * width + cellX].height;
+    const float normalizedB = heights[cellZ * width + cellX + 1].height;
+    const float normalizedC = heights[(cellZ + 1) * width + cellX].height;
+    const float normalizedD = heights[(cellZ + 1) * width + cellX + 1].height;
     const float normalizedY = firstTriangle
         ? normalizedA + u * (normalizedB - normalizedA) + v * (normalizedC - normalizedA)
         : normalizedD + (1.0f - u) * (normalizedC - normalizedD)

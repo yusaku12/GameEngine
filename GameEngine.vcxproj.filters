@@ -786,6 +786,12 @@
     <ClCompile Include="Source\Terrain\Generation\TerrainGpuMesh.cpp">
       <Filter>Source\Terrain\Generation</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Terrain\Generation\TerrainGpuTopology.cpp">
+      <Filter>Source\Terrain\Generation</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Graphics\DirectX12\Culling\TerrainLodSelection.cpp">
+      <Filter>Source\Graphics\DirectX12\Culling</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Terrain\Generation\TerrainNoise.cpp">
       <Filter>Source\Terrain\Generation</Filter>
     </ClCompile>
@@ -1547,6 +1553,12 @@
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuMesh.h">
       <Filter>Source\Terrain\Generation</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Graphics\DirectX12\Culling\TerrainLodSelection.h">
+      <Filter>Source\Graphics\DirectX12\Culling</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Terrain\Generation\TerrainGpuProfiling.h">
+      <Filter>Source\Terrain\Generation</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Terrain\Generation\TerrainNoise.h">
       <Filter>Source\Terrain\Generation</Filter>
     </ClInclude>
@@ -1638,6 +1650,18 @@
       <Filter>Assets\Shaders</Filter>
     </None>
     <None Include="Assets\Shaders\TerrainMesh.hlsl">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\TerrainTopology.hlsl">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\TerrainLod.hlsl">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\TerrainTopologyTypes.hlsli">
+      <Filter>Assets\Shaders</Filter>
+    </None>
+    <None Include="Assets\Shaders\HiZVisibility.hlsli">
       <Filter>Assets\Shaders</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\AnimationClip.fbs">

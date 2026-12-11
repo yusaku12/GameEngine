@@ -21,6 +21,8 @@
     <ClInclude Include="Source\Terrain\Generation\TerrainBuild.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuNoise.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainGpuMesh.h" />
+    <ClInclude Include="Source\Graphics\DirectX12\Culling\TerrainLodSelection.h" />
+    <ClInclude Include="Source\Terrain\Generation\TerrainGpuProfiling.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainErosion.h" />
     <ClInclude Include="Source\Terrain\Editing\TerrainSculpt.h" />
     <ClInclude Include="Source\Terrain\Vegetation\TerrainVegetation.h" />
@@ -282,6 +284,8 @@
     <ClCompile Include="Source\Terrain\Generation\TerrainBuild.cpp" />
     <ClCompile Include="Source\Terrain\Generation\TerrainGpuNoise.cpp" />
     <ClCompile Include="Source\Terrain\Generation\TerrainGpuMesh.cpp" />
+    <ClCompile Include="Source\Terrain\Generation\TerrainGpuTopology.cpp" />
+    <ClCompile Include="Source\Graphics\DirectX12\Culling\TerrainLodSelection.cpp" />
     <ClCompile Include="Source\Terrain\Generation\TerrainErosion.cpp" />
     <ClCompile Include="Source\Terrain\Vegetation\TerrainVegetation.cpp" />
     <ClCompile Include="Source\Terrain\Generation\TerrainGeneration.cpp" />
@@ -480,6 +484,10 @@
     <None Include="Assets\Shaders\HiZ.hlsl" />
     <None Include="Assets\Shaders\TerrainNoise.hlsl" />
     <None Include="Assets\Shaders\TerrainMesh.hlsl" />
+    <None Include="Assets\Shaders\TerrainTopology.hlsl" />
+    <None Include="Assets\Shaders\TerrainLod.hlsl" />
+    <None Include="Assets\Shaders\TerrainTopologyTypes.hlsli" />
+    <None Include="Assets\Shaders\HiZVisibility.hlsli" />
     <None Include="Schemas\FlatBuffers\Common.fbs" />
     <None Include="Schemas\FlatBuffers\CameraComponent.fbs" />
     <None Include="Schemas\FlatBuffers\PostProcessSettings.fbs" />

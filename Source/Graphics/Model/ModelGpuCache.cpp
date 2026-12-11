@@ -37,11 +37,9 @@ namespace Engine
 			{
 				if (mesh == nullptr)
 					continue;
+				succeeded = mesh->indexBuffer.finalize() && succeeded;
 				if (!resource->terrainGpuMesh)
-				{
-					succeeded = mesh->indexBuffer.finalize() && succeeded;
 					succeeded = mesh->vertexBuffer.finalize() && succeeded;
-				}
 			}
 		}
 		if (!succeeded)
@@ -117,11 +115,10 @@ namespace Engine
 		{
 			if (mesh == nullptr)
 				continue;
-			if (!found->second->terrainGpuMesh)
-			{
-				succeeded = mesh->vertexBuffer.markUsed(fenceValue) && succeeded;
+			if (mesh->indexBuffer.get() != nullptr)
 				succeeded = mesh->indexBuffer.markUsed(fenceValue) && succeeded;
-			}
+			if (!found->second->terrainGpuMesh)
+				succeeded = mesh->vertexBuffer.markUsed(fenceValue) && succeeded;
 		}
 		return succeeded;
 	}
@@ -144,11 +141,9 @@ namespace Engine
 				{
 					if (mesh == nullptr)
 						continue;
+					finalized = mesh->indexBuffer.finalize() && finalized;
 					if (!resource.terrainGpuMesh)
-					{
-						finalized = mesh->indexBuffer.finalize() && finalized;
 						finalized = mesh->vertexBuffer.finalize() && finalized;
-					}
 				}
 				if (!finalized)
 				{
@@ -182,7 +177,17 @@ namespace Engine
 		resource->terrainGpuMesh = std::move(terrainGpuMesh);
 		if (resource->terrainGpuMesh
 			&& (resource->terrainGpuMesh->resource == nullptr || resource->terrainGpuMesh->resource->get() == nullptr
-				|| resource->source->meshes.size() != 1))
+				|| !resource->terrainGpuMesh->chunkIndexResource || !resource->terrainGpuMesh->chunkIndexResource->get()
+				|| !resource->terrainGpuMesh->chunkMetadataResource || !resource->terrainGpuMesh->chunkMetadataResource->get()
+				|| resource->terrainGpuMesh->chunkMetadataResource->getDescription().Width
+					!= resource->source->meshes.size() * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.BufferLocation
+					!= resource->terrainGpuMesh->chunkIndexResource->get()->GetGPUVirtualAddress()
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.SizeInBytes
+					!= resource->terrainGpuMesh->chunkIndexResource->getDescription().Width
+				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.Format != DXGI_FORMAT_R32_UINT
+				|| resource->terrainGpuMesh->chunkCount != resource->source->meshes.size()
+				|| resource->terrainGpuMesh->chunkIndexBufferViews.size() != resource->source->meshes.size()))
 		{
 			LOG_ERROR("[ModelGpuCache] Invalid GPU-resident terrain geometry for Model {}:{}.", handle.index, handle.generation);
 			return nullptr;
@@ -240,19 +245,24 @@ namespace Engine
 			if (resource->terrainGpuMesh)
 			{
 				const auto& terrain = *resource->terrainGpuMesh;
-				if (terrain.vertexCount != vertices.size() || terrain.indexCount != indices.size()
+				const auto& chunkView = terrain.chunkIndexBufferViews[resource->meshes.size()];
+				const auto chunkBegin = terrain.chunkIndexResource->get()->GetGPUVirtualAddress();
+				const auto chunkBytes = terrain.chunkIndexResource->getDescription().Width;
+				if (chunkView.SizeInBytes != indexBufferSize || chunkView.Format != DXGI_FORMAT_R32_UINT
+					|| chunkView.BufferLocation < chunkBegin || chunkView.BufferLocation - chunkBegin > chunkBytes
+					|| chunkView.SizeInBytes > chunkBytes - (chunkView.BufferLocation - chunkBegin)
 					|| terrain.vertexBufferView.BufferLocation == 0
-					|| terrain.vertexBufferView.SizeInBytes != vertexBufferSize
+					|| terrain.vertexBufferView.SizeInBytes != static_cast<std::uint64_t>(terrain.vertexCount) * sizeof(ModelVertex)
 					|| terrain.vertexBufferView.StrideInBytes != sizeof(ModelVertex)
 					|| terrain.indexBufferView.BufferLocation == 0
-					|| terrain.indexBufferView.SizeInBytes != indexBufferSize
+					|| terrain.indexBufferView.SizeInBytes != static_cast<std::uint64_t>(terrain.indexCount) * sizeof(std::uint32_t)
 					|| terrain.indexBufferView.Format != DXGI_FORMAT_R32_UINT)
 				{
 					LOG_ERROR("[ModelGpuCache] GPU terrain geometry does not match its CPU metadata.");
 					return nullptr;
 				}
 				mesh->vertexBufferView = terrain.vertexBufferView;
-				mesh->indexBufferView = terrain.indexBufferView;
+				mesh->indexBufferView = chunkView;
 			}
 			else
 			{

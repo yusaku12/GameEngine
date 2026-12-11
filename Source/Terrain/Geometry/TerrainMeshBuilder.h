@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 namespace Engine
 {
 	class Heightmap;
@@ -25,6 +28,17 @@ namespace Engine
 	 * and UV repeats [0.001, 10000].
 	 */
 	bool validateTerrainMeshSettings(const TerrainMeshSettings& settings);
+
+	/**
+	 * @brief Builds row-major +Y-facing grid triangles without reading GPU-generated indices.
+	 * @param width Number of X samples, in [2, Heightmap::MAX_DIMENSION].
+	 * @param height Number of Z samples, in [2, Heightmap::MAX_DIMENSION].
+	 * @param destination Replaced only on success.
+	 * @return True on success, false on logged invalid dimensions.
+	 * @thread_safety Thread-safe for independent destinations.
+	 */
+	bool buildTerrainGridIndices(std::uint32_t width, std::uint32_t height,
+		std::vector<std::uint32_t>& destination);
 
 	/**
 	 * @brief Builds a centered XZ grid, +Y-facing triangles and an orthonormal tangent frame.

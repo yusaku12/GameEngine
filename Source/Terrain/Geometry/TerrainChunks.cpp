@@ -1,6 +1,7 @@
 #include "Pch.h"
 #include "Terrain\Geometry\TerrainChunks.h"
 #include "Terrain\Data\Heightmap.h"
+#include "Terrain\Geometry\TerrainMeshBuilder.h"
 #include "Assets\Model\Resource\ModelResource.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
@@ -60,7 +61,8 @@ namespace Engine
 				mesh.name = "Terrain " + std::to_string(column) + "," + std::to_string(row);
 				const auto stride = chunk.cellsX + 1;
 				mesh.vertices.reserve(static_cast<std::size_t>(stride) * (chunk.cellsZ + 1));
-				mesh.indices.reserve(static_cast<std::size_t>(chunk.cellsX) * chunk.cellsZ * 6);
+				if (!buildTerrainGridIndices(stride, chunk.cellsZ + 1, mesh.indices))
+					return false;
 				Vector3 minimum = source.vertices[static_cast<std::size_t>(chunk.sampleZ) * width + chunk.sampleX].position;
 				Vector3 maximum = minimum;
 				for (std::uint32_t z = 0; z <= chunk.cellsZ; ++z)
@@ -70,15 +72,6 @@ namespace Engine
 						mesh.vertices.push_back(vertex);
 						minimum = Vector3::Min(minimum, vertex.position);
 						maximum = Vector3::Max(maximum, vertex.position);
-					}
-				for (std::uint32_t z = 0; z < chunk.cellsZ; ++z)
-					for (std::uint32_t x = 0; x < chunk.cellsX; ++x)
-					{
-						const auto a = z * stride + x;
-						const auto b = a + 1;
-						const auto c = a + stride;
-						const auto d = c + 1;
-						mesh.indices.insert(mesh.indices.end(), { a, c, b, b, c, d });
 					}
 				mesh.subMeshes.push_back({ .indexCount = static_cast<std::uint32_t>(mesh.indices.size()) });
 				mesh.boundingBox = makeAABB(minimum, maximum);
