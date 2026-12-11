@@ -41,6 +41,9 @@ namespace Engine
 		/** @brief Applied view-independent LOD recipe for GPU draw preparation. */
 		TerrainLodSettings lodSettings;
 		std::shared_ptr<DX12Resource> chunkIndexResource;
+		/** @brief Number of GPU chunk records, independent of CPU compatibility views. */
+		std::uint32_t chunkCount = 0;
+		/** @brief Per-chunk index views for CPU model compatibility, when available. */
 		std::vector<D3D12_INDEX_BUFFER_VIEW> chunkIndexBufferViews;
 		D3D12_INDEX_BUFFER_VIEW chunkDrawIndexBufferView{};
 		/** @brief Immutable 104-byte GPU chunk records shared by generation and visibility shaders. */

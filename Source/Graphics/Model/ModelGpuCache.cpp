@@ -186,6 +186,7 @@ namespace Engine
 				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.SizeInBytes
 					!= resource->terrainGpuMesh->chunkIndexResource->getDescription().Width
 				|| resource->terrainGpuMesh->chunkDrawIndexBufferView.Format != DXGI_FORMAT_R32_UINT
+				|| resource->terrainGpuMesh->chunkCount != resource->source->meshes.size()
 				|| resource->terrainGpuMesh->chunkIndexBufferViews.size() != resource->source->meshes.size()))
 		{
 			LOG_ERROR("[ModelGpuCache] Invalid GPU-resident terrain geometry for Model {}:{}.", handle.index, handle.generation);

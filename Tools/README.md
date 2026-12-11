@@ -2020,6 +2020,8 @@ index buffer サイズは chunk の寸法と LOD 設定から事前に算出し�
 shader は index 容量を超える chunk を書き込まず、readback 後に GPU の index 総数が事前算出値と
 一致することも検証します。
 描画はその GPU index buffer を直接参照し、CPU による描画用 index 変換・upload は行いません。
+描画・GPU LOD 選択の chunk 数は構築時に算出した GPU metadata の件数を使い、CPU 互換モデル用の chunk 別 index view を
+必要としません。ただし現行の build は引き続き metadata を readback して互換情報を作成します。
 生成時の chunk metadata も不変 GPU resource として保持し、次の worker build と共有して書き換えません。
 通常は 104 bytes/chunk の metadata を readback しますが、chunk/LOD index は読み戻しません。
 PhysX は高さと設定から必要なフル解像度の位置・三角形を一時生成して cook します。

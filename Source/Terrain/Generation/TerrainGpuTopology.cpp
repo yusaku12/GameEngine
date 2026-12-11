@@ -307,6 +307,7 @@ namespace Engine
 		metadata = std::move(chunkMetadata);
 		snapshot = std::move(lodSnapshot);
 		gpu.chunkIndexResource = m_chunkOutput;
+		gpu.chunkCount = count;
 		gpu.chunkIndexBufferViews = std::move(views);
 		gpu.chunkDrawIndexBufferView = { m_chunkOutput->get()->GetGPUVirtualAddress(),
 			static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT };

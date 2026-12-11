@@ -100,10 +100,10 @@ namespace Engine
 			const auto& terrain = *item.terrainGpuMesh;
 			if (!item.terrainLodSettings || !validateTerrainLodSettings(*item.terrainLodSettings)
 				|| !terrain.chunkMetadataResource || !terrain.chunkMetadataResource->get()
-				|| terrain.chunkIndexBufferViews.empty()
-				|| terrain.chunkIndexBufferViews.size() > 64u * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION
+				|| terrain.chunkCount == 0
+				|| terrain.chunkCount > 64u * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION
 				|| terrain.chunkMetadataResource->getDescription().Width
-					!= terrain.chunkIndexBufferViews.size() * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
+					!= static_cast<std::uint64_t>(terrain.chunkCount) * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
 				|| item.baseVertex != 0 || item.pass == RenderPassType::Transparent
 				|| !std::isfinite(camera.x) || !std::isfinite(camera.y) || !std::isfinite(camera.z)
 				|| (!shadowFrusta.empty() && shadowFrusta.size() != SHADOW_CASCADE_COUNT))
@@ -116,7 +116,7 @@ namespace Engine
 			view.world = item.worldMatrix;
 			view.camera = camera;
 			view.distance = settings.distance;
-			view.chunkCount = static_cast<std::uint32_t>(terrain.chunkIndexBufferViews.size());
+			view.chunkCount = terrain.chunkCount;
 			view.maxLevel = settings.maxLevel;
 			view.lodEnabled = settings.enabled ? 1u : 0u;
 			view.shadow = isShadowPass(item.pass) ? 1u : 0u;

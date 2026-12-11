@@ -45,11 +45,11 @@ namespace Engine
 			const auto& center = terrain.localBounds.Center;
 			const auto& extents = terrain.localBounds.Extents;
 			if (!vertices || !vertices->get() || !indices || !indices->get() || !metadata || !metadata->get()
-				|| terrain.chunkIndexBufferViews.empty() || !validateTerrainLodSettings(terrain.lodSettings)
+				|| terrain.chunkCount == 0 || !validateTerrainLodSettings(terrain.lodSettings)
 				|| !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)
 				|| !std::isfinite(extents.x) || !std::isfinite(extents.y) || !std::isfinite(extents.z)
 				|| extents.x < 0 || extents.y < 0 || extents.z < 0
-				|| metadata->getDescription().Width != terrain.chunkIndexBufferViews.size() * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
+				|| metadata->getDescription().Width != static_cast<std::uint64_t>(terrain.chunkCount) * TerrainGpuMeshData::CHUNK_METADATA_STRIDE
 				|| vertexView.BufferLocation != vertices->get()->GetGPUVirtualAddress()
 				|| terrain.vertexCount == 0
 				|| vertexView.StrideInBytes != sizeof(ModelVertex)
@@ -2762,8 +2762,7 @@ namespace Engine
 							const bool submitted = terrainInCamera && m_modelRenderQueue.submit(colorItem, cullingFrustum);
 							if (submitted && gpuTerrain)
 							{
-								m_frameStatistics.terrainGpuLodChunks += static_cast<std::uint32_t>(
-									submission.terrainGpuMesh->chunkIndexBufferViews.size());
+								m_frameStatistics.terrainGpuLodChunks += submission.terrainGpuMesh->chunkCount;
 								m_frameStatistics.terrainTriangles += indexCount / 3;
 								m_frameStatistics.terrainFullTriangles += indexCount / 3;
 							}
@@ -2807,7 +2806,7 @@ namespace Engine
 									if (shadowSubmitted && (terrain || gpuTerrain))
 									{
 										m_frameStatistics.terrainShadowChunks += gpuTerrain
-											? static_cast<std::uint32_t>(submission.terrainGpuMesh->chunkIndexBufferViews.size()) : 1u;
+											? submission.terrainGpuMesh->chunkCount : 1u;
 										m_frameStatistics.terrainShadowTriangles += shadowItem.indexCount / 3;
 									}
 									materialUsed = shadowSubmitted || materialUsed;

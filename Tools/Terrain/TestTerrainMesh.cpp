@@ -748,6 +748,11 @@ namespace
 		if (!check(renderer->prepareTerrainModel(ModelHandle{}, built.gpuMesh),
 			"GPU terrain preparation must not require a CPU model"))
 			return false;
+		auto drawOnlyGpuMesh = std::make_shared<TerrainGpuMeshData>(*built.gpuMesh);
+		drawOnlyGpuMesh->chunkIndexBufferViews.clear();
+		if (!check(renderer->prepareTerrainModel(ModelHandle{}, drawOnlyGpuMesh),
+			"GPU terrain drawing must not require CPU chunk index views"))
+			return false;
 		auto invalidGpuMesh = std::make_shared<TerrainGpuMeshData>(*built.gpuMesh);
 		invalidGpuMesh->vertexBufferView.StrideInBytes = 0;
 		if (!check(!renderer->prepareTerrainModel(ModelHandle{}, invalidGpuMesh),
@@ -757,6 +762,11 @@ namespace
 		invalidGpuMesh->localBounds.Center.x = std::numeric_limits<float>::quiet_NaN();
 		if (!check(!renderer->prepareTerrainModel(ModelHandle{}, invalidGpuMesh),
 			"invalid GPU terrain bounds must be rejected before publication"))
+			return false;
+		invalidGpuMesh->localBounds = built.gpuMesh->localBounds;
+		++invalidGpuMesh->chunkCount;
+		if (!check(!renderer->prepareTerrainModel(ModelHandle{}, invalidGpuMesh),
+			"GPU terrain chunk count must match the metadata buffer"))
 			return false;
 		invalidGpuMesh.reset();
 		Microsoft::WRL::ComPtr<ID3D12Device> device;
@@ -862,7 +872,7 @@ namespace
 							submission.terrainLod = built.lod;
 						}
 						submission.materialSnapshot = viewMaterial;
-						submission.terrainGpuMesh = variant == 0 ? nullptr : built.gpuMesh;
+						submission.terrainGpuMesh = variant == 0 ? nullptr : drawOnlyGpuMesh;
 						submission.worldBounds = variant == 0 ? modelSnapshot->boundingBox : built.gpuMesh->localBounds;
 						submission.objectID = 123;
 						ModelRenderSubmissionQueue::instance().submit(std::move(submission));
@@ -916,7 +926,8 @@ namespace
 					}
 				}
 			}
-		const std::weak_ptr<const TerrainGpuMeshData> retiredTerrain = built.gpuMesh;
+		const std::weak_ptr<const TerrainGpuMeshData> retiredTerrain = drawOnlyGpuMesh;
+		drawOnlyGpuMesh.reset();
 		built.gpuMesh.reset();
 		RenderView retireView;
 		retireView.camera.position = Vector3(0, 30, 0);

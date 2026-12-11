@@ -573,7 +573,7 @@ namespace Engine
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
 		const bool useGpuMesh = result.gpuMesh != nullptr;
 		if (useGpuMesh && (!result.gpuMesh->chunkIndexResource || !result.gpuMesh->chunkIndexResource->get()
-			|| result.gpuMesh->chunkIndexBufferViews.size() != result.chunks.size()))
+			|| result.gpuMesh->chunkCount != result.chunks.size()))
 		{
 			LOG_ERROR("[Terrain] GPU chunk topology does not match the chunk metadata.");
 			return false;
