@@ -72,7 +72,7 @@ namespace Engine
 
 	bool cookTerrainChunks(const Heightmap& heightmap, const TerrainMeshSettings& mesh,
 		const TerrainChunkSettings& chunks, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
-		const std::atomic<bool>* cancelled)
+		const std::atomic<bool>* cancelled, const TerrainCollisionReuse* reuse)
 	{
 		const auto width = heightmap.width(), height = heightmap.height();
 		if (!validateTerrainMeshSettings(mesh) || !validateTerrainChunkSettings(chunks)
@@ -84,6 +84,15 @@ namespace Engine
 		}
 		const auto columns = (width - 2) / chunks.cellsPerChunk + 1;
 		const auto rows = (height - 2) / chunks.cellsPerChunk + 1;
+		if (reuse && (reuse->minX > reuse->maxX || reuse->minZ > reuse->maxZ
+			|| reuse->maxX >= width || reuse->maxZ >= height
+			|| reuse->assets.size() != static_cast<std::size_t>(columns) * rows
+			|| !std::ranges::all_of(reuse->assets, [](const auto& asset)
+				{ return asset && asset->getType() == PhysicsMeshType::Triangle; })))
+		{
+			LOG_ERROR("[TerrainCollider] Invalid collision reuse region or assets.");
+			return false;
+		}
 		std::vector<std::shared_ptr<const PhysicsMeshAsset>> replacement;
 		replacement.reserve(static_cast<std::size_t>(columns) * rows);
 		for (std::uint32_t row = 0; row < rows; ++row)
@@ -95,6 +104,12 @@ namespace Engine
 				const auto originZ = row * chunks.cellsPerChunk;
 				const auto cellsX = std::min(chunks.cellsPerChunk, width - 1 - originX);
 				const auto cellsZ = std::min(chunks.cellsPerChunk, height - 1 - originZ);
+				if (reuse && (reuse->maxX < originX || reuse->minX > originX + cellsX
+					|| reuse->maxZ < originZ || reuse->minZ > originZ + cellsZ))
+				{
+					replacement.push_back(reuse->assets[static_cast<std::size_t>(row) * columns + column]);
+					continue;
+				}
 				std::vector<Vector3> vertices;
 				vertices.reserve(static_cast<std::size_t>(cellsX + 1) * (cellsZ + 1));
 				for (std::uint32_t z = originZ; z <= originZ + cellsZ; ++z)
@@ -129,6 +144,12 @@ namespace Engine
 			|| !validateTerrainNoiseSettings(request.noise) || !validateTerrainErosionSettings(request.erosion)
 			|| !validateTerrainVegetation(request.vegetation, request.mesh))
 			return false;
+		if (request.collisionReuse && (!request.collision || request.source != TerrainBuildSource::Heightmap
+			|| request.applyErosion))
+		{
+			LOG_ERROR("[TerrainBuild] Collision reuse requires an unchanged-settings heightmap edit.");
+			return false;
+		}
 		if (request.gpuNoise && (request.source != TerrainBuildSource::Noise || !TerrainGpuNoise::instance().isAvailable()))
 		{
 			LOG_ERROR("[TerrainBuild] GPU noise requires a Noise request and an initialized available GPU backend.");
@@ -272,8 +293,9 @@ namespace Engine
 		if (request.collision)
 		{
 			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Collision);
-			if (prepared.gpuMesh
-				? !cookTerrainChunks(request.heightmap, request.mesh, request.chunks, prepared.collision, cancelled)
+			if (prepared.gpuMesh || request.collisionReuse
+				? !cookTerrainChunks(request.heightmap, request.mesh, request.chunks, prepared.collision, cancelled,
+					request.collisionReuse ? &*request.collisionReuse : nullptr)
 				: !cookTerrainChunks(prepared.model, prepared.collision, cancelled))
 				return false;
 		}

@@ -62,6 +62,17 @@ namespace Engine
 	/** @brief Returns the display name for a worker measurement. */
 	const char* terrainBuildMetricName(TerrainBuildMetric metric) noexcept;
 
+	/**
+	 * @brief Previously cooked collision and the inclusive sample rectangle changed since it was cooked.
+	 * @details Assets must correspond to the same grid, mesh transform and chunk settings, and samples
+	 * outside the rectangle must be unchanged. Shared border samples affect every adjoining chunk.
+	 */
+	struct TerrainCollisionReuse
+	{
+		std::uint32_t minX = 0, minZ = 0, maxX = 0, maxZ = 0;
+		std::vector<std::shared_ptr<const PhysicsMeshAsset>> assets;
+	};
+
 	/** @brief Value-only input. Builders never access components, managers, render resources or PhysX actors. */
 	struct TerrainBuildRequest
 	{
@@ -82,6 +93,8 @@ namespace Engine
 		std::uint32_t flatWidth = 65, flatHeight = 65;
 		float flatHeightValue = 0;
 		bool collision = false;
+		/** @brief Optional previous collision assets for a heightmap-only edit with unchanged settings. */
+		std::optional<TerrainCollisionReuse> collisionReuse;
 		/** @brief Retain the CPU render model for compatibility; GPU-backed components disable this. */
 		bool cpuModel = true;
 	};
@@ -118,12 +131,13 @@ namespace Engine
 	 * @param chunks Applied chunk settings.
 	 * @param assets Replaced only on success.
 	 * @param cancelled Optional cancellation flag.
+	 * @param reuse Optional prior collision and inclusive changed sample rectangle.
 	 * @return False on logged failure or cancellation.
 	 * @thread_safety Independent inputs and outputs may be cooked concurrently while PhysX is initialized.
 	 */
 	bool cookTerrainChunks(const Heightmap& heightmap, const TerrainMeshSettings& mesh,
 		const TerrainChunkSettings& chunks, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
-		const std::atomic<bool>* cancelled = nullptr);
+		const std::atomic<bool>* cancelled = nullptr, const TerrainCollisionReuse* reuse = nullptr);
 	/**
 	 * @brief Prepares terrain and cooked collision, without touching live scene objects or render resources.
 	 * @param request Independent input snapshot, including resolved material references.

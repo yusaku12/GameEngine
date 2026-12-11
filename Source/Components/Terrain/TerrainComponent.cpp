@@ -411,6 +411,26 @@ namespace Engine
 			m_sculptScratch.clear();
 			return true;
 		}
+		TerrainCollisionReuse reuse;
+		reuse.minX = m_heightmap.width();
+		reuse.minZ = m_heightmap.height();
+		for (std::uint32_t z = 0; z < m_heightmap.height(); ++z)
+			for (std::uint32_t x = 0; x < m_heightmap.width(); ++x)
+			{
+				const auto index = static_cast<std::size_t>(z) * m_heightmap.width() + x;
+				if (m_sculptStrokeSamples[index] == m_heightmap.samples()[index])
+					continue;
+				reuse.minX = std::min(reuse.minX, x);
+				reuse.minZ = std::min(reuse.minZ, z);
+				reuse.maxX = std::max(reuse.maxX, x);
+				reuse.maxZ = std::max(reuse.maxZ, z);
+			}
+		if (reuse.minX == m_heightmap.width())
+		{
+			m_sculptStrokeSamples.clear();
+			m_sculptScratch.clear();
+			return true;
+		}
 		Heightmap sculpted;
 		bool assigned = false;
 		try
@@ -428,7 +448,25 @@ namespace Engine
 		}
 		m_sculptStrokeSamples.clear();
 		m_sculptScratch.clear();
-		if (!requestTerrain(sculpted, m_settings))
+		bool queued = false;
+		try
+		{
+			auto request = makeBuildRequest();
+			request.heightmap = std::move(sculpted);
+			if (auto* object = getGameObject())
+				if (const auto* collider = object->getComponent<TerrainColliderComponent>();
+					collider && collider->m_sourceRevision == m_revision && !collider->m_assets.empty())
+				{
+					reuse.assets = collider->m_assets;
+					request.collisionReuse = std::move(reuse);
+				}
+			queued = queueBuild(std::move(request));
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot allocate the terrain rebuild request.");
+		}
+		if (!queued)
 		{
 			m_status = "Sculpt stroke failed; previous terrain preserved. See log.";
 			return false;

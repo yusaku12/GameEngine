@@ -556,6 +556,34 @@ namespace
 		if (!check(!cookTerrainChunks(heights, settings, request.chunks, actualCollision, &cancelled)
 			&& actualCollision == previous, "cancelled collision cooking must preserve prior assets"))
 			return false;
+		for (const auto point : { std::pair{ 16u, 16u }, std::pair{ 35u, 18u } })
+		{
+			auto edited = samples;
+			edited[static_cast<std::size_t>(point.second) * 37 + point.first] = 0.4321f;
+			Heightmap changedHeightmap;
+			TerrainCollisionReuse reuse{ point.first, point.second, point.first, point.second, previous };
+			std::vector<std::shared_ptr<const PhysicsMeshAsset>> partial, complete;
+			if (!changedHeightmap.assign(37, 19, edited)
+				|| !cookTerrainChunks(changedHeightmap, settings, request.chunks, partial, nullptr, &reuse)
+				|| !cookTerrainChunks(changedHeightmap, settings, request.chunks, complete))
+				return false;
+			for (std::size_t i = 0; i < partial.size(); ++i)
+			{
+				const auto column = static_cast<std::uint32_t>(i % 3);
+				const auto row = static_cast<std::uint32_t>(i / 3);
+				const bool affected = point.first >= column * 16 && point.first <= std::min(column * 16 + 16, 36u)
+					&& point.second >= row * 16 && point.second <= std::min(row * 16 + 16, 18u);
+				if (!check((partial[i] != previous[i]) == affected
+					&& std::ranges::equal(partial[i]->getCookedData(), complete[i]->getCookedData()),
+					"dirty collision must match full cooking and include shared chunk borders"))
+					return false;
+			}
+		}
+		TerrainCollisionReuse invalidReuse{ 0, 0, 37, 0, previous };
+		if (!check(!cookTerrainChunks(heights, settings, request.chunks, actualCollision, nullptr, &invalidReuse)
+			&& actualCollision == previous, "invalid collision reuse must preserve previous output"))
+			return false;
+		struct QueueScope { ~QueueScope() { TerrainGenerationQueue::instance().shutdown(); } } queue;
 		{
 			Scene scene({}, "Terrain collider test");
 			auto* object = scene.createGameObject();
@@ -582,6 +610,29 @@ namespace
 					&& collider->getChunkAssets().front() != original,
 					"terrain regeneration must replace active collider assets"))
 				return false;
+			const std::vector<std::shared_ptr<const PhysicsMeshAsset>> beforeStroke(
+				collider->getChunkAssets().begin(), collider->getChunkAssets().end());
+			component->setSculptModeEnabled(true);
+			if (!component->beginSculptStroke(-changed.sizeX * 0.5f + 2, -changed.sizeZ * 0.5f + 2)
+				|| !component->finishSculptStroke())
+				return false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			while (component->getGenerationStatus().pending() && std::chrono::steady_clock::now() < deadline)
+			{
+				TerrainGenerationQueue::instance().applyCompleted(
+					[](const ModelHandle, const std::shared_ptr<const TerrainGpuMeshData>& gpu) { return gpu != nullptr; });
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			std::vector<std::shared_ptr<const PhysicsMeshAsset>> rebuiltCollision;
+			if (!check(component->getGenerationStatus().stage == TerrainGenerationStage::Applied,
+				"sculpt stroke must complete before inspecting collision")
+				|| !cookTerrainChunks(component->getHeightmap(), changed, request.chunks, rebuiltCollision))
+				return false;
+			for (std::size_t i = 0; i < beforeStroke.size(); ++i)
+				if (!check((collider->getChunkAssets()[i] != beforeStroke[i]) == (i == 0)
+					&& std::ranges::equal(collider->getChunkAssets()[i]->getCookedData(),
+						rebuiltCollision[i]->getCookedData()), "sculpt must recook only affected collision chunks"))
+					return false;
 		}
 
 		TerrainComponent terrain;
@@ -610,7 +661,6 @@ namespace
 			"regeneration must invalidate the old lazy model and generate a new one"))
 			return false;
 
-		struct QueueScope { ~QueueScope() { TerrainGenerationQueue::instance().shutdown(); } } queue;
 		TerrainComponent asynchronous;
 		if (!asynchronous.requestTerrain(heights, settings))
 			return false;
