@@ -70,6 +70,58 @@ namespace Engine
 		return true;
 	}
 
+	bool cookTerrainChunks(const Heightmap& heightmap, const TerrainMeshSettings& mesh,
+		const TerrainChunkSettings& chunks, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
+		const std::atomic<bool>* cancelled)
+	{
+		const auto width = heightmap.width(), height = heightmap.height();
+		if (!validateTerrainMeshSettings(mesh) || !validateTerrainChunkSettings(chunks)
+			|| width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
+			|| heightmap.samples().size() != static_cast<std::size_t>(width) * height)
+		{
+			LOG_ERROR("[TerrainCollider] Invalid heightmap or terrain settings.");
+			return false;
+		}
+		const auto columns = (width - 2) / chunks.cellsPerChunk + 1;
+		const auto rows = (height - 2) / chunks.cellsPerChunk + 1;
+		std::vector<std::shared_ptr<const PhysicsMeshAsset>> replacement;
+		replacement.reserve(static_cast<std::size_t>(columns) * rows);
+		for (std::uint32_t row = 0; row < rows; ++row)
+			for (std::uint32_t column = 0; column < columns; ++column)
+			{
+				if (cancelled && cancelled->load(std::memory_order_acquire))
+					return false;
+				const auto originX = column * chunks.cellsPerChunk;
+				const auto originZ = row * chunks.cellsPerChunk;
+				const auto cellsX = std::min(chunks.cellsPerChunk, width - 1 - originX);
+				const auto cellsZ = std::min(chunks.cellsPerChunk, height - 1 - originZ);
+				std::vector<Vector3> vertices;
+				vertices.reserve(static_cast<std::size_t>(cellsX + 1) * (cellsZ + 1));
+				for (std::uint32_t z = originZ; z <= originZ + cellsZ; ++z)
+				{
+					if (cancelled && cancelled->load(std::memory_order_acquire))
+						return false;
+					for (std::uint32_t x = originX; x <= originX + cellsX; ++x)
+					{
+						const float u = static_cast<float>(x) / static_cast<float>(width - 1);
+						const float v = static_cast<float>(z) / static_cast<float>(height - 1);
+						const float y = mesh.heightOffset
+							+ heightmap.samples()[static_cast<std::size_t>(z) * width + x] * mesh.heightScale;
+						vertices.emplace_back((u - 0.5f) * mesh.sizeX, y, (v - 0.5f) * mesh.sizeZ);
+					}
+				}
+				std::vector<std::uint32_t> indices;
+				if (!buildTerrainGridIndices(cellsX + 1, cellsZ + 1, indices))
+					return false;
+				auto asset = PhysicsMeshAsset::cookTriangle(vertices, indices);
+				if (!asset)
+					return false;
+				replacement.push_back(std::move(asset));
+			}
+		assets = std::move(replacement);
+		return true;
+	}
+
 	bool validateTerrainBuildRequest(const TerrainBuildRequest& request)
 	{
 		if (!validateTerrainMeshSettings(request.mesh) || !validateTerrainMaterial(request.material)
@@ -176,15 +228,15 @@ namespace Engine
 				if (chainedGpuNoise)
 					meshBuilt = TerrainGpuMesh::instance().generateFromNoise(request.noise, request.mesh, request.material,
 						request.heightmap, prepared.model, prepared.gpuMesh, cancelled, stage,
-						metrics ? &metrics->gpu : nullptr);
+						metrics ? &metrics->gpu : nullptr, request.cpuModel);
 				else if (request.source == TerrainBuildSource::Flat && !request.applyErosion
 					&& TerrainGpuNoise::instance().isInitialized())
 					meshBuilt = TerrainGpuMesh::instance().generateFromFlat(request.heightmap, request.mesh, request.material,
-						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr);
+						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr, request.cpuModel);
 				else
 					meshBuilt = TerrainGpuMesh::instance().generate(request.heightmap, request.mesh, request.material,
 						prepared.model, prepared.gpuMesh, cancelled, stage, metrics ? &metrics->gpu : nullptr,
-						request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get()));
+						request.applyErosion ? nullptr : (gpuNoise ? gpuNoise.get() : request.gpuHeights.get()), request.cpuModel);
 				if (!meshBuilt)
 					return false;
 			}
@@ -208,7 +260,7 @@ namespace Engine
 			{
 				if (!TerrainGpuMesh::instance().generateChunks(prepared.model, *prepared.gpuMesh,
 					request.chunks, request.lod, prepared.chunks, *prepared.lod, cancelled,
-					metrics ? &metrics->gpu : nullptr))
+					metrics ? &metrics->gpu : nullptr, request.cpuModel))
 					return false;
 			}
 			else if (!partitionTerrainModel(prepared.model,
@@ -220,7 +272,9 @@ namespace Engine
 		if (request.collision)
 		{
 			ScopedBuildMetric timer(metrics, TerrainBuildMetric::Collision);
-			if (!cookTerrainChunks(prepared.model, prepared.collision, cancelled))
+			if (prepared.gpuMesh
+				? !cookTerrainChunks(request.heightmap, request.mesh, request.chunks, prepared.collision, cancelled)
+				: !cookTerrainChunks(prepared.model, prepared.collision, cancelled))
 				return false;
 		}
 		if (!enter(TerrainGenerationStage::Lod))

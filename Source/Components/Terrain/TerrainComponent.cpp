@@ -12,6 +12,7 @@
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Terrain\Serialization\TerrainMaterialSerialization.h"
 #include "Terrain\Generation\TerrainGpuMesh.h"
+#include <limits>
 #include <new>
 #include "Graphics\Texture\TextureManager.h"
 #include "Components\Physics\Collider\TerrainColliderComponent.h"
@@ -55,6 +56,37 @@ namespace Engine
 			ModelManager::instance().unload(m_model);
 		if (m_material.isValid())
 			MaterialManager::instance().unload(m_material);
+	}
+
+	ModelHandle TerrainComponent::getModel() const noexcept
+	{
+		if (m_model.isValid() || !m_gpuMesh)
+			return m_model;
+		try
+		{
+			ModelResource model;
+			std::shared_ptr<TerrainGpuMeshData> gpu;
+			std::vector<TerrainChunk> chunks;
+			TerrainLodSnapshot lod;
+			auto& backend = TerrainGpuMesh::instance();
+			if (!backend.generate(m_heightmap, m_settings, m_materialSettings, model, gpu,
+				nullptr, nullptr, nullptr, m_gpuHeights.get())
+				|| !gpu
+				|| !backend.generateChunks(model, *gpu, m_chunkSettings, m_lodSettings, chunks, lod))
+			{
+				LOG_ERROR("[Terrain] Cannot generate the requested compatibility model.");
+				return {};
+			}
+			m_model = ModelManager::instance().create(std::move(model));
+			if (!m_model.isValid())
+				LOG_ERROR("[Terrain] Cannot register the requested compatibility model.");
+			return m_model;
+		}
+		catch (const std::exception& exception)
+		{
+			LOG_ERROR("[Terrain] Cannot generate the requested compatibility model: {}.", exception.what());
+			return {};
+		}
 	}
 
 	bool TerrainComponent::setTerrain(const Heightmap& heightmap, const TerrainMeshSettings& settings)
@@ -126,6 +158,7 @@ namespace Engine
 		request.erosion = m_erosionSettings;
 		request.vegetation = m_vegetationSettings;
 		request.collision = getGameObject() && getGameObject()->hasComponent<TerrainColliderComponent>();
+		request.cpuModel = false;
 		return request;
 	}
 
@@ -443,11 +476,17 @@ namespace Engine
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
 		const bool useGpuMesh = result.gpuMesh != nullptr;
 		if (useGpuMesh && (!result.gpuMesh->chunkIndexResource || !result.gpuMesh->chunkIndexResource->get()
-			|| result.gpuMesh->chunkIndexBufferViews.size() != result.model.meshes.size()))
+			|| result.gpuMesh->chunkIndexBufferViews.size() != result.chunks.size()))
 		{
-			LOG_ERROR("[Terrain] GPU chunk topology does not match the CPU snapshot.");
+			LOG_ERROR("[Terrain] GPU chunk topology does not match the chunk metadata.");
 			return false;
 		}
+		if (m_revision == (std::numeric_limits<std::uint64_t>::max)())
+		{
+			LOG_ERROR("[Terrain] Terrain generation revision exhausted.");
+			return false;
+		}
+		const auto revision = m_revision + 1;
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)
 		{
@@ -499,11 +538,14 @@ namespace Engine
 			material.terrain = request.material;
 		}
 		PendingTerrainResources pending;
-		pending.model = ModelManager::instance().create(std::move(result.model));
-		if (!pending.model.isValid())
+		if (!useGpuMesh)
 		{
-			LOG_ERROR("[Terrain] Cannot register generated terrain model.");
-			return false;
+			pending.model = ModelManager::instance().create(std::move(result.model));
+			if (!pending.model.isValid())
+			{
+				LOG_ERROR("[Terrain] Cannot register generated terrain model.");
+				return false;
+			}
 		}
 		if (request.material.enabled)
 		{
@@ -529,7 +571,7 @@ namespace Engine
 		}
 		const ModelHandle previous = m_model;
 		const MaterialHandle previousMaterial = m_material;
-		if (collider && !collider->replaceAssets(std::move(result.collision), pending.model))
+		if (collider && !collider->replaceAssets(std::move(result.collision), revision))
 			return false;
 		m_heightmap = std::move(request.heightmap);
 		m_settings = request.mesh;
@@ -545,6 +587,7 @@ namespace Engine
 		m_vegetationSubmissions = std::move(vegetationSubmissions);
 		m_gpuHeights = result.gpuMesh ? result.gpuMesh->heights : nullptr;
 		m_gpuMesh = useGpuMesh ? std::move(result.gpuMesh) : nullptr;
+		m_revision = revision;
 		if (updateVegetation)
 			m_editVegetationSettings = std::move(editVegetation);
 		if (updateMesh)

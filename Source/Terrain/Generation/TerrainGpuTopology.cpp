@@ -63,7 +63,7 @@ namespace Engine
 	bool TerrainGpuMesh::generateChunks(ModelResource& model, TerrainGpuMeshData& gpu,
 		const TerrainChunkSettings& chunks, const TerrainLodSettings& lod,
 		std::vector<TerrainChunk>& metadata, TerrainLodSnapshot& snapshot,
-		const std::atomic<bool>* cancelled, TerrainGpuMetrics* metrics)
+		const std::atomic<bool>* cancelled, TerrainGpuMetrics* metrics, const bool cpuSnapshot)
 	{
 		const std::scoped_lock lock(m_mutex);
 		const auto stopped = [&] { return cancelled && cancelled->load(std::memory_order_acquire); };
@@ -80,8 +80,8 @@ namespace Engine
 		if (width < 2 || height < 2 || width > Heightmap::MAX_DIMENSION || height > Heightmap::MAX_DIMENSION
 			|| gpu.vertexCount != width * height || !gpu.resource || !gpu.resource->get()
 			|| gpu.resource->getDescription().Width < static_cast<std::uint64_t>(gpu.vertexCount) * sizeof(ModelVertex)
-			|| model.meshes.size() != 1 || model.meshes[0].vertices.size() != gpu.vertexCount
-			|| model.meshes[0].indices.size() != static_cast<std::size_t>(width - 1) * (height - 1) * 6)
+			|| (cpuSnapshot && (model.meshes.size() != 1 || model.meshes[0].vertices.size() != gpu.vertexCount
+				|| model.meshes[0].indices.size() != static_cast<std::size_t>(width - 1) * (height - 1) * 6)))
 		{
 			LOG_ERROR("[TerrainTopology] Expected a matching complete CPU/GPU terrain grid.");
 			return false;
@@ -107,7 +107,7 @@ namespace Engine
 		m_chunkOutput = std::make_shared<DX12Resource>();
 		if (!m_chunkMetadata->initialize(*m_device.Get(), { .description = topologyBuffer(metadataBytes) })
 			|| !m_chunkOutput->initialize(*m_device.Get(), { .description = topologyBuffer(indexBytes) })
-			|| !m_readback.initialize(*m_device.Get(), m_fence, metadataBytes + indexBytes))
+			|| !m_readback.initialize(*m_device.Get(), m_fence, metadataBytes + (cpuSnapshot ? indexBytes : 0)))
 			return false;
 
 		std::chrono::steady_clock::duration readbackTime{};
@@ -164,9 +164,12 @@ namespace Engine
 		if (!m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
 			return abortRecording();
 		native->CopyBufferRegion(m_readback.get(), 0, m_chunkMetadata->get(), 0, metadataBytes);
-		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
-			return abortRecording();
-		native->CopyBufferRegion(m_readback.get(), metadataBytes, m_chunkOutput->get(), 0, indexBytes);
+		if (cpuSnapshot)
+		{
+			if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COPY_SOURCE))
+				return abortRecording();
+			native->CopyBufferRegion(m_readback.get(), metadataBytes, m_chunkOutput->get(), 0, indexBytes);
+		}
 		if (!m_chunkOutput->transition(m_commands, D3D12_RESOURCE_STATE_COMMON)
 			|| !m_chunkMetadata->transition(m_commands, D3D12_RESOURCE_STATE_COMMON))
 			return abortRecording();
@@ -224,17 +227,23 @@ namespace Engine
 			LOG_ERROR("[TerrainTopology] GPU index count does not match the allocated buffer.");
 			return false;
 		}
-		std::vector<std::uint32_t> cpuIndices(total);
-		copyStart = std::chrono::steady_clock::now();
-		if (!m_readback.read(std::as_writable_bytes(std::span(cpuIndices)), metadataBytes))
-			return false;
-		readbackTime += std::chrono::steady_clock::now() - copyStart;
-		if (metrics)
+		std::vector<std::uint32_t> cpuIndices;
+		if (cpuSnapshot)
 		{
-			metrics->bytes += indexBytes;
-			++metrics->count;
-			metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackTime).count();
+			cpuIndices.resize(total);
+			copyStart = std::chrono::steady_clock::now();
+			if (!m_readback.read(std::as_writable_bytes(std::span(cpuIndices)), metadataBytes))
+				return false;
+			readbackTime += std::chrono::steady_clock::now() - copyStart;
+			if (metrics)
+			{
+				metrics->bytes += indexBytes;
+				++metrics->count;
+				metrics->milliseconds += std::chrono::duration<double, std::milli>(readbackTime).count();
+			}
 		}
+		if (!m_readback.finalize())
+			return false;
 		ModelResource replacement;
 		replacement.boundingBox = model.boundingBox;
 		replacement.boundingSphere = model.boundingSphere;
@@ -244,7 +253,8 @@ namespace Engine
 		lodSnapshot.settings = lod;
 		std::vector<TerrainChunk> chunkMetadata;
 		std::vector<D3D12_INDEX_BUFFER_VIEW> views;
-		replacement.meshes.reserve(count);
+		if (cpuSnapshot)
+			replacement.meshes.reserve(count);
 		chunkMetadata.reserve(count);
 		lodSnapshot.chunks.reserve(count);
 		views.reserve(count);
@@ -254,40 +264,45 @@ namespace Engine
 				return false;
 			const auto& chunk = cpuChunks[i];
 			MeshResource mesh;
-			mesh.name = "Terrain " + std::to_string(i % columns) + "," + std::to_string(i / columns);
 			mesh.boundingBox = makeAABB(chunk.minimum, chunk.maximum);
 			mesh.boundingBox.Extents = Vector3::Max(chunk.maximum - Vector3(mesh.boundingBox.Center),
 				Vector3(mesh.boundingBox.Center) - chunk.minimum);
 			mesh.boundingSphere = BoundingSphere(mesh.boundingBox.Center, Vector3(mesh.boundingBox.Extents).Length());
-			const auto stride = chunk.cellsX + 1;
-			mesh.vertices.reserve(static_cast<std::size_t>(stride) * (chunk.cellsZ + 1));
-			for (std::uint32_t z = 0; z <= chunk.cellsZ; ++z)
+			if (cpuSnapshot)
 			{
-				const auto first = model.meshes[0].vertices.begin() + static_cast<std::size_t>(chunk.z + z) * width + chunk.x;
-				mesh.vertices.insert(mesh.vertices.end(), first, first + stride);
-			}
-			mesh.indices.reserve(chunk.count);
-			for (const auto global : std::span(cpuIndices).subspan(chunk.offset, chunk.count))
-			{
-				if (global >= gpu.vertexCount || global % width < chunk.x || global % width > chunk.x + chunk.cellsX
-					|| global / width < chunk.z || global / width > chunk.z + chunk.cellsZ)
+				mesh.name = "Terrain " + std::to_string(i % columns) + "," + std::to_string(i / columns);
+				const auto stride = chunk.cellsX + 1;
+				mesh.vertices.reserve(static_cast<std::size_t>(stride) * (chunk.cellsZ + 1));
+				for (std::uint32_t z = 0; z <= chunk.cellsZ; ++z)
 				{
-					LOG_ERROR("[TerrainTopology] GPU index is outside its chunk.");
-					return false;
+					const auto first = model.meshes[0].vertices.begin() + static_cast<std::size_t>(chunk.z + z) * width + chunk.x;
+					mesh.vertices.insert(mesh.vertices.end(), first, first + stride);
 				}
-				mesh.indices.push_back((global / width - chunk.z) * stride + global % width - chunk.x);
+				mesh.indices.reserve(chunk.count);
+				for (const auto global : std::span(cpuIndices).subspan(chunk.offset, chunk.count))
+				{
+					if (global >= gpu.vertexCount || global % width < chunk.x || global % width > chunk.x + chunk.cellsX
+						|| global / width < chunk.z || global / width > chunk.z + chunk.cellsZ)
+					{
+						LOG_ERROR("[TerrainTopology] GPU index is outside its chunk.");
+						return false;
+					}
+					mesh.indices.push_back((global / width - chunk.z) * stride + global % width - chunk.x);
+				}
+				mesh.subMeshes.push_back({ .indexCount = chunk.levels[0].count });
+				node.meshIndices.push_back(i);
 			}
-			mesh.subMeshes.push_back({ .indexCount = chunk.levels[0].count });
 			chunkMetadata.push_back({ i % columns, i / columns, chunk.x, chunk.z, chunk.cellsX, chunk.cellsZ, i, mesh.boundingBox });
 			lodSnapshot.chunks.push_back({ chunk.levels, chunk.levelCount });
 			views.push_back({ m_chunkOutput->get()->GetGPUVirtualAddress() + static_cast<std::uint64_t>(chunk.offset) * 4,
 				chunk.count * 4, DXGI_FORMAT_R32_UINT });
-			node.meshIndices.push_back(i);
-			replacement.meshes.push_back(std::move(mesh));
+			if (cpuSnapshot)
+				replacement.meshes.push_back(std::move(mesh));
 		}
 		if (stopped())
 			return false;
-		replacement.nodes.push_back(std::move(node));
+		if (cpuSnapshot)
+			replacement.nodes.push_back(std::move(node));
 		model = std::move(replacement);
 		metadata = std::move(chunkMetadata);
 		snapshot = std::move(lodSnapshot);
@@ -297,6 +312,8 @@ namespace Engine
 			static_cast<UINT>(indexBytes), DXGI_FORMAT_R32_UINT };
 		gpu.chunkMetadataResource = m_chunkMetadata;
 		gpu.lodSettings = lod;
+		m_chunkOutput.reset();
+		m_chunkMetadata.reset();
 		return true;
 	}
 }

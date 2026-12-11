@@ -69,76 +69,85 @@ namespace Engine
 		/** @brief Reports whether the optional deterministic vegetation candidate pipeline is available. */
 		bool isVegetationAvailable() const noexcept { return m_vegetationAvailable.load(std::memory_order_acquire); }
 		/**
-		 * @brief Generates a GPU-resident grid and reads back a CPU model for collision and terrain processing.
+		 * @brief Generates a GPU-resident grid and optionally reads back a compatibility model.
 		 * @details GPU weights are authoritative, including narrow slope bands; the CPU snapshot retains them unchanged.
-		 * A compact 64-byte vertex snapshot is read back; UVs, skinning defaults and grid indices are reconstructed.
+		 * When requested, a 64-byte vertex snapshot is read back; UVs, skinning defaults and indices are reconstructed.
 		 * @param heights Canonical normalized height samples.
 		 * @param mesh Validated terrain dimensions and UV repeats.
 		 * @param material Validated automatic layer settings.
-		 * @param destination CPU model, replaced only on success.
+		 * @param destination CPU model, or bounds-only result when cpuSnapshot is false; replaced only on success.
 		 * @param gpuDestination GPU buffers, replaced only on success.
 		 * @param cancelled Optional cancellation flag; submitted work is drained before returning.
 		 * @param stage Optional progress sink.
 		 * @param metrics Optional accumulator for completed readbacks.
 		 * @param gpuSamples Optional retained GPU heights matching the snapshot and height transform.
+		 * @param cpuSnapshot Whether to read back the compatibility model.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generate(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination,
 			const std::atomic<bool>* cancelled = nullptr, std::atomic<TerrainGenerationStage>* stage = nullptr,
-			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuHeightData* gpuSamples = nullptr);
+			TerrainGpuMetrics* metrics = nullptr, const TerrainGpuHeightData* gpuSamples = nullptr,
+			bool cpuSnapshot = true);
 		/**
 		 * @brief Records noise and mesh generation on one compute queue before waiting for either readback.
 		 * @param noise Noise recipe.
 		 * @param mesh Terrain dimensions and height transform.
 		 * @param material Automatic layer settings.
 		 * @param heights CPU snapshot, replaced only on success.
-		 * @param destination CPU model, replaced only on success.
+		 * @param destination CPU model, or bounds-only result when cpuSnapshot is false; replaced only on success.
 		 * @param gpuDestination GPU buffers, replaced only on success.
 		 * @param cancelled Optional cancellation flag.
 		 * @param stage Optional progress sink.
 		 * @param metrics Optional accumulator for completed readbacks.
+		 * @param cpuSnapshot Whether to read back the compatibility model.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generateFromNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, Heightmap& heights, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
-			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr,
+			bool cpuSnapshot = true);
 		/**
 		 * @brief Generates a validated flat height grid and mesh on the compute queue.
 		 * @param heights Flat CPU snapshot retained for queries and precision validation.
 		 * @param mesh Terrain dimensions and height transform.
 		 * @param material Automatic layer settings.
-		 * @param destination CPU model, replaced only on success.
+		 * @param destination CPU model, or bounds-only result when cpuSnapshot is false; replaced only on success.
 		 * @param gpuDestination GPU buffers, replaced only on success.
 		 * @param cancelled Optional cancellation flag.
 		 * @param stage Optional progress sink.
 		 * @param metrics Optional accumulator for completed readbacks.
+		 * @param cpuSnapshot Whether to read back the compatibility model.
 		 * @return True on success, false on logged failure or cancellation.
 		 */
 		bool generateFromFlat(const Heightmap& heights, const TerrainMeshSettings& mesh,
 			const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled = nullptr,
-			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr);
+			std::atomic<TerrainGenerationStage>* stage = nullptr, TerrainGpuMetrics* metrics = nullptr,
+			bool cpuSnapshot = true);
 		/**
 		 * @brief Generates chunk bounds, crack-free LODs and global draw indices on GPU.
-		 * @details CPU chunk models mirror GPU topology for existing queries and PhysX.
+		 * @details When requested, CPU chunk models mirror GPU topology for compatibility APIs.
 		 * Outputs are replaced only after completed readback and validation.
-		 * @param model Complete generated grid, replaced by CPU chunk snapshots on success.
+		 * @param model Complete generated grid when cpuSnapshot is true, otherwise a bounds-only result.
+		 * Replaced by chunk snapshots or a bounds-only result, respectively.
 		 * @param gpu Matching unpublished GPU mesh, receives retained GPU index views.
 		 * @param chunks Validated chunk settings.
 		 * @param lod Validated LOD settings.
 		 * @param metadata Receives row-major chunk bounds and coordinates.
-		 * @param snapshot Receives LOD ranges matching CPU and GPU index buffers.
+		 * @param snapshot Receives LOD ranges matching the GPU index buffer and any requested CPU snapshot.
 		 * @param cancelled Optional cancellation flag.
 		 * @param metrics Optional readback metrics accumulator.
+		 * @param cpuSnapshot Whether to read back indices and build compatibility chunk meshes.
 		 * @return False on logged failure or cancellation.
 		 */
 		bool generateChunks(ModelResource& model, TerrainGpuMeshData& gpu,
 			const TerrainChunkSettings& chunks, const TerrainLodSettings& lod,
 			std::vector<TerrainChunk>& metadata, TerrainLodSnapshot& snapshot,
-			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr);
+			const std::atomic<bool>* cancelled = nullptr, TerrainGpuMetrics* metrics = nullptr,
+			bool cpuSnapshot = true);
 		/**
 		 * @brief Generates seeded surface candidates and height/slope filters them on the GPU.
 		 * @param heights Authoritative normalized terrain samples.
@@ -161,7 +170,7 @@ namespace Engine
 			const TerrainMeshSettings& settings, const TerrainMaterialSettings& material, ModelResource& destination,
 			std::shared_ptr<TerrainGpuMeshData>& gpuDestination, const std::atomic<bool>* cancelled,
 			std::atomic<TerrainGenerationStage>* stage, TerrainGpuMetrics* metrics,
-			const TerrainGpuHeightData* gpuSamples);
+			const TerrainGpuHeightData* gpuSamples, bool cpuSnapshot);
 		Microsoft::WRL::ComPtr<ID3D12Device> m_device;
 		DX12CommandQueue m_queue;
 		DX12Fence m_fence;

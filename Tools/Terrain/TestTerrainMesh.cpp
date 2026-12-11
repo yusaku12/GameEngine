@@ -17,6 +17,10 @@
 #include "Core\Scene\Scene.h"
 #include "Core\Profiling\FrameProfiler.h"
 #include "Core\Threading\JobSystem.h"
+#include "Components\Terrain\TerrainComponent.h"
+#include "Components\Physics\Collider\TerrainColliderComponent.h"
+#include "Physics\PhysicsMeshAsset.h"
+#include "Physics\PhysicsSystem.h"
 #include <d3d12sdklayers.h>
 #include <cstdio>
 
@@ -459,6 +463,189 @@ namespace
 			|| testSelection(device, chunks, lod, *gpu, width == 37 && height == 19 && chunkCells == 16);
 	}
 
+	bool testSnapshotFreeBuild(DX12Device& device)
+	{
+		Heightmap heights;
+		std::vector<float> samples(37u * 19u);
+		for (std::size_t i = 0; i < samples.size(); ++i)
+			samples[i] = static_cast<float>((i * 13) % 97) / 96.0f;
+		TerrainMeshSettings settings;
+		settings.sizeX = 123.456f;
+		settings.sizeZ = 87.654f;
+		settings.heightOffset = -3.25f;
+		if (!heights.assign(37, 19, samples))
+			return false;
+		TerrainBuildRequest request;
+		request.heightmap = heights;
+		request.mesh = settings;
+		request.chunks.cellsPerChunk = 16;
+		request.lod = { true, 4, 50.0f };
+		request.material.enabled = true;
+		request.material.layers[1].slopeBlend = 0;
+		request.cpuModel = false;
+		TerrainBuildResult result;
+		TerrainBuildMetrics metrics;
+		if (!buildTerrain(request, result, nullptr, nullptr, &metrics)
+			|| !check(result.gpuMesh && result.model.meshes.empty() && result.model.nodes.empty()
+				&& metrics.modelVertexBytes == 0 && metrics.modelIndexBytes == 0
+				&& metrics.gpu.count == 1 && metrics.gpu.bytes == result.chunks.size() * 104,
+				"GPU terrain build must read back only chunk metadata, not vertices or indices"))
+			return false;
+		if (!testSelection(device, result.chunks, *result.lod, *result.gpuMesh, false))
+			return false;
+		for (const auto source : { TerrainBuildSource::Flat, TerrainBuildSource::Noise })
+		{
+			TerrainBuildRequest generated;
+			generated.source = source;
+			generated.flatWidth = generated.noise.width = 37;
+			generated.flatHeight = generated.noise.height = 19;
+			generated.gpuNoise = source == TerrainBuildSource::Noise;
+			generated.chunks.cellsPerChunk = 16;
+			generated.cpuModel = false;
+			TerrainBuildResult generatedResult;
+			TerrainBuildMetrics generatedMetrics;
+			if (!buildTerrain(generated, generatedResult, nullptr, nullptr, &generatedMetrics)
+				|| !check(generatedResult.model.meshes.empty() && generatedMetrics.gpu.count == 2
+					&& generatedMetrics.gpu.bytes == samples.size() * 8 + generatedResult.chunks.size() * 104,
+					"generated heights must not trigger vertex or LOD index readback"))
+				return false;
+		}
+		std::weak_ptr<DX12Resource> retiredVertices, retiredIndices;
+		std::weak_ptr<const DX12Resource> retiredMetadata;
+		{
+			TerrainBuildResult temporary;
+			if (!buildTerrain(request, temporary))
+				return false;
+			retiredVertices = temporary.gpuMesh->resource;
+			retiredIndices = temporary.gpuMesh->chunkIndexResource;
+			retiredMetadata = temporary.gpuMesh->chunkMetadataResource;
+		}
+		if (!check(retiredVertices.expired() && retiredIndices.expired() && retiredMetadata.expired(),
+			"completed terrain backend must not retain unreferenced GPU geometry"))
+			return false;
+
+		request.cpuModel = true;
+		TerrainBuildResult reference;
+		if (!buildTerrain(request, reference))
+			return false;
+		std::vector<std::byte> actual(result.gpuMesh->resource->getDescription().Width);
+		std::vector<std::byte> expected(actual.size());
+		std::vector<std::byte> actualIndices(result.gpuMesh->chunkIndexResource->getDescription().Width);
+		std::vector<std::byte> expectedIndices(actualIndices.size());
+		if (!readBuffer(device, *result.gpuMesh->resource->get(), D3D12_RESOURCE_STATE_COMMON, actual)
+			|| !readBuffer(device, *reference.gpuMesh->resource->get(), D3D12_RESOURCE_STATE_COMMON, expected)
+			|| !readBuffer(device, *result.gpuMesh->chunkIndexResource->get(), D3D12_RESOURCE_STATE_COMMON, actualIndices)
+			|| !readBuffer(device, *reference.gpuMesh->chunkIndexResource->get(), D3D12_RESOURCE_STATE_COMMON, expectedIndices)
+			|| !check(actual == expected && actualIndices == expectedIndices,
+				"snapshot-free GPU geometry must match the compatibility path"))
+			return false;
+		if (!PhysicsSystem::instance().initialize())
+			return false;
+		struct PhysicsScope { ~PhysicsScope() { PhysicsSystem::instance().shutdown(); } } physics;
+		std::vector<std::shared_ptr<const PhysicsMeshAsset>> expectedCollision, actualCollision;
+		if (!cookTerrainChunks(reference.model, expectedCollision)
+			|| !cookTerrainChunks(heights, settings, request.chunks, actualCollision)
+			|| !check(expectedCollision.size() == actualCollision.size(), "heightmap collision chunk count"))
+			return false;
+		for (std::size_t i = 0; i < actualCollision.size(); ++i)
+			if (!check(std::ranges::equal(expectedCollision[i]->getCookedData(), actualCollision[i]->getCookedData()),
+				"heightmap collision must match compatibility model collision"))
+				return false;
+		std::atomic<bool> cancelled{ true };
+		const auto previous = actualCollision;
+		if (!check(!cookTerrainChunks(heights, settings, request.chunks, actualCollision, &cancelled)
+			&& actualCollision == previous, "cancelled collision cooking must preserve prior assets"))
+			return false;
+		{
+			Scene scene({}, "Terrain collider test");
+			auto* object = scene.createGameObject();
+			auto* component = object ? object->addComponent<TerrainComponent>() : nullptr;
+			if (!component || !component->setChunkSettings(request.chunks) || !component->setTerrain(heights, settings))
+				return false;
+			auto* collider = object->addComponent<TerrainColliderComponent>();
+			if (!collider)
+				return false;
+			scene.update(0.0f);
+			if (!check(collider->getChunkAssets().size() == expectedCollision.size(),
+				"adding a collider after GPU terrain generation must cook all chunks"))
+				return false;
+			const auto original = collider->getChunkAssets().front();
+			collider->setEnabled(false);
+			collider->setEnabled(true);
+			if (!check(collider->getChunkAssets().front() == original,
+				"reenabling an unchanged terrain collider must reuse cooked assets"))
+				return false;
+			auto changed = settings;
+			changed.heightOffset += 1;
+			if (!component->setTerrain(heights, changed)
+				|| !check(collider->getChunkAssets().size() == expectedCollision.size()
+					&& collider->getChunkAssets().front() != original,
+					"terrain regeneration must replace active collider assets"))
+				return false;
+		}
+
+		TerrainComponent terrain;
+		if (!terrain.setChunkSettings(request.chunks) || !terrain.setLodSettings(request.lod)
+			|| !terrain.setMaterialSettings(request.material)
+			|| !terrain.setTerrain(heights, settings))
+			return false;
+		const auto handle = terrain.getModel();
+		const auto cached = ModelManager::instance().get(handle);
+		if (!check(handle.isValid() && terrain.getModel() == handle && cached
+			&& cached->meshes.size() == reference.model.meshes.size(),
+			"compatibility model must be created once on demand"))
+			return false;
+		for (std::size_t i = 0; i < cached->meshes.size(); ++i)
+			if (!check(cached->meshes[i].indices == reference.model.meshes[i].indices
+				&& cached->meshes[i].vertices.size() == reference.model.meshes[i].vertices.size()
+				&& std::memcmp(cached->meshes[i].vertices.data(), reference.model.meshes[i].vertices.data(),
+					cached->meshes[i].vertices.size() * sizeof(ModelVertex)) == 0,
+				"lazy compatibility model must retain exact GPU vertices and LOD indices"))
+				return false;
+		settings.heightOffset += 1;
+		if (!terrain.setTerrain(heights, settings))
+			return false;
+		const auto next = terrain.getModel();
+		if (!check(next.isValid() && next != handle && !ModelManager::instance().get(handle),
+			"regeneration must invalidate the old lazy model and generate a new one"))
+			return false;
+
+		struct QueueScope { ~QueueScope() { TerrainGenerationQueue::instance().shutdown(); } } queue;
+		TerrainComponent asynchronous;
+		if (!asynchronous.requestTerrain(heights, settings))
+			return false;
+		bool prepared = false;
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		while (asynchronous.getGenerationStatus().pending() && std::chrono::steady_clock::now() < deadline)
+		{
+			TerrainGenerationQueue::instance().applyCompleted(
+				[&](const ModelHandle model, const std::shared_ptr<const TerrainGpuMeshData>& gpu)
+				{
+					prepared = !model.isValid() && gpu != nullptr;
+					return prepared;
+				});
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		const auto status = asynchronous.getGenerationStatus();
+		return check(status.stage == TerrainGenerationStage::Applied && prepared && status.buildMetrics
+			&& status.buildMetrics->gpu.count == 1 && status.buildMetrics->modelVertexBytes == 0
+			&& status.buildMetrics->modelIndexBytes == 0,
+			"background terrain must publish without CPU geometry and preserve frame-barrier preparation");
+	}
+
+	bool testHeadlessBuild()
+	{
+		TerrainBuildRequest request;
+		request.cpuModel = false;
+		if (!request.heightmap.createFlat(5, 7, 0.25f))
+			return false;
+		TerrainBuildResult result;
+		return check(buildTerrain(std::move(request), result) && !result.gpuMesh
+			&& !result.model.meshes.empty() && !result.model.meshes.front().vertices.empty()
+			&& !result.model.meshes.front().indices.empty(),
+			"headless terrain must retain its CPU rendering model");
+	}
+
 	bool validationMessages(ID3D12InfoQueue& info)
 	{
 		bool success = true;
@@ -504,6 +691,7 @@ namespace
 		request.mesh.heightScale = 8;
 		request.chunks.cellsPerChunk = 16;
 		request.lod = { true, 4, 7.3f };
+		request.cpuModel = false;
 		TerrainBuildResult built;
 		if (!buildTerrain(std::move(request), built))
 			return false;
@@ -527,7 +715,15 @@ namespace
 			|| FAILED(device.As(&info)))
 			return false;
 		info->ClearStoredMessages();
-		const auto modelSnapshot = std::make_shared<ModelResource>(std::move(built.model));
+		auto compatibility = built.applied;
+		compatibility.source = TerrainBuildSource::Heightmap;
+		compatibility.gpuNoise = false;
+		compatibility.gpuHeights = built.gpuMesh->heights;
+		compatibility.cpuModel = true;
+		TerrainBuildResult compatibilityResult;
+		if (!buildTerrain(std::move(compatibility), compatibilityResult))
+			return false;
+		const auto modelSnapshot = std::make_shared<ModelResource>(std::move(compatibilityResult.model));
 		const auto cpuModel = ModelManager::instance().create(*modelSnapshot);
 		Heightmap flat;
 		ModelResource occluder;
@@ -715,6 +911,8 @@ namespace
 
 	bool runTests(DX12Device& device)
 	{
+		if (!testSnapshotFreeBuild(device))
+			return false;
 		for (const auto dimensions : { std::pair{ 2u, 2u }, { 3u, 7u }, { 4u, 4u }, { 4u, 5u },
 			{ 5u, 5u }, { 6u, 7u }, { 17u, 17u }, { 18u, 35u },
 			{ 33u, 33u }, { 37u, 19u }, { 66u, 50u }, { 129u, 70u }, { 1025u, 1025u } })
@@ -888,6 +1086,8 @@ int main()
 	bool success = runTests(device);
 	success = TerrainGpuMesh::instance().shutdown() && success;
 	success = TerrainGpuNoise::instance().shutdown() && success;
+	if (success)
+		success = testHeadlessBuild();
 	success = validationMessages(*info.Get()) && success;
 	info.Reset();
 	device.finalize();

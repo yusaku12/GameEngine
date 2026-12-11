@@ -4,10 +4,6 @@
 #include "Physics\PhysicsWorld.h"
 #include "Components\Terrain\TerrainComponent.h"
 #include "Core\GameObject\GameObject.h"
-#include "Assets\Model\Resource\ModelResource.h"
-#include "Assets\Model\ModelManager.h"
-#include "Terrain\Geometry\TerrainMeshBuilder.h"
-#include "Terrain\Geometry\TerrainChunks.h"
 #include "Terrain\Generation\TerrainBuild.h"
 #include <imgui.h>
 #include "Core\Logging\Logger.h"
@@ -17,7 +13,7 @@
 namespace Engine
 {
 	bool TerrainColliderComponent::replaceAssets(std::vector<std::shared_ptr<const PhysicsMeshAsset>> assets,
-		const ModelHandle source) noexcept
+		const std::uint64_t revision) noexcept
 	{
 		if (assets.empty() || !std::ranges::all_of(assets, [](const auto& asset)
 			{ return asset && asset->getType() == PhysicsMeshType::Triangle; }))
@@ -36,7 +32,7 @@ namespace Engine
 				return false;
 			}
 		}
-		m_sourceModel = source;
+		m_sourceRevision = revision;
 		return true;
 	}
 
@@ -50,15 +46,8 @@ namespace Engine
 			return false;
 		}
 		std::vector<std::shared_ptr<const PhysicsMeshAsset>> assets;
-		if (const auto model = ModelManager::instance().get(terrain->getModel()))
-			return cookTerrainChunks(*model, assets) && replaceAssets(std::move(assets), terrain->getModel());
-		ModelResource model;
-		std::vector<TerrainChunk> chunks;
-		if (!buildTerrainModel(terrain->getHeightmap(), terrain->getSettings(), model)
-			|| !partitionTerrainModel(model, terrain->getHeightmap().width(), terrain->getHeightmap().height(),
-				terrain->getChunkSettings(), chunks))
-			return false;
-		return cookTerrainChunks(model, assets) && replaceAssets(std::move(assets), terrain->getModel());
+		return cookTerrainChunks(terrain->getHeightmap(), terrain->getSettings(), terrain->getChunkSettings(), assets)
+			&& replaceAssets(std::move(assets), terrain->m_revision);
 	}
 
 	PhysicsShapeGeometry TerrainColliderComponent::getGeometry(const Vector3& scale) const noexcept
@@ -84,7 +73,7 @@ namespace Engine
 		}
 		// Deserialize/clone may add the collider before restoring the Terrain; defer cooking until activation.
 		const auto* terrain = getGameObject()->getComponent<TerrainComponent>();
-		if ((m_assets.empty() || !m_sourceModel.isValid() || m_sourceModel != terrain->getModel()) && !generateAsset())
+		if ((m_assets.empty() || m_sourceRevision != terrain->m_revision) && !generateAsset())
 			return;
 		auto* world = PhysicsSystem::instance().getWorld();
 		m_active = world && world->createCollider(*this);
@@ -119,7 +108,7 @@ namespace Engine
 	{
 		onDisable();
 		m_assets.clear();
-		m_sourceModel = {};
+		m_sourceRevision = 0;
 	}
 
 	void TerrainColliderComponent::onImGui()

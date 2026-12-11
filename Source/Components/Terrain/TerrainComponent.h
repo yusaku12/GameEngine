@@ -174,8 +174,13 @@ namespace Engine
 		bool isSculptStrokeActive() const noexcept { return m_sculptStrokeActive; }
 		/** @brief Gets immutable index ranges matching getModel(), or null before generation. */
 		const std::shared_ptr<const TerrainLodSnapshot>& getLodSnapshot() const noexcept { return m_lodSnapshot; }
-		/** @brief Gets the generated model handle, invalid before first generation. Do not unload it externally. */
-		ModelHandle getModel() const noexcept { return m_model; }
+		/**
+		 * @brief Gets the compatibility model, constructing it on demand for GPU terrain.
+		 * @return Cached model handle, or an invalid handle before generation or on logged failure.
+		 * @details This may synchronously regenerate and read back GPU geometry. Do not unload it externally.
+		 * @thread_safety Main/game thread only.
+		 */
+		ModelHandle getModel() const noexcept;
 		/** @brief Sets shadow participation. */
 		void setCastShadows(bool value) noexcept { m_castShadows = value; }
 		/** @brief Gets shadow participation. */
@@ -205,6 +210,7 @@ namespace Engine
 
 	private:
 		friend class GameObjectManager;
+		friend class TerrainColliderComponent;
 		struct DraftSettings
 		{
 			TerrainMeshSettings mesh;
@@ -258,7 +264,8 @@ namespace Engine
 		Vector2 m_sculptLastPoint = Vector2::Zero;
 		float m_sculptFlattenTarget = 0.0f;
 		float m_sculptDistanceSinceStamp = 0.0f;
-		ModelHandle m_model;
+		mutable ModelHandle m_model;
+		std::uint64_t m_revision = 0;
 		MaterialHandle m_material;
 		std::uint32_t m_objectID = 0;
 		bool m_castShadows = true;

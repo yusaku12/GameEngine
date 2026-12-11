@@ -11,7 +11,10 @@
 
 namespace Engine
 {
-	/** @brief Prepares a registered terrain model for rendering at a frame barrier. */
+	/**
+	 * @brief Prepares GPU terrain or a registered CPU model for rendering at a frame barrier.
+	 * @details The model handle may be invalid when the GPU terrain argument is present.
+	 */
 	using TerrainModelPreparer = std::function<bool(ModelHandle, const std::shared_ptr<const TerrainGpuMeshData>&)>;
 
 	/** @brief Gets the UI name of a generation stage. */

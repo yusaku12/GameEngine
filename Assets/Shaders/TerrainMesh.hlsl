@@ -21,6 +21,7 @@ cbuffer Recipe : register(b0)
     uint height;
     uint materialEnabled;
     uint layerCount;
+    uint snapshotEnabled;
 };
 
 StructuredBuffer<Sample> samples : register(t0);
@@ -113,12 +114,15 @@ void csMain(uint3 id : SV_DispatchThreadID)
     output.Store2(vertexOffset + 72, uint2(0, 0));
     output.Store4(vertexOffset + 80, uint4(0, 0, 0, 0));
 
-    uint snapshotOffset = (z * width + x) * 64;
-    snapshot.Store3(snapshotOffset, asuint(position(x, z)));
-    snapshot.Store3(snapshotOffset + 12, asuint(normal));
-    snapshot.Store3(snapshotOffset + 24, asuint(tangent));
-    snapshot.Store3(snapshotOffset + 36, asuint(bitangent));
-    snapshot.Store4(snapshotOffset + 48, asuint(weights));
+    if (snapshotEnabled != 0)
+    {
+        uint snapshotOffset = (z * width + x) * 64;
+        snapshot.Store3(snapshotOffset, asuint(position(x, z)));
+        snapshot.Store3(snapshotOffset + 12, asuint(normal));
+        snapshot.Store3(snapshotOffset + 24, asuint(tangent));
+        snapshot.Store3(snapshotOffset + 36, asuint(bitangent));
+        snapshot.Store4(snapshotOffset + 48, asuint(weights));
+    }
 
     if (x + 1 < width && z + 1 < height)
     {

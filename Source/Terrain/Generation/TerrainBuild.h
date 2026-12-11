@@ -82,12 +82,15 @@ namespace Engine
 		std::uint32_t flatWidth = 65, flatHeight = 65;
 		float flatHeightValue = 0;
 		bool collision = false;
+		/** @brief Retain the CPU render model for compatibility; GPU-backed components disable this. */
+		bool cpuModel = true;
 	};
 
-	/** @brief Prepared CPU result; live resources are replaced separately at a frame barrier. */
+	/** @brief Prepared result; live resources are replaced separately at a frame barrier. */
 	struct TerrainBuildResult
 	{
 		TerrainBuildRequest applied;
+		/** @brief Compatibility model, or bounds only when GPU-backed and cpuModel was disabled. */
 		ModelResource model;
 		std::vector<TerrainChunk> chunks;
 		std::shared_ptr<TerrainLodSnapshot> lod;
@@ -107,6 +110,19 @@ namespace Engine
 	 * @thread_safety Independent model/asset pairs may be cooked concurrently while PhysX is initialized.
 	 */
 	bool cookTerrainChunks(const ModelResource& model, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
+		const std::atomic<bool>* cancelled = nullptr);
+	/**
+	 * @brief Cooks full-resolution chunk triangles directly from a heightmap without a CPU render model.
+	 * @param heightmap Applied normalized height samples.
+	 * @param mesh Applied terrain dimensions and height transform.
+	 * @param chunks Applied chunk settings.
+	 * @param assets Replaced only on success.
+	 * @param cancelled Optional cancellation flag.
+	 * @return False on logged failure or cancellation.
+	 * @thread_safety Independent inputs and outputs may be cooked concurrently while PhysX is initialized.
+	 */
+	bool cookTerrainChunks(const Heightmap& heightmap, const TerrainMeshSettings& mesh,
+		const TerrainChunkSettings& chunks, std::vector<std::shared_ptr<const PhysicsMeshAsset>>& assets,
 		const std::atomic<bool>* cancelled = nullptr);
 	/**
 	 * @brief Prepares terrain and cooked collision, without touching live scene objects or render resources.
