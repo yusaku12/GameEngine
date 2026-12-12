@@ -8,6 +8,15 @@ struct ObjectConstants
 };
 
 StructuredBuffer<ObjectConstants> objectInstances : register(t5);
+struct VegetationTransform
+{
+    row_major float4x4 matrix;
+};
+StructuredBuffer<VegetationTransform> vegetationInstances : register(t22);
+cbuffer VegetationNode : register(b8)
+{
+    row_major float4x4 vegetationNodeMatrix;
+};
 
 static const uint MAX_SKINNING_BONES = 256;
 
@@ -20,7 +29,7 @@ cbuffer SkinningConstants : register(b1)
 
 cbuffer CachedSkinningConstants : register(b5)
 {
-    uint useCachedSkinning;
+    uint vertexOptions;
 };
 
 cbuffer MaterialTextureIndices : register(b7)
@@ -199,14 +208,22 @@ void skinVertex(uint4 indices, float4 weights, inout float4 position, inout floa
 
 PixelInput vsMain(VertexInput input, uint instanceID : SV_InstanceID)
 {
-    const ObjectConstants object = objectInstances[instanceID];
+    const bool gpuVegetation = (vertexOptions & 2) != 0;
+    ObjectConstants object = objectInstances[gpuVegetation ? 0 : instanceID];
+    if (gpuVegetation)
+    {
+        const row_major float4x4 local = mul(vegetationNodeMatrix, vegetationInstances[instanceID].matrix);
+        object.worldViewProjection = mul(local, object.worldViewProjection);
+        object.previousWorldViewProjection = mul(local, object.previousWorldViewProjection);
+        object.worldMatrix = mul(local, object.worldMatrix);
+    }
     PixelInput output;
     float4 localPosition = float4(input.position, 1.0f);
     float4 previousLocalPosition = localPosition;
     float3 localNormal = input.normal;
     float3 localTangent = input.tangent;
     float3 localBitangent = input.bitangent;
-    if (useCachedSkinning != 0)
+    if ((vertexOptions & 1) != 0)
     {
         localPosition.w = input.cachedPositionW;
         previousLocalPosition = input.cachedPreviousPosition;

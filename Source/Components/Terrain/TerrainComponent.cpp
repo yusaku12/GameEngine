@@ -4,6 +4,7 @@
 #include "Assets\Model\ModelManager.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
+#include "Core\Profiling\FrameProfiler.h"
 #include "Core\Scene\SceneManager.h"
 #include "Core\Serialization\SerializationVersions.h"
 #include "Core\System\Dialog.h"
@@ -12,6 +13,7 @@
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Terrain\Serialization\TerrainMaterialSerialization.h"
 #include "Terrain\Generation\TerrainGpuMesh.h"
+#include <limits>
 #include <new>
 #include "Graphics\Texture\TextureManager.h"
 #include "Components\Physics\Collider\TerrainColliderComponent.h"
@@ -30,12 +32,9 @@ namespace Engine
 
 		struct PendingTerrainResources
 		{
-			ModelHandle model;
 			MaterialHandle material;
 			~PendingTerrainResources()
 			{
-				if (model.isValid())
-					ModelManager::instance().unload(model);
 				if (material.isValid())
 					MaterialManager::instance().unload(material);
 			}
@@ -51,10 +50,160 @@ namespace Engine
 	TerrainComponent::~TerrainComponent()
 	{
 		cancelGeneration();
+		cancelHeightSnapshot();
 		if (m_model.isValid())
 			ModelManager::instance().unload(m_model);
 		if (m_material.isValid())
 			MaterialManager::instance().unload(m_material);
+	}
+
+	void TerrainComponent::cancelHeightSnapshot() const noexcept
+	{
+		if (m_heightGeneration)
+			m_heightGeneration->cancel();
+	}
+
+	TerrainGenerationStatus TerrainComponent::getHeightSnapshotStatus() const noexcept
+	{
+		return m_heightGeneration ? m_heightGeneration->status() : TerrainGenerationStatus{};
+	}
+
+	bool TerrainComponent::requestHeightSnapshot() const noexcept
+	{
+		try
+		{
+			if (!m_gpuHeights)
+			{
+				m_cpuSnapshot = std::make_shared<TerrainHeightSnapshot>(m_heightmap, m_settings, m_revision);
+				return true;
+			}
+			TerrainBuildRequest request;
+			request.gpuHeights = m_gpuHeights;
+			request.mesh = m_settings;
+			request.heightSnapshotOnly = true;
+			request.snapshotRevision = m_revision;
+			const auto revision = m_revision;
+			auto task = TerrainGenerationQueue::instance().submit(std::move(request),
+				[this, revision](TerrainBuildResult&& result)
+				{
+					if (m_revision != revision || !result.heightSnapshot)
+					{
+						LOG_WARNING("[Terrain] Discarding obsolete CPU height snapshot revision {}.", revision);
+						return false;
+					}
+					m_cpuSnapshot = std::move(result.heightSnapshot);
+					return true;
+				});
+			if (!task)
+				return false;
+			cancelHeightSnapshot();
+			m_heightGeneration = std::move(task);
+			m_heightRequestedRevision = revision;
+			LOG_INFO("[Terrain] CPU height snapshot queued for revision {}.", revision);
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			LOG_ERROR("[Terrain] Cannot queue CPU height snapshot: {}.", exception.what());
+			return false;
+		}
+	}
+
+	bool TerrainComponent::ensureCpuHeightSnapshot(const bool wait) const noexcept
+	{
+		if (m_cpuSnapshot && m_cpuSnapshot->revision == m_revision)
+			return true;
+		if (!m_heightGeneration || m_heightRequestedRevision != m_revision
+			|| m_heightGeneration->status().stage == TerrainGenerationStage::Cancelled)
+			if (!requestHeightSnapshot())
+				return false;
+		if (!m_gpuHeights)
+			return m_cpuSnapshot && m_cpuSnapshot->revision == m_revision;
+		const auto snapshot = m_heightGeneration->heightSnapshot(wait);
+		if (snapshot && snapshot->revision == m_revision)
+			m_cpuSnapshot = snapshot;
+		if (wait && (!m_cpuSnapshot || m_cpuSnapshot->revision != m_revision))
+			LOG_ERROR("[Terrain] CPU height snapshot failed for revision {}.", m_revision);
+		return m_cpuSnapshot && m_cpuSnapshot->revision == m_revision;
+	}
+
+	std::shared_ptr<const TerrainHeightSnapshot> TerrainComponent::getHeightSnapshot() const noexcept
+	{
+		ensureCpuHeightSnapshot(false);
+		return m_cpuSnapshot;
+	}
+
+	const Heightmap* TerrainComponent::getHeightmap() const noexcept
+	{
+		const auto snapshot = getHeightSnapshot();
+		return snapshot ? &snapshot->heightmap : nullptr;
+	}
+
+	ModelHandle TerrainComponent::getModel() const noexcept
+	{
+		if (m_model.isValid() || !m_gpuMesh)
+			return m_model;
+		try
+		{
+			if (!ensureCpuHeightSnapshot(true))
+				return {};
+			ModelResource model;
+			std::shared_ptr<TerrainGpuMeshData> gpu;
+			std::vector<TerrainChunk> chunks;
+			TerrainLodSnapshot lod;
+			auto& backend = TerrainGpuMesh::instance();
+			if (!backend.generate(m_cpuSnapshot->heightmap, m_settings, m_materialSettings, model, gpu)
+				|| !gpu
+				|| !backend.generateChunks(model, *gpu, m_chunkSettings, m_lodSettings, chunks, lod))
+			{
+				LOG_ERROR("[Terrain] Cannot generate the requested compatibility model.");
+				return {};
+			}
+			m_model = ModelManager::instance().create(std::move(model));
+			if (!m_model.isValid())
+				LOG_ERROR("[Terrain] Cannot register the requested compatibility model.");
+			return m_model;
+		}
+		catch (const std::exception& exception)
+		{
+			LOG_ERROR("[Terrain] Cannot generate the requested compatibility model: {}.", exception.what());
+			return {};
+		}
+	}
+
+	bool TerrainComponent::ensureCpuTopology() const noexcept
+	{
+		if (!m_gpuMesh || m_lodSnapshot)
+			return true;
+		try
+		{
+			std::vector<TerrainChunk> chunks;
+			auto lod = std::make_shared<TerrainLodSnapshot>();
+			if (!TerrainGpuMesh::instance().readChunkMetadata(*m_gpuMesh, m_chunkSettings, chunks, *lod))
+			{
+				LOG_ERROR("[Terrain] Cannot read the requested compatibility topology.");
+				return false;
+			}
+			m_chunks = std::move(chunks);
+			m_lodSnapshot = std::move(lod);
+			return true;
+		}
+		catch (const std::exception& exception)
+		{
+			LOG_ERROR("[Terrain] Cannot create the requested compatibility topology: {}.", exception.what());
+			return false;
+		}
+	}
+
+	std::span<const TerrainChunk> TerrainComponent::getChunks() const noexcept
+	{
+		return ensureCpuTopology() ? std::span<const TerrainChunk>(m_chunks) : std::span<const TerrainChunk>{};
+	}
+
+	const std::shared_ptr<const TerrainLodSnapshot>& TerrainComponent::getLodSnapshot() const noexcept
+	{
+		ensureCpuTopology();
+		return m_lodSnapshot;
 	}
 
 	bool TerrainComponent::setTerrain(const Heightmap& heightmap, const TerrainMeshSettings& settings)
@@ -82,10 +231,21 @@ namespace Engine
 		return rebuild(m_heightmap, m_settings, m_materialSettings, m_chunkSettings, m_lodSettings, settings);
 	}
 
+	const TerrainVegetationPlacement& TerrainComponent::getVegetationPlacement() const
+	{
+		bool requiresSnapshot = false;
+		for (std::size_t index = 0; index < m_gpuVegetationPlacement.size(); ++index)
+			requiresSnapshot = requiresSnapshot || (m_gpuVegetationPlacement[index] && !m_vegetationPlacement[index]);
+		if (requiresSnapshot && !TerrainGpuMesh::instance().readVegetationSnapshot(m_gpuVegetationPlacement, m_vegetationPlacement))
+			LOG_ERROR("[TerrainVegetation] Cannot obtain explicit CPU placement snapshot; cache unchanged.");
+		return m_vegetationPlacement;
+	}
+
 	bool TerrainComponent::requestVegetation(const TerrainVegetationSettings& settings)
 	{
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		request.gpuHeights = m_gpuHeights;
 		request.vegetation = settings;
 		return queueBuild(std::move(request));
 	}
@@ -97,6 +257,8 @@ namespace Engine
 		cancelSculptStroke();
 		auto request = makeBuildRequest();
 		request.heightmap = heightmap;
+		if (&heightmap == &m_heightmap)
+			request.gpuHeights = m_gpuHeights;
 		request.mesh = settings;
 		request.material = surface;
 		request.chunks = chunkSettings;
@@ -154,16 +316,6 @@ namespace Engine
 		return queueBuild(std::move(request));
 	}
 
-	bool TerrainComponent::requestGpuNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh)
-	{
-		auto request = makeBuildRequest();
-		request.source = TerrainBuildSource::Noise;
-		request.noise = noise;
-		request.mesh = mesh;
-		request.gpuNoise = true;
-		return queueBuild(std::move(request));
-	}
-
 	bool TerrainComponent::requestHeightmap(const std::filesystem::path& path, const TerrainMeshSettings& mesh)
 	{
 		auto request = makeBuildRequest();
@@ -178,6 +330,7 @@ namespace Engine
 	{
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		request.gpuHeights = m_gpuHeights;
 		request.mesh = mesh;
 		request.material = material;
 		request.chunks = chunks;
@@ -192,11 +345,12 @@ namespace Engine
 			return false;
 		const DraftSettings drafts{ m_editSettings, m_editMaterialSettings, m_editChunkSettings, m_editLodSettings,
 			m_editNoiseSettings, m_editErosionSettings, m_editVegetationSettings };
-		auto task = TerrainGenerationQueue::instance().submit(std::move(request), [this, drafts](TerrainBuildResult&& result)
+		auto task = TerrainGenerationQueue::instance().submitPrepared(std::move(request),
+			[this, drafts](TerrainBuildResult&& result, const TerrainModelPreparer& prepareModel)
 			{
 				std::string success = "Background terrain applied.";
 				std::string failure = "Background apply failed; previous terrain preserved. See log.";
-				const bool applied = applyBuild(std::move(result), &drafts);
+				const bool applied = applyBuild(std::move(result), &drafts, &prepareModel);
 				m_status = applied ? std::move(success) : std::move(failure);
 				return applied;
 			});
@@ -224,6 +378,7 @@ namespace Engine
 		cancelSculptStroke();
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		request.gpuHeights = m_gpuHeights;
 		request.applyErosion = true;
 		request.erosion = settings;
 		if (!resolveTerrainMaterialTextures(request.material))
@@ -239,6 +394,7 @@ namespace Engine
 	{
 		auto request = makeBuildRequest();
 		request.heightmap = m_heightmap;
+		request.gpuHeights = m_gpuHeights;
 		request.applyErosion = true;
 		request.erosion = settings;
 		return queueBuild(std::move(request));
@@ -260,22 +416,18 @@ namespace Engine
 			LOG_ERROR("[TerrainSculpt] Sculpting requires a valid brush and positive terrain height scale.");
 			return false;
 		}
-		const auto surface = sampleLocalSurface(x, z);
-		if (!surface)
-			return false;
-		try
+		if (!TerrainGpuMesh::instance().isInitialized() || !m_gpuHeights)
 		{
-			m_sculptStrokeSamples.assign(m_heightmap.samples().begin(), m_heightmap.samples().end());
-		}
-		catch (const std::bad_alloc&)
-		{
-			LOG_ERROR("[TerrainSculpt] Cannot allocate stroke height samples.");
-			cancelSculptStroke();
+			LOG_ERROR("[TerrainSculpt] GPU sculpt requires an applied GPU terrain generation.");
 			return false;
 		}
+		TerrainSculptBounds bounds;
+		if (!terrainSculptBounds(m_gpuHeights->width, m_gpuHeights->height, m_settings, m_sculptBrush, x, z, bounds))
+			return false;
+		m_gpuSculptStroke.emplace();
 		m_activeSculptBrush = m_sculptBrush;
-		m_sculptFlattenTarget = std::clamp(
-			(surface->position.y - m_settings.heightOffset) / m_settings.heightScale, 0.0f, 1.0f);
+		m_gpuSculptStroke->brush = m_activeSculptBrush;
+		m_gpuSculptStroke->captureFlattenTarget = m_activeSculptBrush.mode == TerrainSculptMode::Flatten;
 		m_sculptStrokeActive = true;
 		m_sculptHasLastPoint = true;
 		m_sculptStrokeModified = false;
@@ -366,28 +518,55 @@ namespace Engine
 		m_sculptHasLastPoint = false;
 		if (!m_sculptStrokeModified)
 		{
-			m_sculptStrokeSamples.clear();
-			m_sculptScratch.clear();
+			m_gpuSculptStroke.reset();
 			return true;
 		}
-		Heightmap sculpted;
-		bool assigned = false;
+		TerrainCollisionReuse reuse;
+		const auto width = m_gpuHeights->width;
+		const auto height = m_gpuHeights->height;
+		reuse.minX = width;
+		reuse.minZ = height;
+		for (const auto& point : m_gpuSculptStroke->points)
+		{
+			TerrainSculptBounds bounds;
+			if (!terrainSculptBounds(width, height, m_settings,
+				m_activeSculptBrush, point.x, point.z, bounds))
+			{
+				cancelSculptStroke();
+				return false;
+			}
+			reuse.minX = std::min(reuse.minX, bounds.minX);
+			reuse.minZ = std::min(reuse.minZ, bounds.minZ);
+			reuse.maxX = std::max(reuse.maxX, bounds.maxX);
+			reuse.maxZ = std::max(reuse.maxZ, bounds.maxZ);
+		}
+		if (reuse.minX == width)
+		{
+			m_gpuSculptStroke.reset();
+			return true;
+		}
+		bool queued = false;
 		try
 		{
-			assigned = sculpted.assign(m_heightmap.width(), m_heightmap.height(), m_sculptStrokeSamples);
+			auto request = makeBuildRequest();
+			request.sculptStroke = std::move(m_gpuSculptStroke);
+			request.skipUnchangedSculpt = true;
+			request.sculptPreviousMesh = m_gpuMesh;
+			request.gpuHeights = m_gpuHeights;
+			if (auto* object = getGameObject())
+				if (const auto* collider = object->getComponent<TerrainColliderComponent>();
+					collider && collider->m_sourceRevision == m_revision && !collider->m_assets.empty())
+				{
+					reuse.assets = collider->m_assets;
+					request.collisionReuse = std::move(reuse);
+				}
+			queued = queueBuild(std::move(request));
 		}
 		catch (const std::bad_alloc&)
 		{
-			LOG_ERROR("[TerrainSculpt] Cannot allocate the finalized heightmap.");
+			LOG_ERROR("[TerrainSculpt] Cannot allocate the terrain rebuild request.");
 		}
-		if (!assigned)
-		{
-			cancelSculptStroke();
-			return false;
-		}
-		m_sculptStrokeSamples.clear();
-		m_sculptScratch.clear();
-		if (!requestTerrain(sculpted, m_settings))
+		if (!queued)
 		{
 			m_status = "Sculpt stroke failed; previous terrain preserved. See log.";
 			return false;
@@ -402,22 +581,40 @@ namespace Engine
 		m_sculptHasLastPoint = false;
 		m_sculptStrokeModified = false;
 		m_sculptDistanceSinceStamp = 0.0f;
-		m_sculptStrokeSamples.clear();
-		m_sculptScratch.clear();
+		m_gpuSculptStroke.reset();
 	}
 
 	bool TerrainComponent::applySculptStamp(const float x, const float z)
 	{
-		bool changed = false;
-		if (!applyTerrainSculptStamp(m_sculptStrokeSamples, m_heightmap.width(), m_heightmap.height(),
-			m_settings, m_activeSculptBrush, x, z, m_sculptFlattenTarget, m_sculptScratch, changed))
+		if (!m_gpuSculptStroke || !m_gpuHeights)
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot stamp without an active GPU stroke and applied heights.");
 			return false;
-		m_sculptStrokeModified = m_sculptStrokeModified || changed;
+		}
+		TerrainSculptBounds bounds;
+		if (!terrainSculptBounds(m_gpuHeights->width, m_gpuHeights->height, m_settings,
+			m_activeSculptBrush, x, z, bounds))
+			return false;
+		if (m_activeSculptBrush.strength == 0)
+			return true;
+		try
+		{
+			m_gpuSculptStroke->points.push_back({ x, z });
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainSculpt] Cannot allocate the GPU stroke.");
+			return false;
+		}
+		m_sculptStrokeModified = true;
 		return true;
 	}
 
-	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts)
+	bool TerrainComponent::applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts,
+		const TerrainModelPreparer* prepareModel)
 	{
+		if (result.unchanged)
+			return true;
 		auto& request = result.applied;
 		auto* collider = getGameObject() ? getGameObject()->getComponent<TerrainColliderComponent>() : nullptr;
 		if (request.collision != (collider != nullptr))
@@ -432,11 +629,35 @@ namespace Engine
 		const bool updateNoise = !submittedDrafts || m_editNoiseSettings == submittedDrafts->noise;
 		const bool updateErosion = !submittedDrafts || m_editErosionSettings == submittedDrafts->erosion;
 		const bool updateVegetation = !submittedDrafts || m_editVegetationSettings == submittedDrafts->vegetation;
-		const bool useGpuMesh = result.gpuMesh != nullptr && result.model.meshes.size() == 1
-			&& result.chunks.size() == 1 && result.lod != nullptr && result.lod->chunks.size() == 1
-			&& result.lod->chunks[0].levelCount == 1
-			&& result.gpuMesh->vertexCount == result.model.meshes[0].vertices.size()
-			&& result.gpuMesh->indexCount == result.model.meshes[0].indices.size();
+		if (!result.gpuMesh || !result.gpuMesh->heights)
+		{
+			LOG_ERROR("[Terrain] Terrain application requires a completed GPU generation.");
+			return false;
+		}
+		const auto width = result.gpuMesh->gridWidth;
+		if (width < 2)
+		{
+			LOG_ERROR("[Terrain] Invalid terrain width during application.");
+			return false;
+		}
+		const auto height = result.gpuMesh->vertexCount / width;
+		const auto columns = (width - 2) / request.chunks.cellsPerChunk + 1;
+		const auto rows = (height - 2) / request.chunks.cellsPerChunk + 1;
+		if (!result.gpuMesh->chunkIndexResource || !result.gpuMesh->chunkIndexResource->get()
+			|| result.gpuMesh->chunkCount != columns * rows)
+		{
+			LOG_ERROR("[Terrain] GPU chunk topology does not match the chunk metadata.");
+			return false;
+		}
+		if (m_revision == (std::numeric_limits<std::uint64_t>::max)())
+		{
+			LOG_ERROR("[Terrain] Terrain generation revision exhausted.");
+			return false;
+		}
+		const auto revision = m_revision + 1;
+		std::shared_ptr<const TerrainHeightSnapshot> cpuSnapshot;
+		if (result.cpuHeightsAvailable)
+			cpuSnapshot = std::make_shared<TerrainHeightSnapshot>(request.heightmap, request.mesh, revision);
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> vegetationSubmissions;
 		for (std::size_t index = 0; index < vegetationSubmissions.size(); ++index)
 		{
@@ -451,7 +672,23 @@ namespace Engine
 				LOG_ERROR("[TerrainVegetation] Cannot load static model: {}", layer.modelPath.string());
 				return false;
 			}
-			submission.instanceTransforms = result.vegetation[index];
+			submission.gpuVegetation = result.gpuVegetation[index];
+			if (submission.gpuVegetation)
+			{
+				const auto& bounds = submission.modelSnapshot->boundingBox;
+				const float padding = (Vector3(bounds.Center).Length() + Vector3(bounds.Extents).Length())
+					* layer.maximumScale + std::abs(layer.heightOffset);
+				if (!std::isfinite(padding))
+				{
+					LOG_ERROR("[TerrainVegetation] Model bounds cannot produce finite GPU vegetation culling bounds.");
+					return false;
+				}
+				const float low = std::min(request.mesh.heightOffset, request.mesh.heightOffset + request.mesh.heightScale);
+				const float high = std::max(request.mesh.heightOffset, request.mesh.heightOffset + request.mesh.heightScale);
+				submission.worldBounds.Center = { 0, (low + high) * 0.5f, 0 };
+				submission.worldBounds.Extents = { request.mesh.sizeX * 0.5f + padding,
+					(high - low) * 0.5f + padding, request.mesh.sizeZ * 0.5f + padding };
+			}
 			auto snapshots = std::make_shared<std::vector<std::shared_ptr<const MaterialAsset>>>();
 			for (const auto& slot : submission.modelSnapshot->materialSlots)
 			{
@@ -471,6 +708,12 @@ namespace Engine
 				submission.materials.push_back(handle);
 				snapshots->push_back(MaterialManager::instance().get(handle));
 			}
+			if (submission.gpuVegetation && std::ranges::any_of(*snapshots, [](const auto& material)
+				{ return !material || material->renderState.surfaceType == MaterialSurfaceType::Transparent; }))
+			{
+				LOG_ERROR("[TerrainVegetation] GPU vegetation supports only Opaque/AlphaTest materials; previous terrain preserved.");
+				return false;
+			}
 			submission.materialSnapshots = std::move(snapshots);
 			submission.objectID = m_objectID;
 			submission.castShadows = layer.castShadows;
@@ -488,12 +731,6 @@ namespace Engine
 			material.terrain = request.material;
 		}
 		PendingTerrainResources pending;
-		pending.model = ModelManager::instance().create(std::move(result.model));
-		if (!pending.model.isValid())
-		{
-			LOG_ERROR("[Terrain] Cannot register generated terrain model.");
-			return false;
-		}
 		if (request.material.enabled)
 		{
 			pending.material = MaterialManager::instance().create(std::move(material));
@@ -503,23 +740,58 @@ namespace Engine
 				return false;
 			}
 		}
+		if (prepareModel)
+		{
+			if (!*prepareModel)
+			{
+				LOG_ERROR("[Terrain] A renderer preparation callback is required for GPU-backed background builds.");
+				return false;
+			}
+			if (!(*prepareModel)(ModelHandle{}, result.gpuMesh))
+			{
+				LOG_ERROR("[Terrain] Renderer model preparation failed; previous terrain is preserved.");
+				return false;
+			}
+		}
 		const ModelHandle previous = m_model;
 		const MaterialHandle previousMaterial = m_material;
-		if (collider && !collider->replaceAssets(std::move(result.collision), pending.model))
-			return false;
-		m_heightmap = std::move(request.heightmap);
+		if (collider)
+		{
+			TerrainBuildRequest snapshot;
+			snapshot.gpuHeights = result.gpuMesh->heights;
+			snapshot.mesh = request.mesh;
+			snapshot.chunks = request.chunks;
+			snapshot.collisionReuse = std::move(request.collisionReuse);
+			if (!collider->queueSnapshot(std::move(snapshot), revision))
+			{
+				LOG_ERROR("[Terrain] Cannot queue collision snapshot; previous terrain is preserved.");
+				return false;
+			}
+		}
+		cancelHeightSnapshot();
+		m_heightGeneration.reset();
+		if (cpuSnapshot)
+		{
+			m_heightmap = std::move(request.heightmap);
+			m_cpuSnapshot = std::move(cpuSnapshot);
+		}
+		else
+			m_heightmap = Heightmap{};
 		m_settings = request.mesh;
 		m_chunkSettings = request.chunks;
-		m_chunks = std::move(result.chunks);
+		m_chunks.clear();
 		m_lodSettings = request.lod;
-		m_lodSnapshot = std::move(result.lod);
-		m_model = std::exchange(pending.model, ModelHandle{});
+		m_lodSnapshot.reset();
+		m_model = {};
 		m_material = std::exchange(pending.material, MaterialHandle{});
 		m_materialSettings = std::move(request.material);
 		m_vegetationSettings = std::move(request.vegetation);
-		m_vegetationPlacement = std::move(result.vegetation);
+		m_vegetationPlacement = {};
+		m_gpuVegetationPlacement = std::move(result.gpuVegetation);
 		m_vegetationSubmissions = std::move(vegetationSubmissions);
-		m_gpuMesh = useGpuMesh ? std::move(result.gpuMesh) : nullptr;
+		m_gpuHeights = result.gpuMesh->heights;
+		m_gpuMesh = std::move(result.gpuMesh);
+		m_revision = revision;
 		if (updateVegetation)
 			m_editVegetationSettings = std::move(editVegetation);
 		if (updateMesh)
@@ -552,18 +824,21 @@ namespace Engine
 
 	std::optional<TerrainSurface> TerrainComponent::sampleLocalSurface(const float x, const float z) const noexcept
 	{
-		return sampleTerrainSurface(m_heightmap, m_settings, x, z);
+		const auto snapshot = getHeightSnapshot();
+		return snapshot ? sampleTerrainSurface(snapshot->heightmap, snapshot->mesh, x, z) : std::nullopt;
 	}
 
 	std::optional<TerrainSurface> TerrainComponent::sampleWorldSurface(const Vector3& position) const noexcept
 	{
-		return sampleTerrainSurfaceWorld(m_heightmap, m_settings,
-			getGameObject() ? getGameObject()->getWorldMatrix() : Matrix::Identity, position);
+		const auto snapshot = getHeightSnapshot();
+		return snapshot ? sampleTerrainSurfaceWorld(snapshot->heightmap, snapshot->mesh,
+			getGameObject() ? getGameObject()->getWorldMatrix() : Matrix::Identity, position) : std::nullopt;
 	}
 
 	void TerrainComponent::onDestroy()
 	{
 		cancelGeneration();
+		cancelHeightSnapshot();
 		cancelSculptStroke();
 		if (auto* object = getGameObject())
 			if (auto* collider = object->getComponent<TerrainColliderComponent>())
@@ -573,13 +848,17 @@ namespace Engine
 	void TerrainComponent::onDisable()
 	{
 		cancelGeneration();
+		cancelHeightSnapshot();
 		cancelSculptStroke();
 	}
 
 	bool TerrainComponent::serializePayload(std::vector<std::uint8_t>& payload) const
 	{
+		if (!ensureCpuHeightSnapshot(true))
+			return false;
+		const auto& heightmap = m_cpuSnapshot->heightmap;
 		flatbuffers::FlatBufferBuilder builder;
-		const auto samples = m_heightmap.samples();
+		const auto samples = heightmap.samples();
 		const auto noise = Serialization::CreateTerrainNoiseSettings(builder,
 			static_cast<std::uint8_t>(m_noiseSettings.mode), m_noiseSettings.seed,
 			m_noiseSettings.width, m_noiseSettings.height, m_noiseSettings.frequency,
@@ -604,7 +883,7 @@ namespace Engine
 		const auto vegetation = Serialization::CreateTerrainVegetationSettings(builder, m_vegetationSettings.enabled,
 			builder.CreateVector(vegetationLayers));
 		const auto root = Serialization::CreateTerrainComponentPayload(builder,
-			m_heightmap.width(), m_heightmap.height(), builder.CreateVector(samples.data(), samples.size()),
+			heightmap.width(), heightmap.height(), builder.CreateVector(samples.data(), samples.size()),
 			m_settings.sizeX, m_settings.sizeZ, m_settings.heightScale, m_settings.heightOffset,
 			m_settings.uvRepeatX, m_settings.uvRepeatZ, m_castShadows, noise, surface,
 			m_chunkSettings.cellsPerChunk, lod, erosion, vegetation, m_receiveSssr);
@@ -719,13 +998,19 @@ namespace Engine
 
 	bool TerrainComponent::generateNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh)
 	{
-		if (!validateTerrainMeshSettings(mesh))
+		if (!validateTerrainNoiseSettings(noise) || !validateTerrainMeshSettings(mesh))
 			return false;
-		Heightmap heightmap;
-		if (!generateTerrainNoise(noise, heightmap) || !setTerrain(heightmap, mesh))
+		cancelSculptStroke();
+		auto request = makeBuildRequest();
+		request.source = TerrainBuildSource::Noise;
+		request.noise = noise;
+		request.mesh = mesh;
+		if (!resolveTerrainMaterialTextures(request.material))
 			return false;
-		m_noiseSettings = noise;
-		m_editNoiseSettings = noise;
+		TerrainBuildResult result;
+		if (!buildTerrain(std::move(request), result) || !applyBuild(std::move(result)))
+			return false;
+		cancelGeneration();
 		return true;
 	}
 
@@ -737,7 +1022,9 @@ namespace Engine
 			LOG_ERROR("[Terrain] Clone type mismatch.");
 			return false;
 		}
-		if (!target->rebuild(m_heightmap, m_settings, m_materialSettings, m_chunkSettings, m_lodSettings, m_vegetationSettings))
+		if (!ensureCpuHeightSnapshot(true)
+			|| !target->rebuild(m_cpuSnapshot->heightmap, m_settings, m_materialSettings,
+				m_chunkSettings, m_lodSettings, m_vegetationSettings))
 			return false;
 		target->m_castShadows = m_castShadows;
 		target->m_receiveSssr = m_receiveSssr;
@@ -757,7 +1044,7 @@ namespace Engine
 	{
 		if (getGameObject() == nullptr)
 			return;
-		if (!m_model.isValid())
+		if (!m_gpuMesh)
 		{
 			if (getGenerationStatus().pending())
 				return;
@@ -770,16 +1057,7 @@ namespace Engine
 				return;
 			}
 		}
-		auto source = ModelManager::instance().get(m_model);
-		if (source == nullptr)
-		{
-			LOG_ERROR("[Terrain] Generated model was unloaded externally.");
-			return;
-		}
 		ModelRenderSubmission submission;
-		submission.model = m_model;
-		submission.modelSnapshot = std::move(source);
-		submission.terrainLod = m_lodSnapshot;
 		submission.terrainGpuMesh = m_gpuMesh;
 		submission.materials.push_back(m_materialSettings.enabled
 			? m_material : MaterialManager::instance().getDefaultMaterial());
@@ -793,7 +1071,7 @@ namespace Engine
 			}
 		}
 		submission.worldMatrix = getGameObject()->getWorldMatrix();
-		submission.modelSnapshot->boundingBox.Transform(submission.worldBounds, submission.worldMatrix);
+		submission.terrainGpuMesh->localBounds.Transform(submission.worldBounds, submission.worldMatrix);
 		submission.objectID = m_objectID;
 		submission.layer = getGameObject()->getLayer();
 		submission.castShadows = m_castShadows;
@@ -801,10 +1079,11 @@ namespace Engine
 		ModelRenderSubmissionQueue::instance().submit(std::move(submission));
 		for (const auto& vegetation : m_vegetationSubmissions)
 		{
-			if (!vegetation.instanceTransforms || vegetation.instanceTransforms->empty())
+			if (!vegetation.gpuVegetation)
 				continue;
 			auto instances = vegetation;
 			instances.worldMatrix = getGameObject()->getWorldMatrix();
+			vegetation.worldBounds.Transform(instances.worldBounds, instances.worldMatrix);
 			instances.layer = getGameObject()->getLayer();
 			ModelRenderSubmissionQueue::instance().submit(std::move(instances));
 		}
@@ -963,7 +1242,13 @@ namespace Engine
 				ImGui::Checkbox("Align To Surface Normal", &layer.alignToNormal);
 				ImGui::Checkbox("Vegetation Cast Shadows", &layer.castShadows);
 				const auto& placement = m_vegetationPlacement[index];
-				ImGui::Text("Applied Instances: %zu", placement ? placement->size() : 0);
+				if (m_gpuVegetationPlacement[index])
+				{
+					ImGui::TextUnformatted("Applied Instances: GPU-resident count (no readback)");
+					ImGui::Text("GPU Instance Capacity: %u", m_gpuVegetationPlacement[index]->capacity);
+				}
+				else
+					ImGui::Text("Applied Instances: %zu", placement ? placement->size() : 0);
 				ImGui::TreePop();
 			}
 			ImGui::PopID();
@@ -1044,9 +1329,17 @@ namespace Engine
 
 	void TerrainComponent::onImGui()
 	{
-		ImGui::Text("Heightmap: %u x %u", m_heightmap.width(), m_heightmap.height());
-		ImGui::Text("Vertices: %zu  Triangles: %zu", m_heightmap.samples().size(),
-			static_cast<std::size_t>(m_heightmap.width() - 1) * (m_heightmap.height() - 1) * 2);
+		const auto gridWidth = m_gpuHeights ? m_gpuHeights->width : m_heightmap.width();
+		const auto gridHeight = m_gpuHeights ? m_gpuHeights->height : m_heightmap.height();
+		ImGui::Text("Heightmap: %u x %u", gridWidth, gridHeight);
+		ImGui::Text("Vertices: %zu  Triangles: %zu", static_cast<std::size_t>(gridWidth) * gridHeight,
+			static_cast<std::size_t>(gridWidth - 1) * (gridHeight - 1) * 2);
+		ImGui::Text("Terrain revision: %llu  CPU snapshot revision: %llu",
+			static_cast<unsigned long long>(m_revision),
+			static_cast<unsigned long long>(m_cpuSnapshot ? m_cpuSnapshot->revision : 0));
+		ImGui::Text("CPU height snapshot: %s", terrainGenerationStageName(getHeightSnapshotStatus().stage));
+		if (ImGui::Button("Refresh CPU Height Snapshot"))
+			requestHeightSnapshot();
 		ImGui::TextWrapped("Local XZ grid centered at the origin. +Y is up. Add TerrainCollider for PhysX collision.");
 		if (ImGui::TreeNode("Sculpt"))
 		{
@@ -1084,7 +1377,7 @@ namespace Engine
 		if (ImGui::IsItemHovered())
 			ImGui::SetTooltip("Receives screen-space reflections on the terrain surface, not vegetation.");
 		ImGui::InputScalar("Chunk Cells (16..1024)", ImGuiDataType_U32, &m_editChunkSettings.cellsPerChunk);
-		ImGui::Text("Applied Chunks: %zu", m_chunks.size());
+		ImGui::Text("Applied Chunks: %zu", m_gpuMesh ? static_cast<std::size_t>(m_gpuMesh->chunkCount) : m_chunks.size());
 		ImGui::TextWrapped("Chunk edges share height, normal, UV and layer data. All chunks remain resident.");
 		if (ImGui::Button("Apply Chunk Settings"))
 			m_status = requestRebuild(m_settings, m_materialSettings, m_editChunkSettings, m_lodSettings)
@@ -1098,7 +1391,7 @@ namespace Engine
 			m_status = requestRebuild(m_settings, m_materialSettings, m_chunkSettings, m_editLodSettings)
 			? "Terrain LOD queued." : "LOD request failed; previous terrain preserved. See log.";
 		if (ImGui::Button("Apply / Rebuild"))
-			m_status = requestTerrain(m_heightmap, m_editSettings)
+			m_status = requestRebuild(m_editSettings, m_materialSettings, m_chunkSettings, m_lodSettings)
 			? "Terrain rebuild queued." : "Rebuild request failed; previous terrain preserved. See log.";
 		ImGui::SameLine();
 		if (ImGui::Button("Import Heightmap..."))
@@ -1142,19 +1435,15 @@ namespace Engine
 		if (ImGui::Button("Generate Noise"))
 			m_status = requestNoise(m_editNoiseSettings, m_editSettings)
 			? "Noise generation queued." : "Noise request failed; previous terrain preserved. See log.";
-		ImGui::SameLine();
-		if (ImGui::Button("Generate Noise (GPU)"))
-			m_status = requestGpuNoise(m_editNoiseSettings, m_editSettings)
-			? "GPU noise generation queued." : "GPU request failed; previous terrain preserved. See log.";
-		ImGui::TextWrapped("GPU uses an independent Compute Queue and readback on the terrain worker. "
-			"Float interpolation can differ slightly from CPU noise. Saved samples and PhysX use the same GPU result.");
+		ImGui::TextWrapped("Noise requires an initialized GPU backend. "
+			"Saved samples, CPU surface queries and PhysX use explicit snapshots of the GPU result.");
 		ImGui::Separator();
 		if (ImGui::TreeNode("Hydraulic Erosion"))
 		{
 			ImGui::InputScalar("Erosion Seed", ImGuiDataType_U32, &m_editErosionSettings.seed);
-			ImGui::InputScalar("Droplets (1..1000000)", ImGuiDataType_U32, &m_editErosionSettings.droplets);
-			ImGui::InputScalar("Droplet Lifetime (1..256)", ImGuiDataType_U32, &m_editErosionSettings.maxLifetime);
-			ImGui::InputScalar("Erosion Radius (1..8)", ImGuiDataType_U32, &m_editErosionSettings.radius);
+			ImGui::InputScalar("Rain Droplets (1..1000000)", ImGuiDataType_U32, &m_editErosionSettings.droplets);
+			ImGui::InputScalar("Time Steps (1..256)", ImGuiDataType_U32, &m_editErosionSettings.maxLifetime);
+			ImGui::InputScalar("Slope Radius (1..8)", ImGuiDataType_U32, &m_editErosionSettings.radius);
 			ImGui::SliderFloat("Inertia", &m_editErosionSettings.inertia, 0, 1);
 			ImGui::DragFloat("Sediment Capacity", &m_editErosionSettings.capacity, 0.1f, 0.01f, 100);
 			ImGui::DragFloat("Minimum Slope", &m_editErosionSettings.minSlope, 0.0001f, 0.00001f, 1, "%.5f");
@@ -1165,7 +1454,8 @@ namespace Engine
 			ImGui::DragFloat("Initial Water", &m_editErosionSettings.initialWater, 0.1f, 0.01f, 10);
 			ImGui::DragFloat("Initial Speed", &m_editErosionSettings.initialSpeed, 0.1f, 0, 10);
 			ImGui::TextWrapped("Erodes applied heights using applied mesh settings. Grid-cell/normalized-height units; "
-				"mesh scaling does not change erosion. Open edges export sediment. Repeated applications are cumulative; "
+				"mesh scaling does not change erosion. GPU erosion uses seeded rain and parallel grid flow. "
+				"Open edges export sediment. Repeated applications are cumulative; "
 				"Rebuild does not repeat erosion. Pending requests replace, not combine with, earlier requests.");
 			if (ImGui::Button("Apply Hydraulic Erosion"))
 				m_status = requestErosion(m_editErosionSettings)
@@ -1188,6 +1478,128 @@ namespace Engine
 		}
 		if (generation.buildMilliseconds > 0)
 			ImGui::Text("Build: %.2f ms  Apply: %.2f ms", generation.buildMilliseconds, generation.applyMilliseconds);
+		if (generation.renderPreparationMilliseconds)
+			ImGui::Text("Render model preparation (CPU): %.2f ms", *generation.renderPreparationMilliseconds);
+		if (generation.buildMetrics && ImGui::TreeNode("Terrain build metrics"))
+		{
+			const auto& metrics = *generation.buildMetrics;
+			ImGui::TextUnformatted("Worker stage wall / thread CPU time:");
+			for (std::size_t index = 0; index < metrics.milliseconds.size(); ++index)
+			{
+				if (metrics.milliseconds[index])
+				{
+					const auto* name = terrainBuildMetricName(static_cast<TerrainBuildMetric>(index));
+					if (metrics.threadCpuMilliseconds[index])
+						ImGui::Text("%s: %.2f / %.2f ms", name, *metrics.milliseconds[index],
+							*metrics.threadCpuMilliseconds[index]);
+					else
+						ImGui::Text("%s: %.2f / unavailable", name, *metrics.milliseconds[index]);
+				}
+			}
+			ImGui::Text("Compute submission wait: %.2f ms, %u submissions",
+				metrics.gpu.submissionWaitMilliseconds, metrics.gpu.submissionCount);
+			ImGui::Text("CPU fence waits: %u; nonblocking GPU completion: %.2f ms",
+				metrics.gpu.cpuFenceWaitCount, metrics.gpu.completionMilliseconds);
+			ImGui::Text("Suspended GPU completion checks: %u", metrics.gpu.completionPollCount);
+			ImGui::Text("CPU queue submission: %.2f ms (includes driver/validation overhead)", metrics.gpu.submissionMilliseconds);
+			ImGui::Text("Readback wait and copy: %.2f ms, %llu bytes, %u payloads",
+				metrics.gpu.milliseconds, static_cast<unsigned long long>(metrics.gpu.bytes), metrics.gpu.count);
+			for (std::size_t index = 0; index < metrics.gpu.readbacks.size(); ++index)
+			{
+				const auto& readback = metrics.gpu.readbacks[index];
+				ImGui::Text("  %s: %llu bytes, %u payloads",
+					terrainReadbackKindName(static_cast<TerrainReadbackKind>(index)),
+					static_cast<unsigned long long>(readback.bytes), readback.count);
+			}
+			if (metrics.gpu.noiseMilliseconds)
+				ImGui::Text("GPU noise dispatch: %.3f ms", *metrics.gpu.noiseMilliseconds);
+			if (metrics.gpu.meshMilliseconds)
+				ImGui::Text("GPU mesh dispatch: %.3f ms", *metrics.gpu.meshMilliseconds);
+			if (metrics.gpu.vegetationMilliseconds)
+				ImGui::Text("GPU vegetation dispatch: %.3f ms", *metrics.gpu.vegetationMilliseconds);
+			if (metrics.gpu.erosionMilliseconds)
+				ImGui::Text("GPU grid erosion dispatch: %.3f ms", *metrics.gpu.erosionMilliseconds);
+			if (ImGui::Button("Log Terrain Metrics"))
+			{
+				if (!Logger::instance().isEnabled(LogLevel::INFO))
+					m_status = "Terrain metrics were not logged: INFO logging is disabled.";
+				else
+				{
+					LOG_INFO("[TerrainMetrics] stage={} applied_grid={}x{} build_ms={:.3f} apply_ms={:.3f} "
+						"compute_submission_wait_ms={:.3f} compute_submissions={} "
+						"readback_wait_copy_ms={:.3f} readback_bytes={} readback_payloads={}",
+						terrainGenerationStageName(generation.stage), gridWidth, gridHeight,
+						generation.buildMilliseconds, generation.applyMilliseconds, metrics.gpu.submissionWaitMilliseconds,
+						metrics.gpu.submissionCount,
+						metrics.gpu.milliseconds, metrics.gpu.bytes, metrics.gpu.count);
+					LOG_INFO("[TerrainMetrics] cpu_compute_fence_waits={} nonblocking_completion_ms={:.3f} completion_polls={}",
+						metrics.gpu.cpuFenceWaitCount, metrics.gpu.completionMilliseconds, metrics.gpu.completionPollCount);
+					LOG_INFO("[TerrainMetrics] cpu_queue_submission_ms={:.3f}", metrics.gpu.submissionMilliseconds);
+					for (std::size_t index = 0; index < metrics.milliseconds.size(); ++index)
+						if (metrics.milliseconds[index])
+						{
+							const auto* name = terrainBuildMetricName(static_cast<TerrainBuildMetric>(index));
+							if (metrics.threadCpuMilliseconds[index])
+								LOG_INFO("[TerrainMetrics] stage_name={} wall_ms={:.3f} thread_cpu_ms={:.3f}",
+									name, *metrics.milliseconds[index], *metrics.threadCpuMilliseconds[index]);
+							else
+								LOG_INFO("[TerrainMetrics] stage_name={} wall_ms={:.3f} thread_cpu_ms=unavailable",
+									name, *metrics.milliseconds[index]);
+						}
+					for (std::size_t index = 0; index < metrics.gpu.readbacks.size(); ++index)
+					{
+						const auto& readback = metrics.gpu.readbacks[index];
+						LOG_INFO("[TerrainMetrics] readback={} bytes={} payloads={}",
+							terrainReadbackKindName(static_cast<TerrainReadbackKind>(index)), readback.bytes, readback.count);
+					}
+					if (metrics.gpu.noiseMilliseconds)
+						LOG_INFO("[TerrainMetrics] gpu_noise_ms={:.3f}", *metrics.gpu.noiseMilliseconds);
+					if (metrics.gpu.meshMilliseconds)
+						LOG_INFO("[TerrainMetrics] gpu_mesh_ms={:.3f}", *metrics.gpu.meshMilliseconds);
+					if (metrics.gpu.vegetationMilliseconds)
+						LOG_INFO("[TerrainMetrics] gpu_vegetation_ms={:.3f}", *metrics.gpu.vegetationMilliseconds);
+					if (metrics.gpu.erosionMilliseconds)
+						LOG_INFO("[TerrainMetrics] gpu_erosion_ms={:.3f}", *metrics.gpu.erosionMilliseconds);
+					const auto frames = FrameProfiler::instance().capture();
+					if (frames.sampleCount)
+					{
+						const auto& frame = frames.samples[frames.sampleCount - 1];
+						LOG_INFO("[TerrainMetrics] frame_id={} frame_wall_ms={:.3f} render_fence_wait_ms={:.3f} "
+							"render_queue_ms={:.3f} draw_preparation_ms={:.3f} command_recording_ms={:.3f}",
+							frame.frameId, frame.frameWallMilliseconds,
+							frame.cpuMilliseconds[static_cast<std::size_t>(FrameProfileMetric::RenderFenceWait)],
+							frame.cpuMilliseconds[static_cast<std::size_t>(FrameProfileMetric::RenderQueue)],
+							frame.cpuMilliseconds[static_cast<std::size_t>(FrameProfileMetric::DrawPreparation)],
+							frame.cpuMilliseconds[static_cast<std::size_t>(FrameProfileMetric::CommandRecording)]);
+						bool gpuAvailable = false;
+						for (std::size_t index = frames.sampleCount; index > 0; --index)
+							if (frames.samples[index - 1].hasGpuMeasurement)
+							{
+								const auto& gpuFrame = frames.samples[index - 1];
+								LOG_INFO("[TerrainMetrics] gpu_frame_id={} gpu_frame_ms={:.3f}",
+									gpuFrame.frameId, gpuFrame.gpuMilliseconds);
+								gpuAvailable = true;
+								break;
+							}
+						if (!gpuAvailable)
+							LOG_WARNING("[TerrainMetrics] No completed GPU frame measurement is available.");
+					}
+					else
+						LOG_WARNING("[TerrainMetrics] No completed frame measurement is available.");
+					Logger::instance().flush();
+					m_status = "Terrain metrics logged; frame measurements cover the whole frame.";
+				}
+			}
+			if (metrics.completed)
+			{
+				ImGui::Text("Height samples: %llu bytes", static_cast<unsigned long long>(metrics.heightBytes));
+				if (metrics.generatedGpuMeshBytes != 0)
+					ImGui::Text("Generated GPU mesh buffer: %llu bytes",
+						static_cast<unsigned long long>(metrics.generatedGpuMeshBytes));
+			}
+			ImGui::TextUnformatted("Wait and readback are included in wall times; CPU time excludes waits.");
+			ImGui::TreePop();
+		}
 		if (generation.stage == TerrainGenerationStage::Failed)
 			ImGui::TextWrapped("Background generation/apply failed. Previous terrain preserved; see log and retry.");
 		else if (!m_status.empty())

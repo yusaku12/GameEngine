@@ -416,7 +416,10 @@ namespace Engine
 				const Ray worldRay = camera->screenPointToRay(Vector2(pixelX, pixelY));
 				const Vector3 localOrigin = Vector3::Transform(worldRay.position, inverse);
 				const Vector3 localDirection = Vector3::TransformNormal(worldRay.direction, inverse);
-				return raycastTerrainSurface(targetTerrain->getHeightmap(), targetTerrain->getSettings(),
+				const auto snapshot = targetTerrain->getHeightSnapshot();
+				if (!snapshot || snapshot->revision != targetTerrain->getRevision())
+					return std::nullopt;
+				return raycastTerrainSurface(snapshot->heightmap, snapshot->mesh,
 					localOrigin, localDirection, camera->getFarClipPlane());
 			};
 		const ImVec2 mousePosition = ImGui::GetIO().MousePos;

@@ -156,21 +156,6 @@ namespace Engine
 			return -1;
 		}
 
-		if (options.mode == ExecutionMode::Runtime)
-		{
-			Scene* scene = SceneManager::instance().createScene("RuntimeScene");
-			if (scene == nullptr || !Serialization::SceneSerializer{}.load(options.scenePath, *scene))
-			{
-				LOG_ERROR("[Startup] Runtime scene could not be loaded: {}", String::fromWide(options.scenePath.c_str()).view());
-				TerrainGenerationQueue::instance().shutdown();
-				SceneManager::instance().shutdown();
-				PhysicsSystem::instance().shutdown();
-				finalizeCore();
-				return -1;
-			}
-			LOG_INFO("[Startup] Runtime scene loaded: {}", String::fromWide(options.scenePath.c_str()).view());
-		}
-
 		DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
 		DWORD exStyle = WS_EX_APPWINDOW;
 
@@ -242,19 +227,32 @@ namespace Engine
 				return -1;
 			}
 
-			CameraManager::instance().setRenderTargetSize(SCREEN_WIDTH, SCREEN_HEIGHT);
-
+			setCurrentThreadRole(ThreadRole::Main);
+			if (options.mode == ExecutionMode::Runtime)
 			{
+				Scene* scene = SceneManager::instance().createScene("RuntimeScene");
+				if (scene == nullptr || !Serialization::SceneSerializer{}.load(options.scenePath, *scene))
+				{
+					LOG_ERROR("[Startup] Runtime scene could not be loaded: {}", String::fromWide(options.scenePath.c_str()).view());
+					result = -1;
+				}
+				else
+					LOG_INFO("[Startup] Runtime scene loaded: {}", String::fromWide(options.scenePath.c_str()).view());
+			}
+
+			if (result == 0)
+			{
+				CameraManager::instance().setRenderTargetSize(SCREEN_WIDTH, SCREEN_HEIGHT);
 				Window window(hwnd, renderer);
 				SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&window));
 
 				// Window / Input / Message Pump はMain Threadで処理する
 				setCurrentThreadRole(ThreadRole::Main);
 				result = window.run();
-				GameSession::instance().shutdown();
 				SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
 			}
 			setCurrentThreadRole(ThreadRole::Main);
+			GameSession::instance().shutdown();
 			TerrainGenerationQueue::instance().shutdown();
 			SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
 

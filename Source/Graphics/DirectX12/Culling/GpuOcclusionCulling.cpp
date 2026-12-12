@@ -70,7 +70,7 @@ namespace Engine
 		if (m_pending)
 		{
 			m_completedCommands.resize(m_batches.size());
-			if (!m_readback.read(std::as_writable_bytes(std::span(m_completedCommands))))
+			if (!m_batches.empty() && !m_readback.read(std::as_writable_bytes(std::span(m_completedCommands))))
 				return false;
 			statistics.batches = getBatchCount();
 			for (std::size_t index = 0; index < m_batches.size(); ++index)
@@ -271,7 +271,8 @@ namespace Engine
 		}
 		if (useSpd && !m_spd.dispatch(commandList, m_hierarchy))
 			return false;
-		return depth.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		// FidelityFX binds private heaps; terrain-only views also need the engine heaps restored.
+		return m_descriptorHeaps->bind(native) && depth.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	}
 
 	bool DX12GpuOcclusionCulling::record(DX12CommandList& commandList, ID3D12Device& device,
@@ -307,12 +308,19 @@ namespace Engine
 		m_itemBatches.assign(items.size(), UINT32_MAX);
 		m_candidates.resize(items.size());
 		m_batches.clear();
+		bool hasTerrain = false;
 		for (std::size_t first = 0; first < items.size();)
 		{
 			const RenderItem& item = items[first];
 			const std::size_t batchSize = instancing ? queue.getInstanceBatchSize(first) : 1;
 			if (item.pass == RenderPassType::Opaque || item.pass == RenderPassType::AlphaTest)
 			{
+				if (item.terrainGpuMesh || item.gpuVegetation)
+				{
+					hasTerrain = true;
+					first += batchSize;
+					continue;
+				}
 				m_itemBatches[first] = getBatchCount();
 				m_batches.push_back({ static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(batchSize),
 					item.indexCount, item.indexStart, item.baseVertex });
@@ -325,13 +333,18 @@ namespace Engine
 			}
 			first += batchSize;
 		}
-		if (m_batches.empty())
+		if (m_batches.empty() && !hasTerrain)
 			return true;
+		if (!ensureHierarchy(device, descriptorHeaps, depth) || !buildHierarchy(commandList, depth, depthPipeline))
+			return false;
+		if (m_batches.empty())
+		{
+			m_recorded = true;
+			return true;
+		}
 		if (!ensureCapacity(device, fence, static_cast<std::uint32_t>(items.size()))
-			|| !ensureHierarchy(device, descriptorHeaps, depth)
 			|| !m_candidateUpload.write(std::as_bytes(std::span(m_candidates)))
 			|| !m_batchUpload.write(std::as_bytes(std::span(m_batches)))
-			|| !buildHierarchy(commandList, depth, depthPipeline)
 			|| !m_visibleInstances.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
 			|| !m_commands.transition(commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
 			return false;
@@ -400,8 +413,8 @@ namespace Engine
 			LOG_ERROR("[Occlusion] Culling frame was submitted twice.");
 			return false;
 		}
-		if (!m_candidateUpload.markUsed(fenceValue) || !m_batchUpload.markUsed(fenceValue)
-			|| !m_readback.markPending(fenceValue))
+		if (!m_batches.empty() && (!m_candidateUpload.markUsed(fenceValue) || !m_batchUpload.markUsed(fenceValue)
+			|| !m_readback.markPending(fenceValue)))
 			return false;
 		m_pending = true;
 		return true;

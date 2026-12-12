@@ -3,6 +3,7 @@
 #include <span>
 
 #include <memory>
+#include <optional>
 #include "Assets\Model\ModelTypes.h"
 #include "Core\CoreDefines.h"
 #include "Core\GameObject\Component.h"
@@ -21,7 +22,7 @@
 namespace Engine
 {
 	/**
-	 * @brief Owns height samples and generated terrain geometry, independent of source images.
+	 * @brief Owns canonical GPU terrain and explicit CPU boundary snapshots, independent of source images.
 	 * @details Optional TerrainCollider provides PhysX collision. Surface queries do not require a collider.
 	 * Optional vegetation owns immutable scatter snapshots and shares static model assets; plants have no colliders.
 	 * @thread_safety Not thread-safe. Use on the game/editor thread without concurrent rendering updates.
@@ -39,6 +40,8 @@ namespace Engine
 		 * @param heightmap Normalized samples to copy into the component.
 		 * @param settings Local dimensions and UV repeats.
 		 * @return True on success. Failure preserves the previous terrain and is logged.
+		 * @details GPU terrain publishes independently of collision; the collider asynchronously follows
+		 * the applied revision and exposes its own revision/status. CPU queries use their latest completed snapshot.
 		 */
 		bool setTerrain(const Heightmap& heightmap, const TerrainMeshSettings& settings);
 
@@ -47,6 +50,7 @@ namespace Engine
 		 * @param noise Generation recipe to retain for reproducible editing.
 		 * @param mesh Local-space dimensions and UV tiling.
 		 * @return True on success. Failure preserves the previous geometry and applied recipe.
+		 * @details Requires initialized GPU backends. GPU failures do not fall back to CPU generation.
 		 */
 		bool generateNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);
 
@@ -75,18 +79,8 @@ namespace Engine
 		 * @thread_safety Owner thread only; do not call concurrently with rendering/scene updates.
 		 */
 		bool requestTerrain(const Heightmap& heightmap, const TerrainMeshSettings& mesh);
-		/** @brief Queues noise generation and terrain preparation; last applied noise recipe changes only on success. */
+		/** @brief Queues GPU noise; an unavailable backend fails explicitly and preserves existing work. */
 		bool requestNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);
-		/**
-		 * @brief Queues explicit Compute Shader Perlin/FBM generation, readback and existing CPU terrain preparation.
-		 * @param noise Complete recipe; GPU float interpolation may differ slightly from CPU generation.
-		 * @param mesh Dimensions/UVs captured at acceptance.
-		 * @return True if accepted. Unavailable GPU/invalid input logs failure and preserves pending work.
-		 * @details Readback samples are authoritative for rendering, saved data, queries and PhysX.
-		 * CPU generation remains the default; this execution choice is not saved or replayed on load.
-		 * @thread_safety Owner thread only. Renderer/GPU backend must remain initialized until worker shutdown.
-		 */
-		bool requestGpuNoise(const TerrainNoiseSettings& noise, const TerrainMeshSettings& mesh);
 		/** @brief Queues flat sample generation and terrain preparation; invalid input preserves existing work. */
 		bool requestFlat(std::uint32_t width, std::uint32_t height, float value, const TerrainMeshSettings& mesh);
 		/** @brief Queues image decode and terrain preparation; image I/O happens on the background worker. */
@@ -113,19 +107,36 @@ namespace Engine
 		/** @brief Gets the generated terrain material handle; invalid when layers are disabled. Do not unload externally. */
 		MaterialHandle getMaterial() const noexcept { return m_material; }
 
-		/** @brief Gets local height and geometric normal; nullopt outside the centered local XZ grid. */
+		/** @brief Queries the latest completed CPU snapshot; nullopt outside its grid or before the first snapshot. */
 		std::optional<TerrainSurface> sampleLocalSurface(float x, float z) const noexcept;
 		/**
 		 * @brief Gets the highest terrain intersection at world XZ, ignoring input Y.
 		 * @param position Finite world coordinates. Uses the full GameObject/parent transform.
 		 * @return World position and upward geometric normal, or nullopt if no intersection.
+		 * @details Uses the latest completed CPU snapshot and its mesh settings; requests the current revision asynchronously.
 		 */
 		std::optional<TerrainSurface> sampleWorldSurface(const Vector3& position) const noexcept;
 
-		/** @brief Gets immutable height data, including all samples saved with the scene. */
-		const Heightmap& getHeightmap() const noexcept { return m_heightmap; }
+		/**
+		 * @brief Gets the latest completed CPU height snapshot, requesting the current GPU revision asynchronously.
+		 * @return Last completed revision, possibly older than rendering; null if no snapshot is ready.
+		 * @details Use the snapshot's mesh settings and revision together with its heightmap.
+		 * @thread_safety Owner thread only.
+		 */
+		std::shared_ptr<const TerrainHeightSnapshot> getHeightSnapshot() const noexcept;
+		/**
+		 * @brief Gets the latest completed CPU heightmap, or null while the first snapshot is pending.
+		 * @details Pointer expires when the cached snapshot changes. Prefer getHeightSnapshot() to retain settings/revision.
+		 */
+		const Heightmap* getHeightmap() const noexcept;
+		/** @brief Queues a snapshot of the current applied revision, allowing an explicit retry after failure. */
+		bool requestHeightSnapshot() const noexcept;
+		/** @brief Gets progress of the latest explicit CPU height snapshot request. */
+		TerrainGenerationStatus getHeightSnapshotStatus() const noexcept;
 		/** @brief Gets the applied mesh settings. */
 		const TerrainMeshSettings& getSettings() const noexcept { return m_settings; }
+		/** @brief Gets the applied terrain revision; compare with TerrainColliderComponent::getSourceRevision(). */
+		std::uint64_t getRevision() const noexcept { return m_revision; }
 		/**
 		 * @brief Repartitions the applied terrain transactionally, including active PhysX shapes.
 		 * @param settings Chunk edge in cells (16..1024). Generation remains synchronous.
@@ -134,8 +145,13 @@ namespace Engine
 		bool setChunkSettings(const TerrainChunkSettings& settings);
 		/** @brief Gets applied chunk dimensions, independent of Inspector drafts. */
 		const TerrainChunkSettings& getChunkSettings() const noexcept { return m_chunkSettings; }
-		/** @brief Gets row-major chunks; references expire after successful regeneration. Empty before generation. */
-		std::span<const TerrainChunk> getChunks() const noexcept { return m_chunks; }
+		/**
+		 * @brief Gets row-major chunks; references expire after successful regeneration.
+		 * @details GPU terrain performs a synchronous metadata readback on first request and caches it.
+		 * @return Empty before generation or on logged readback failure.
+		 * @thread_safety Main/game thread only.
+		 */
+		std::span<const TerrainChunk> getChunks() const noexcept;
 		/**
 		 * @brief Applies opt-in distance LOD transactionally; physics and height queries keep full resolution.
 		 * @param settings First transition distance and maximum simplification level.
@@ -150,30 +166,44 @@ namespace Engine
 		bool requestVegetation(const TerrainVegetationSettings& settings);
 		/** @brief Gets applied recipes, excluding pending requests and Inspector edits. */
 		const TerrainVegetationSettings& getVegetationSettings() const noexcept { return m_vegetationSettings; }
-		/** @brief Gets immutable local instance transforms paired with the current terrain. */
-		const TerrainVegetationPlacement& getVegetationPlacement() const noexcept { return m_vegetationPlacement; }
+		/** @brief Gets/caches a synchronous CPU compatibility snapshot of applied GPU placement; logs failure and preserves the cache. */
+		const TerrainVegetationPlacement& getVegetationPlacement() const;
+		/** @brief Returns GPU placement generations without CPU readback. Counts remain GPU-resident. */
+		const TerrainGpuVegetationPlacement& getGpuVegetationPlacement() const noexcept { return m_gpuVegetationPlacement; }
 		/** @brief Enables or disables editor-only viewport sculpting; this mode is not serialized. */
 		void setSculptModeEnabled(bool enabled) noexcept;
 		/** @brief Returns whether this Terrain accepts editor sculpt strokes. */
 		bool isSculptModeEnabled() const noexcept { return m_sculptModeEnabled; }
 		/** @brief Returns the current editor-only brush settings. */
 		const TerrainSculptBrush& getSculptBrush() const noexcept { return m_sculptBrush; }
-		/** @brief Begins a local-space stroke and captures its brush settings and flatten target. */
+		/**
+		 * @brief Begins a local-space stroke without requiring CPU heights for GPU terrain.
+		 * @details GPU Flatten captures its first source triangle height on GPU.
+		 */
 		bool beginSculptStroke(float x, float z);
 		/** @brief Adds a local-space point to the active stroke, interpolating stamps to avoid gaps. */
 		bool continueSculptStroke(float x, float z);
 		/** @brief Breaks stroke interpolation when the pointer leaves the terrain. */
 		void breakSculptStroke() noexcept;
-		/** @brief Queues one transactional rebuild for a changed stroke. */
+		/** @brief Queues one transactional GPU stroke/mesh/topology build; GPU no-op detection preserves the live revision. */
 		bool finishSculptStroke();
 		/** @brief Discards an uncommitted stroke. */
 		void cancelSculptStroke() noexcept;
 		/** @brief Returns whether a stroke currently owns temporary height samples. */
 		bool isSculptStrokeActive() const noexcept { return m_sculptStrokeActive; }
-		/** @brief Gets immutable index ranges matching getModel(), or null before generation. */
-		const std::shared_ptr<const TerrainLodSnapshot>& getLodSnapshot() const noexcept { return m_lodSnapshot; }
-		/** @brief Gets the generated model handle, invalid before first generation. Do not unload it externally. */
-		ModelHandle getModel() const noexcept { return m_model; }
+		/**
+		 * @brief Gets immutable index ranges matching getModel(), or null before generation or on logged failure.
+		 * @details GPU terrain performs a synchronous metadata readback on first request and caches it.
+		 * @thread_safety Main/game thread only.
+		 */
+		const std::shared_ptr<const TerrainLodSnapshot>& getLodSnapshot() const noexcept;
+		/**
+		 * @brief Gets the compatibility model, constructing it on demand for GPU terrain.
+		 * @return Cached model handle, or an invalid handle before generation or on logged failure.
+		 * @details This may synchronously regenerate and read back GPU geometry. Do not unload it externally.
+		 * @thread_safety Main/game thread only.
+		 */
+		ModelHandle getModel() const noexcept;
 		/** @brief Sets shadow participation. */
 		void setCastShadows(bool value) noexcept { m_castShadows = value; }
 		/** @brief Gets shadow participation. */
@@ -188,7 +218,11 @@ namespace Engine
 		{
 			return Serialization::CURRENT_TERRAIN_COMPONENT_VERSION;
 		}
-		/** @brief Saves samples/settings and vegetation model references; terrain source images are not required. */
+		/**
+		 * @brief Saves the currently applied rendering revision and vegetation references without requiring source images.
+		 * @details Waits for its CPU height snapshot on the terrain worker, without pumping frame callbacks.
+		 * Pending terrain builds are not saved; snapshot failure is logged and saving fails.
+		 */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores and validates samples and settings before replacing the terrain. */
 		bool deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload) override;
@@ -203,6 +237,7 @@ namespace Engine
 
 	private:
 		friend class GameObjectManager;
+		friend class TerrainColliderComponent;
 		struct DraftSettings
 		{
 			TerrainMeshSettings mesh;
@@ -219,23 +254,30 @@ namespace Engine
 			const TerrainChunkSettings& chunks, const TerrainLodSettings& lod, const TerrainVegetationSettings& vegetation);
 		TerrainBuildRequest makeBuildRequest() const;
 		bool queueBuild(TerrainBuildRequest request);
-		bool applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts = nullptr);
+		bool applyBuild(TerrainBuildResult&& result, const DraftSettings* submittedDrafts = nullptr,
+			const TerrainModelPreparer* prepareModel = nullptr);
 		void drawMaterialInspector();
 		void requestLayerTexture(std::size_t layer, std::size_t texture);
 		void drawVegetationInspector();
 		void requestVegetationModel(std::size_t layer);
 		bool applySculptStamp(float x, float z);
+		bool ensureCpuTopology() const noexcept;
+		bool ensureCpuHeightSnapshot(bool wait) const noexcept;
+		void cancelHeightSnapshot() const noexcept;
 
 		Heightmap m_heightmap;
 		TerrainMeshSettings m_settings;
 		TerrainMeshSettings m_editSettings;
 		TerrainChunkSettings m_chunkSettings;
 		TerrainChunkSettings m_editChunkSettings;
-		std::vector<TerrainChunk> m_chunks;
+		mutable std::vector<TerrainChunk> m_chunks;
 		TerrainLodSettings m_lodSettings;
 		TerrainLodSettings m_editLodSettings;
-		std::shared_ptr<const TerrainLodSnapshot> m_lodSnapshot;
+		mutable std::shared_ptr<const TerrainLodSnapshot> m_lodSnapshot;
 		std::shared_ptr<TerrainGenerationTask> m_generation;
+		mutable std::shared_ptr<TerrainGenerationTask> m_heightGeneration;
+		mutable std::shared_ptr<const TerrainHeightSnapshot> m_cpuSnapshot;
+		mutable std::uint64_t m_heightRequestedRevision = 0;
 		TerrainNoiseSettings m_noiseSettings;
 		TerrainNoiseSettings m_editNoiseSettings;
 		TerrainErosionSettings m_erosionSettings;
@@ -244,17 +286,18 @@ namespace Engine
 		TerrainMaterialSettings m_editMaterialSettings;
 		TerrainVegetationSettings m_vegetationSettings;
 		TerrainVegetationSettings m_editVegetationSettings;
-		TerrainVegetationPlacement m_vegetationPlacement;
+		mutable TerrainVegetationPlacement m_vegetationPlacement;
+		TerrainGpuVegetationPlacement m_gpuVegetationPlacement;
 		std::array<ModelRenderSubmission, TERRAIN_VEGETATION_LAYERS> m_vegetationSubmissions;
 		std::shared_ptr<const TerrainGpuMeshData> m_gpuMesh;
+		std::shared_ptr<const TerrainGpuHeightData> m_gpuHeights;
 		TerrainSculptBrush m_sculptBrush;
 		TerrainSculptBrush m_activeSculptBrush;
-		std::vector<float> m_sculptStrokeSamples;
-		std::vector<float> m_sculptScratch;
+		std::optional<TerrainSculptStroke> m_gpuSculptStroke;
 		Vector2 m_sculptLastPoint = Vector2::Zero;
-		float m_sculptFlattenTarget = 0.0f;
 		float m_sculptDistanceSinceStamp = 0.0f;
-		ModelHandle m_model;
+		mutable ModelHandle m_model;
+		std::uint64_t m_revision = 0;
 		MaterialHandle m_material;
 		std::uint32_t m_objectID = 0;
 		bool m_castShadows = true;

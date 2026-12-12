@@ -7,9 +7,6 @@
 
 namespace Engine
 {
-	class Heightmap;
-	struct ModelResource;
-
 	inline constexpr std::size_t TERRAIN_LAYER_COUNT = 4;
 	inline constexpr std::size_t TERRAIN_LAYER_TEXTURE_COUNT = TERRAIN_LAYER_COUNT * 3;
 
@@ -63,24 +60,6 @@ namespace Engine
 	 * @return True only for finite parameters, 1..4 layers and GUID/path pairs without path-only references.
 	 */
 	bool validateTerrainMaterial(const TerrainMaterialSettings& settings);
-
-	/**
-	 * @brief Computes ordered automatic layer weights in local terrain space.
-	 * @param settings Validated surface settings.
-	 * @param height Normalized height sample in [0,1].
-	 * @param slope Local-space slope in degrees [0,90].
-	 * @return Nonnegative normalized RGBA weights. Layer zero fills uncovered regions.
-	 */
-	Vector4 terrainLayerWeights(const TerrainMaterialSettings& settings, float height, float slope) noexcept;
-
-	/**
-	 * @brief Writes automatic blend weights to generated vertex colors without changing geometry.
-	 * @param heights Source samples, matching the single terrain mesh vertex count.
-	 * @param settings Validated layer settings; disabled surfaces use white vertex colors.
-	 * @param model Generated single-mesh terrain model.
-	 * @return True on success; invalid input is logged before any vertex is changed.
-	 */
-	bool applyTerrainLayerWeights(const Heightmap& heights, const TerrainMaterialSettings& settings, ModelResource& model);
 
 	/**
 	 * @brief Resolves texture hints and registers GUID/path pairs without loading GPU textures.

@@ -1,10 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 namespace Engine
 {
-	class Heightmap;
-	struct ModelResource;
-
 	/** @brief Local-space terrain dimensions and UV tiling. */
 	struct TerrainMeshSettings
 	{
@@ -27,13 +27,14 @@ namespace Engine
 	bool validateTerrainMeshSettings(const TerrainMeshSettings& settings);
 
 	/**
-	 * @brief Builds a centered XZ grid, +Y-facing triangles and an orthonormal tangent frame.
-	 * @param heightmap Valid normalized samples. Height is offset + sample * scale.
-	 * @param settings Physical dimensions and UV tiling; no implicit image resampling.
-	 * @param destination Replaced only on success with one mesh, one submesh and identity node.
-	 * @return True on success. Invalid settings are logged.
-	 * @thread_safety Thread-safe for independent destinations and immutable inputs.
+	 * @brief Builds row-major +Y-facing grid triangles without reading GPU-generated indices.
+	 * @param width Number of X samples, in [2, Heightmap::MAX_DIMENSION].
+	 * @param height Number of Z samples, in [2, Heightmap::MAX_DIMENSION].
+	 * @param destination Replaced only on success.
+	 * @return True on success, false on logged invalid dimensions.
+	 * @thread_safety Thread-safe for independent destinations.
 	 */
-	bool buildTerrainModel(const Heightmap& heightmap, const TerrainMeshSettings& settings,
-		ModelResource& destination);
+	bool buildTerrainGridIndices(std::uint32_t width, std::uint32_t height,
+		std::vector<std::uint32_t>& destination);
+
 }

@@ -11,6 +11,9 @@ namespace Engine
 {
 	class DX12UploadBuffer;
 	struct MaterialAsset;
+	struct TerrainLodSettings;
+	struct TerrainGpuMeshData;
+	struct TerrainGpuVegetationData;
 
 	/**
 	 * @brief RenderItemが描画されるパス。
@@ -67,6 +70,10 @@ namespace Engine
 		RenderPassType pass = RenderPassType::Opaque;                   //!< 描画Pass
 		bool animationBoundsValid = false;                             //!< 現在のSkinning Paletteを包含するBoundsを算出済みか
 		bool receiveSssr = false;                                      //!< Whether this surface receives SSSR.
+		const TerrainGpuMeshData* terrainGpuMesh = nullptr;             //!< Whole-terrain GPU metadata; one item per terrain/pass, not per chunk.
+		const TerrainLodSettings* terrainLodSettings = nullptr;           //!< Applied GPU LOD recipe; non-owning frame reference.
+		const TerrainGpuVegetationData* gpuVegetation = nullptr;         //!< Immutable GPU placement/count, retained by renderer frame slots.
+		Matrix vegetationNodeMatrix = Matrix::Identity;                 //!< Model node applied before GPU local placement and parent world transform.
 
 		/** @brief Static Boundsまたは検証済みPose Boundsをカリングに使用できるか。 @return 使用可能時true。 */
 		bool hasCullableBounds() const noexcept { return skinningPalette == nullptr || animationBoundsValid; }

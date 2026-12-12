@@ -1,6 +1,7 @@
 ﻿#include "Pch.h"
 #include "Graphics\DirectX12\Rendering\ModelCommandRecorder.h"
 #include "Graphics\DirectX12\Culling\GpuOcclusionCulling.h"
+#include "Graphics\DirectX12\Culling\TerrainLodSelection.h"
 #include "Graphics\DirectX12\Pipeline\Pipeline.h"
 #include "Graphics\DirectX12\Resource\Descriptor.h"
 #include "Core\Threading\JobSystem.h"
@@ -193,12 +194,26 @@ namespace Engine
 			}
 			native.SetGraphicsRootShaderResourceView(0, draw.instances);
 			native.SetGraphicsRoot32BitConstant(6,
-				draw.cachedSkinning != nullptr ? 1u : 0u, 0);
+				(draw.cachedSkinning != nullptr ? 1u : 0u) | (item.gpuVegetation ? 2u : 0u), 0);
+			native.SetGraphicsRootShaderResourceView(7, item.gpuVegetation ? draw.vegetationTransforms : draw.instances);
+			native.SetGraphicsRoot32BitConstants(8, 16, &item.vegetationNodeMatrix, 0);
 			const MaterialParameterValues& properties = item.materialProperties.getValues();
 			native.SetGraphicsRoot32BitConstants(4, 16, &properties.baseColor.x, 0);
 			const std::uint32_t mask = item.materialProperties.getOverrideMask();
 			native.SetGraphicsRoot32BitConstants(4, 1, &mask, 16);
-			if (state.culling != nullptr && state.culling->execute(native, draw.itemIndex))
+			if (item.gpuVegetation)
+			{
+				if (!state.vegetationSignature || !draw.vegetationArguments || !draw.vegetationTransforms)
+				{
+					LOG_ERROR("[TerrainVegetation] Missing GPU vegetation draw bindings.");
+					return false;
+				}
+				native.ExecuteIndirect(state.vegetationSignature, 1, draw.vegetationArguments,
+					draw.vegetationArgumentOffset, nullptr, 0);
+				++context.statistics.indirectCallCount;
+			}
+			else if ((state.culling != nullptr && state.culling->execute(native, draw.itemIndex))
+				|| (state.terrainLods != nullptr && state.terrainLods->execute(native, draw.itemIndex)))
 			{
 				++context.statistics.indirectCallCount;
 			}

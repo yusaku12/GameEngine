@@ -14,6 +14,7 @@ namespace Engine
 	class DX12GraphicsPipeline;
 	class DX12GpuOcclusionCulling;
 	class DX12ShaderVisibleDescriptorHeaps;
+	class DX12TerrainLodSelection;
 
 	/**
 	 * @brief 描画コマンド記録のために準備されたモデル描画データ
@@ -32,6 +33,9 @@ namespace Engine
 		const D3D12_VERTEX_BUFFER_VIEW* cachedSkinning = nullptr; //!< Skinning済みの追加頂点データ。未使用時はnullptr。
 		std::array<std::uint32_t, 5> textureDescriptorIndices{}; //!< Material texture SRV indices in the shared resource heap.
 		std::array<std::uint32_t, TERRAIN_LAYER_TEXTURE_COUNT> terrainTextureDescriptorIndices{}; //!< Terrain layer SRV indices in the shared resource heap.
+		D3D12_GPU_VIRTUAL_ADDRESS vegetationTransforms = 0;    //!< Optional GPU local placement matrices.
+		ID3D12Resource* vegetationArguments = nullptr;         //!< Frame-owned indirect argument buffer.
+		std::uint64_t vegetationArgumentOffset = 0;            //!< Offset of this item's indexed draw arguments.
 	};
 
 	/**
@@ -53,6 +57,8 @@ namespace Engine
 		D3D12_VIEWPORT shadowViewport{};               //!< 描画対象の RenderItem のシャドウマップ用ビューポート
 		D3D12_RECT shadowScissor{};                    //!< 描画対象の RenderItem のシャドウマップ用シザー矩形
 		const DX12GpuOcclusionCulling* culling = nullptr; //!< 同フレーム色描画用GPU可視判定への非所有参照
+		const DX12TerrainLodSelection* terrainLods = nullptr; //!< Per-view GPU draw arguments, also used by depth and shadow.
+		ID3D12CommandSignature* vegetationSignature = nullptr; //!< Indexed draw signature; count is copied GPU-to-GPU.
 	};
 
 	/**

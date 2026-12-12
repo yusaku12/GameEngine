@@ -3,7 +3,6 @@
 #include "Graphics\DirectX12\Device\Device.h"
 #include "Graphics\DirectX12\Command\Fence.h"
 #include "Graphics\Renderer\SkinningPaletteSnapshot.h"
-#include "Terrain\Generation\TerrainGpuMesh.h"
 #include "Core\CoreDefines.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
@@ -37,11 +36,8 @@ namespace Engine
 			{
 				if (mesh == nullptr)
 					continue;
-				if (!resource->terrainGpuMesh)
-				{
-					succeeded = mesh->indexBuffer.finalize() && succeeded;
-					succeeded = mesh->vertexBuffer.finalize() && succeeded;
-				}
+				succeeded = mesh->indexBuffer.finalize() && succeeded;
+				succeeded = mesh->vertexBuffer.finalize() && succeeded;
 			}
 		}
 		if (!succeeded)
@@ -56,28 +52,19 @@ namespace Engine
 		return true;
 	}
 
-	ModelGpuResource* ModelGpuCache::getOrCreate(const ModelHandle handle, std::shared_ptr<const ModelResource> snapshot,
-		std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh)
+	ModelGpuResource* ModelGpuCache::getOrCreate(const ModelHandle handle, std::shared_ptr<const ModelResource> snapshot)
 	{
 		if (m_device == nullptr || m_fence == nullptr || !handle.isValid())
 			return nullptr;
 		const std::uint64_t key = makeKey(handle);
 		if (const auto found = m_resources.find(key); found != m_resources.end())
-		{
-			if (terrainGpuMesh && found->second->terrainGpuMesh != terrainGpuMesh)
-			{
-				LOG_ERROR("[ModelGpuCache] A model handle cannot replace its immutable terrain GPU resource.");
-				return nullptr;
-			}
 			return found->second.get();
-		}
 
 		try
 		{
 			if (snapshot == nullptr)
 				snapshot = ModelManager::instance().get(handle);
-			std::unique_ptr<ModelGpuResource> resource = createResource(
-				handle, std::move(snapshot), std::move(terrainGpuMesh));
+			std::unique_ptr<ModelGpuResource> resource = createResource(handle, std::move(snapshot));
 			if (resource == nullptr)
 				return nullptr;
 
@@ -117,11 +104,9 @@ namespace Engine
 		{
 			if (mesh == nullptr)
 				continue;
-			if (!found->second->terrainGpuMesh)
-			{
-				succeeded = mesh->vertexBuffer.markUsed(fenceValue) && succeeded;
+			if (mesh->indexBuffer.get() != nullptr)
 				succeeded = mesh->indexBuffer.markUsed(fenceValue) && succeeded;
-			}
+			succeeded = mesh->vertexBuffer.markUsed(fenceValue) && succeeded;
 		}
 		return succeeded;
 	}
@@ -144,11 +129,8 @@ namespace Engine
 				{
 					if (mesh == nullptr)
 						continue;
-					if (!resource.terrainGpuMesh)
-					{
-						finalized = mesh->indexBuffer.finalize() && finalized;
-						finalized = mesh->vertexBuffer.finalize() && finalized;
-					}
+					finalized = mesh->indexBuffer.finalize() && finalized;
+					finalized = mesh->vertexBuffer.finalize() && finalized;
 				}
 				if (!finalized)
 				{
@@ -171,7 +153,7 @@ namespace Engine
 	}
 
 	std::unique_ptr<ModelGpuResource> ModelGpuCache::createResource(const ModelHandle handle,
-		std::shared_ptr<const ModelResource> source, std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh)
+		std::shared_ptr<const ModelResource> source)
 	{
 		if (source == nullptr)
 			return nullptr;
@@ -179,14 +161,6 @@ namespace Engine
 		auto resource = std::make_unique<ModelGpuResource>();
 		resource->handle = handle;
 		resource->source = std::move(source);
-		resource->terrainGpuMesh = std::move(terrainGpuMesh);
-		if (resource->terrainGpuMesh
-			&& (resource->terrainGpuMesh->resource == nullptr || resource->terrainGpuMesh->resource->get() == nullptr
-				|| resource->source->meshes.size() != 1))
-		{
-			LOG_ERROR("[ModelGpuCache] Invalid GPU-resident terrain geometry for Model {}:{}.", handle.index, handle.generation);
-			return nullptr;
-		}
 		std::vector<Matrix> nodeTransforms(resource->source->nodes.size(), Matrix::Identity);
 		for (std::size_t nodeIndex = 0; nodeIndex < resource->source->nodes.size(); ++nodeIndex)
 		{
@@ -237,45 +211,25 @@ namespace Engine
 			if (!mesh->skinningBounds.initialize(vertices))
 				LOG_WARNING("[ModelGpuCache] Animated bounds unavailable for mesh '{}'; animated culling will be bypassed.",
 					sourceMesh.name);
-			if (resource->terrainGpuMesh)
+			if (!mesh->vertexBuffer.initialize(*m_device->get(), *m_fence, vertexBufferSize)
+				|| !mesh->indexBuffer.initialize(*m_device->get(), *m_fence, indexBufferSize)
+				|| !mesh->vertexBuffer.write(std::as_bytes(vertices))
+				|| !mesh->indexBuffer.write(std::as_bytes(indices)))
 			{
-				const auto& terrain = *resource->terrainGpuMesh;
-				if (terrain.vertexCount != vertices.size() || terrain.indexCount != indices.size()
-					|| terrain.vertexBufferView.BufferLocation == 0
-					|| terrain.vertexBufferView.SizeInBytes != vertexBufferSize
-					|| terrain.vertexBufferView.StrideInBytes != sizeof(ModelVertex)
-					|| terrain.indexBufferView.BufferLocation == 0
-					|| terrain.indexBufferView.SizeInBytes != indexBufferSize
-					|| terrain.indexBufferView.Format != DXGI_FORMAT_R32_UINT)
-				{
-					LOG_ERROR("[ModelGpuCache] GPU terrain geometry does not match its CPU metadata.");
-					return nullptr;
-				}
-				mesh->vertexBufferView = terrain.vertexBufferView;
-				mesh->indexBufferView = terrain.indexBufferView;
+				LOG_ERROR("[ModelGpuCache] MeshのGPU Uploadに失敗しました: {}", sourceMesh.name);
+				return nullptr;
 			}
-			else
-			{
-				if (!mesh->vertexBuffer.initialize(*m_device->get(), *m_fence, vertexBufferSize)
-					|| !mesh->indexBuffer.initialize(*m_device->get(), *m_fence, indexBufferSize)
-					|| !mesh->vertexBuffer.write(std::as_bytes(vertices))
-					|| !mesh->indexBuffer.write(std::as_bytes(indices)))
-				{
-					LOG_ERROR("[ModelGpuCache] MeshのGPU Uploadに失敗しました: {}", sourceMesh.name);
-					return nullptr;
-				}
 
-				mesh->vertexBufferView = {
-					.BufferLocation = mesh->vertexBuffer.getGpuVirtualAddress(),
-					.SizeInBytes = static_cast<UINT>(mesh->vertexBuffer.getSize()),
-					.StrideInBytes = sizeof(ModelVertex),
-				};
-				mesh->indexBufferView = {
-					.BufferLocation = mesh->indexBuffer.getGpuVirtualAddress(),
-					.SizeInBytes = static_cast<UINT>(mesh->indexBuffer.getSize()),
-					.Format = DXGI_FORMAT_R32_UINT,
-				};
-			}
+			mesh->vertexBufferView = {
+				.BufferLocation = mesh->vertexBuffer.getGpuVirtualAddress(),
+				.SizeInBytes = static_cast<UINT>(mesh->vertexBuffer.getSize()),
+				.StrideInBytes = sizeof(ModelVertex),
+			};
+			mesh->indexBufferView = {
+				.BufferLocation = mesh->indexBuffer.getGpuVirtualAddress(),
+				.SizeInBytes = static_cast<UINT>(mesh->indexBuffer.getSize()),
+				.Format = DXGI_FORMAT_R32_UINT,
+			};
 			const std::size_t meshIndex = resource->meshes.size();
 			for (std::size_t nodeIndex = 0; nodeIndex < resource->source->nodes.size(); ++nodeIndex)
 			{

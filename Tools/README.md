@@ -1700,7 +1700,8 @@ Model の scissor rectangle は clear と同じ floor/ceil 規約を使います
 範囲外または有限でない入力は明示的に失敗させます。
 
 統計は直接送信、indirect 送信、完了した GPU color draw を区別します。
-**Frustum-visible Objects** はオクルージョン判定の統計ではありません。
+**CPU-visible Objects + GPU Terrain Candidates** は CPU 可視モデルと GPU 地形候補の数であり、
+GPU frustum／オクルージョン判定の統計ではありません。
 **Occluded Color Instances** は一意な GameObject 数ではなく、submesh instance 数を数えます。
 完了済み slot の統計は現在フレームより遅れることがあり、その slot でカリングが無効なら0を返します。
 カリング有効／無効時の GPU frame time を比較してください。小規模な Scene では Hi-Z の構築と
@@ -1773,9 +1774,7 @@ Terrain Inspector では次の項目を設定できます。
 - **Create Flat**: 指定した X/Z サンプル数と一定の正規化値で高さを置き換えます。
   インポート済み高さデータも置き換えられます。
 - **Generate Noise**: seed 付き Perlin noise または FBM で高さを置き換え、編集済み mesh 寸法を適用します。
-  以下のプロシージャル生成設定を参照してください。
-- **Generate Noise (GPU)**: Compute Shader による Perlin/FBM を明示的に使用し、正準高さデータを
-  非同期で読み戻します。既定は CPU です。
+  Compute Shader を使用し、正準高さを GPU 上に保持します。GPU backend が未初期化の場合は失敗します。
 - **Background** の段階／時間と **Cancel Terrain Generation**: 生成とすべての Apply ボタンは
   作業をキューに入れ、完了結果が安全なフレーム境界で適用されるまで現在の Terrain を維持します。
 
@@ -1849,10 +1848,10 @@ Generator が解像度、周波数、octave 数を黙って変更することは
 最大設定値は演算と割り当ての安全上限であり、毎フレーム、12 octaves で数百万頂点の Terrain を
 生成する推奨値ではありません。バックグラウンド生成については後述の Phase 7 を参照してください。
 
-`Source\Terrain\Generation\TerrainNoise.h` の `generateTerrainNoise` は Model を登録せずに
-CPU 高さデータを生成します。`TerrainComponent::generateNoise` は高さマップと mesh 設定を生成し、
-トランザクション方式で適用します。同じビルド内では、生成順や他のエンジン乱数処理にかかわらず、
-同じ recipe から同じサンプルが得られます。
+`TerrainComponent::generateNoise` は GPU 高さと mesh を生成し、トランザクション方式で適用します。
+CPU 高さが必要な場合は `getHeightSnapshot()`、保存には現在の描画世代の同期 snapshot を使います。
+同じ GPU／driver／ビルド内では、生成順や他のエンジン乱数処理にかかわらず、
+同じ recipe から同じ GPU サンプルが得られます。
 
 現行 Terrain payload version 8 は、**最後に正常適用された noise recipe** を保存します。
 Scene/Prefab/Play の複製では実際の高さサンプルと recipe の両方を保持します。
@@ -1978,13 +1977,15 @@ Local XZ のクエリ範囲にはグリッド境界を含みます。高さは�
 world XZ における**最も高い**垂直交点と上向き法線を返します。逆変換可能な affine transform に対応し、
 メモリ割り当てを行わないグリッド走査を使います。投影された Terrain の範囲外では
 `std::nullopt` を返します。共有 edge では隣接するどちらかの面法線が使われる場合があります。
-無効／有限でない query 入力はログに記録します。Query は適用済み Terrain data を使い、
+無効／有限でない query 入力はログに記録します。Query は最新の完了済み CPU snapshot とその mesh 設定を使い、
+GPU 地形更新後は旧世代を返す場合があります。初回 snapshot が未完成なら `std::nullopt` です。
+現在の描画世代の snapshot は要求時に非同期取得します。
 Collider Center、有効状態、filter とは独立しています。
 
 ## 常駐チャンク管理 (Phase 5)
 
-Terrain は引き続き **1つの GameObject、正準 heightmap 1つ、生成 model handle 1つ**で構成されますが、
-Model はチャンクごとに1つの mesh を含みます。TerrainCollider は同じ actor 上に、
+Terrain は **1つの GameObject、不変の正準 GPU 高さ、要求時の CPU snapshot／互換 model**で構成されます。
+互換 Model はチャンクごとに1つの mesh を含みます。TerrainCollider は同じ actor 上に、
 各チャンクに対応する static PhysX triangle shape を1つずつ作成します。
 Query と collision event は非表示の子 object ではなく、元の TerrainCollider／GameObject を識別します。
 
@@ -2003,26 +2004,61 @@ Query と collision event は非表示の子 object ではなく、元の Terrai
 Phase 6 では任意の LOD と早期チャンクカリングを追加し、Phase 7 では Inspector の再構築を
 バックグラウンドで行います。Terrain 全体の bounds は維持されます。
 
-法線、tangent frame、自動レイヤー weight は**グリッド全体**から計算してから分割します。
-境界頂点では位置、法線、tangent、bitangent、UV、color を同一に複製します。
+法線、tangent frame、自動レイヤー weight は**グリッド全体**から計算します。
+GPU 地形は全チャンクで頂点を共有し、互換用 CPU モデルを要求した場合は境界頂点を複製します。
 UV は Terrain 全体の座標を維持し、チャンクごとにテクスチャが繰り返し開始されることはありません。
-各 cell は1つのチャンクだけに属します。共有 edge では頂点を重複させますが、三角形は重複しません。
-LOD 0 と衝突形状は元の対角線を維持します。高さクエリは Terrain 全体の正準 sample を使うため、
+各 cell は1つのチャンクだけに属し、三角形は重複しません。
+LOD 0 と衝突形状は元の対角線を維持します。高さクエリは Terrain 全体の完了済み snapshot を使うため、
 結果は分割サイズに依存しません。
 
 レンダラー初期化後の地形構築では、独立した Compute キューで全グリッドの頂点、
-三角形インデックス、平滑法線、tangent frame、自動レイヤー weight を生成し、
-CPU に読み戻した完全 mesh をチャンク分割・PhysX cook・LOD に使用します。
-位置と UV の軸および高さのスケーリングは CPU で準備し、既存の高さクエリと衝突形状の
-浮動小数点位置を一致させます。GPU と CPU の法線・weight は演算精度の違いにより
-完全には一致しない場合があります。急峻なレイヤー境界（傾斜ブレンドが1度以下）や
-非正規化浮動小数点値を含む場合は、境界での誤判定を避けるため weight を CPU で補正します。
-レンダラー初期化前のシーン読み込みなどでは従来の CPU
-生成を使います。GPU の提出・同期に失敗した場合はエラーとして構築を中止し、適用済み地形を保持します。
-読み戻しと一時的な完全 mesh のメモリ・処理コストがあるため、高速化は保証されません。
+三角形インデックス、平滑法線、tangent frame、自動レイヤー weight を生成します。
+通常の Terrain component では頂点 snapshot を生成・readback せず、CPU 描画モデルも保持しません。
+GPU が分割座標、bounds、LOD range と全体 grid 向け index を生成します。
+通常 build は Noise／Flat → mesh → chunk bounds／LOD index を**同じ Compute Command List の1回の提出**に連結し、
+mesh 完了時の CPU fence 待機や readback を挟みません。GPU の UAV→SRV transition で後続段階へ渡します。
+index buffer サイズは chunk の寸法と LOD 設定から事前に算出し、metadata と index の生成を
+同じ compute submission に記録します。metadata の CPU readback を待ってから index を生成する必要はありません。
+shader は chunk 座標、有限な bounds、LOD range、index 容量と総数を GPU で検証し、
+無効な chunk の index を書き込みません。4-byte の検証 status だけを読み戻し、
+異常時はログに記録して旧地形を保持します。
+背景生成は最終 status の準備を非ブロッキング確認し、明示的な CPU fence 待機を行いません。通常 build の全体 bounds は
+mesh 設定の X/Z 範囲と正規化高さ `[0,1]` から保守的に構成し、CPU 高さの走査も readback も不要です。
+実際の chunk bounds は GPU 頂点から計算します。明示的な CPU 互換 model は従来の正確な全体 bounds を持ちます。
+描画はその GPU index buffer を直接参照し、CPU による描画用 index 変換・upload は行いません。
+描画・GPU LOD 選択の chunk 数は構築時に算出した GPU metadata の件数を使い、CPU 互換モデル用の chunk 別 index view を
+必要としません。
+生成時の chunk metadata も不変 GPU resource として保持し、次の worker build と共有して書き換えません。
+通常の component build は metadata と chunk/LOD index を読み戻しません。
+`getChunks()` または `getLodSnapshot()` の初回呼び出し時に metadata を同期 readback・検証して
+両方の CPU 互換情報をキャッシュし、再生成時に破棄します。失敗時はログを出し、空または null を返します。
+PhysX は高さと設定から必要なフル解像度の位置・三角形を一時生成して cook します。
+GPU Terrain component は描画世代を適用後、保持した GPU 高さから物理用 snapshot をワーカーで
+readback・cook し、frame barrier で衝突を更新します。物理の準備を待って描画を適用する必要はありません。
+それまでは旧衝突が有効で、初回 snapshot が未完成なら衝突はありません。
+`getModel()` が呼ばれた場合のみ別の GPU 生成で64 bytes/vertex の snapshot と全 chunk/LOD index を
+同期 readback して互換 CPU モデルを作り、次の地形更新まで保持します。呼び出しには待機とメモリが必要です。
+通常の build は GPU-only です。CPU model が必要な場合は `getModel()` を明示的に呼び出してください。
+通常 build 結果の未使用な bounds-only CPU model は廃止し、全体 bounds は `TerrainGpuMeshData::localBounds` に保持します。
+GPU Terrain は通常モデルの GPU cache を経由せず直接描画します。未使用の CPU model＋GPU Terrain buffer 併用経路と
+専用のチャンク別 index buffer view は廃止し、描画には全体の `chunkDrawIndexBufferView` と GPU metadata を使用します。
+明示的な CPU 互換モデルは通常モデルと同じ upload／fence 管理で描画できます。
+CPU model の構築は明示的な互換 API に限定し、未使用の Sculpt・植生向け GPU 専用同期 wrapper と書き込みのみの計測項目も削除しました。
+位置と UV の軸は CPU で準備します。Mesh shader は正規化 GPU 高さと現在の height scale／offset から
+頂点 Y を計算するため、寸法・高さ変換・マテリアル・chunk／LOD の変更でも GPU 高さを再利用できます。
+`TerrainGpuMesh::readHeightSnapshot()` は、保持した GPU 高さ世代から CPU snapshot を取得・検証する
+同期 API です。CPU 高さ／PhysX の専用 snapshot task がワーカーから呼び出します。
+通常の GPU Noise／Flat 生成と GPU 高さの再利用では、高さ readback と CPU 高さの常時保持を行いません。
+生成時の CPU model／高さ snapshot 切替フラグは廃止しました。保存・物理・CPU API の専用境界でのみ読み戻します。
+Terrain shader は `-denorm preserve` と高さ変換の `precise` 演算を使い、非正規化値による
+CPU 再生成をなくします。検証で不一致を検出した場合はエラーとして旧地形を保持し、再生成しません。
+急峻な境界やゼロ幅の傾斜ブレンドも GPU で計算し、描画と CPU snapshot は同じ weight を使います。
+CPU 補正と、それに伴う CPU mesh upload への切替は廃止しました。GPU の計算結果を採用します。
+Terrain の生成には初期化済み GPU backend が必要です。未初期化、提出・同期の失敗はログに記録し、
+構築を中止して適用済み地形を保持します。検証 status の読み戻しは残るため、高速化は保証されません。
 分割によって heightmap の上限が増えたり、out-of-core storage が使えるようになったりはしません。
-分割変更では完全な Model、cook 済みチャンク asset、backend shape を staging してから、
-稼働中のリソースを置き換えます。割り当て／cook／backend の失敗時は適用済み Terrain と衝突形状を維持します。
+GPU 分割変更は描画と衝突を別々に staging して置き換えます。描画 build／snapshot 提出の失敗は旧 Terrain を
+維持し、snapshot readback／cook／backend の失敗は新しい描画を戻さず旧衝突を維持します。
 キュー済み model/material snapshot は submission fence が完了するまで古いチャンクを保持します。
 ジオメトリ変更時は Character Controller の cache を無効にします。Contact/trigger の計数は
 shape pair ごとに追跡しつつ、body が隣り合う複数チャンクに接触した場合も GameObject 単位の
@@ -2048,6 +2084,34 @@ if (terrain->setChunkSettings({ 32 }))
 同じ順序で不変の cook 済み asset を公開します。旧 `getPhysicsAsset()` が返すのは**最初のチャンクのみ**です。
 生成済み model handle を外部から unload しないでください。
 
+### 物理用 snapshot と互換 API の世代
+
+PhysX 三角形方式は維持します。HeightField や GPU 物理への変更は行いません。
+`TerrainComponent::getRevision()` は適用済み地形、`TerrainColliderComponent::getSourceRevision()` は
+現在の衝突 asset の世代です。`getRequestedRevision()` と `getSnapshotStatus()` は物理の追従状況を返します。
+GPU 高さの readback は **8 bytes/sample** の1 payloadで、三角形 cook 用 CPU データは task 完了後に解放します。
+この task は描画 mesh／topology を再生成しません。衝突が追いついていない間の PhysX raycast は旧衝突を返します。
+初回は snapshot 適用後、次の collider activation／fixed update から PhysX shape が有効になります。
+
+新しい地形で pending snapshot をキャンセルし、frame barrier でも世代を照合します。
+無効化・破棄時も pending callback をキャンセルします。失敗時に無限再試行せず、Inspector の
+**Refresh Collision Snapshot** または `requestSnapshot()` で明示的に再試行できます。
+Inspector には衝突／要求世代、snapshot 状態、readback bytes／payload 数を表示します。
+
+`getHeightSnapshot()` は要求時の**適用済み描画 revision**を非同期取得し、最新の完了済み CPU snapshot を返します。
+取得中は旧 snapshot を維持し、初回未準備なら null です。Heightmap／mesh 設定／revision は一体で保持し、
+現在の描画設定と旧 CPU 高さを混ぜません。`sampleLocalSurface()`／`sampleWorldSurface()` もこの契約を使います。
+`getHeightmap()` は nullable な `const Heightmap*` に変更しました。ポインターは snapshot 更新時に失効するため、
+保持・世代確認には `getHeightSnapshot()` を使用してください。
+Inspector の **Terrain revision / CPU snapshot revision** と **CPU height snapshot** で追従状態を確認できます。
+失敗時は旧 snapshot を維持し、自動で無限再試行せず **Refresh CPU Height Snapshot**／`requestHeightSnapshot()` で再試行します。
+
+保存は現在の適用済み描画 revision の CPU snapshot をワーカー完了まで待ちます。
+Frame callback は pump せず、未適用の生成要求は保存しません。失敗時は保存も失敗します。
+複製と `getModel()` も現在の CPU 高さを明示的に待ちます。Chunk／LOD 互換 API の同期 metadata cache は維持します。
+GPU 高さ snapshot は **8 bytes/sample** の1 payloadで、CPU 高さ・物理・描画の revision は独立です。
+通常 Noise／Flat 描画 build はこの payload を発生させず、植生無効時の readback は topology status の **1 payload / 4 bytes** のみです。
+
 Terrain payload version 8 は、埋め込み高さ、寸法、noise recipe、マテリアル設定、チャンク cell 数を
 保存します。Scene/Prefab/Play は同じ分割を独立したジオメトリで復元し、cook 済み衝突形状を再生成します。
 個別チャンクファイルや外部 physics ファイルは不要です。version 8 以外の payload と無効なチャンク設定は
@@ -2069,6 +2133,8 @@ LOD は現行 Terrain payload version 8 でも **既定で無効**です。versi
 チャンク AABB 上の**最も近い点**までの距離で LOD を選びます。親変換、回転、非一様 scale も考慮します。
 距離が `D` 未満なら level 0、`[D,2D)` なら level 1、`[2D,4D)` なら level 2 とし、
 利用可能な level と Maximum LOD の範囲に収めます。境界値ちょうどでは粗い level を選びます。
+GPU 地形では Direct queue の compute pass が view ごとの距離判定と indirect draw 引数を生成し、
+CPU は level を選択しません。GPU の color/depth は同じ FP32 入力・演算を使います。
 幅／奥行きが小さい、または端数のチャンクでは利用可能な level が少ない場合があります。
 候補 level は三角形数を確実に減らす場合のみ採用します。幅または奥行きが2 cells 以下のチャンクは level 0 のままです。
 
@@ -2079,24 +2145,47 @@ LOD は現行 Terrain payload version 8 でも **既定で無効**です。versi
 レイヤー weight は変わりません。簡略化で内側のサーフェスは変化し、距離境界で急に切り替わると
 pop が生じることがあります。この段階では geomorphing、hysteresis、screen-error による選択は行いません。
 
-LOD が無効な場合も含め、マテリアル／draw の準備**前**にチャンク bounds をカメラ frustum と照合します。
-視錐台の外にあるチャンクはカメラ向け color/depth item を送信しません。
-選択された color、depth pre-pass、既存 Hi-Z draw は同じ index range を使います。
+GPU 地形は LOD が無効でも、CPU による地形全体／各チャンクの frustum 判定を行いません。
+CPU は material、instance constants、RenderItem を**地形×pass 単位**で準備します。
+GPU 地形の描画提出は CPU Model handle／snapshot や CPU LOD snapshot を必要としません。
+GPU resource に地形全体 bounds と LOD 設定を保持し、描画後は対応する frame fence 完了まで
+Renderer が resource を保持します。互換 Model は API 要求時のみ構築し、PhysX は高さから cook します。
+不透明／alpha-test の color と depth が各1 item、影が有効なら各 cascade が1 item で、通常は最大5 item です。
+各 pass の GPU 入力は208 bytes の world matrix、clip plane、カメラ／LOD 設定だけです。
+チャンクごとの bounds／LOD range の再計算・毎フレーム upload や可視数の同期 readback はありません。
+GPU が常駐 metadata から world AABB を計算し、frustum 判定、LOD 選択、可視 command の圧縮と counter 生成を行います。
+各 pass は count buffer 付き `ExecuteIndirect` 1回で可視チャンクだけを描きます。最大 command 容量は
+20 bytes×全候補チャンク数（16-byte 境界に切上げ）、counter は16 bytes/pass です。
+FP32 の変換・plane 比較には入力の大きさに応じた保守的 margin を使い、境界付近は余分に残す場合があります。
+明示的な CPU 互換 Model を別途提出する場合、汎用 Model Renderer の CPU カリング／LOD 選択を使います。
+TerrainComponent の通常描画は常に GPU resource を提出し、CPU cache を描画に使用しません。
+
+GPU の color と depth pre-pass は同じ frustum／LOD 入力を使います。
+Hi-Z が有効なら depth／shadow の後に、同フレームの Hi-Z で color stream だけを再圧縮します。
+通常モデルと共通の保守的 Hi-Z 判定を使い、地形だけの Scene でも hierarchy を生成します。
+FidelityFX SPD が使った private heap は共有 heap へ戻してから地形を処理します。
+透明モデルは従来の経路を維持し、GPU 地形に透明 material を渡した場合はエラーを記録します。
 Shadow は**各 cascade の light-space 範囲と level 0**を使います。カメラ外のチャンクも可視領域に影を落とせます。
 カメラ LOD を変更しても shadow geometry は簡略化されません。Cast Shadows と camera layer は
 通常のエンジン動作に従います。Frustum が無効な場合は保守的にカリングを迂回します。
+GPU 地形の shadow depth 範囲は地形全体の bounds から保守的に拡張し、light-space XY の
+チャンク判定は GPU で行います。CPU 高さ snapshot と PhysX の構築は引き続き別途必要です。
 
 正準高さクエリと PhysX は常にフル解像度三角形を使います。LOD 生成後に TerrainCollider を追加／再有効化しても、
 追加された代替 index が重複する衝突ジオメトリとして cook されることはありません。
 LOD range／設定はキュー済み model snapshot と対になる不変 snapshot です。
 再生成、カメラ変更、所有者の破棄によってキュー済み draw の参照先が変わることはありません。
 
-Renderer の Model 統計には可視／カリング済み／shadow チャンク数と、選択 LOD／フル解像度での
-カメラ描画三角形数が表示されます。これは**GPU occlusion より前**の CPU 送信数であり、
-GPU 上で可視な三角形数ではありません。`RendererStatistics::terrainLodChunks` から
-選択 level の内訳を取得できます。LOD が削減するのは三角形数であり、vertex buffer の常駐量や
-チャンク draw 数ではありません。代替 index range はメモリを増やします。
-早期カリングは draw 送信を減らしますが、フル解像度 shadow のジオメトリコストは意図的に維持します。
+Renderer の Model 統計では CPU 可視／CPU カリング済みチャンクと GPU 候補を区別します。
+GPU の可視数と level は同期 readback せず、三角形数と shadow チャンク数には候補の level 0 上限を含めます。
+CPU 選択の地形は選択後の数です。これらは GPU 上で最終的に可視な三角形数ではありません。
+`RendererStatistics::terrainLodChunks` は CPU 選択だけの内訳、`terrainGpuLodChunks` は GPU frustum／LOD の候補数です。
+通常モデル向け `completedOcclusion` 統計には、専用 stream を使う GPU 地形を含めません。
+`indirectCallCount` は depth／shadow／color を含む CPU の API 提出数で、GPU の chunk draw 数ではありません。
+LOD が削減するのは三角形数であり、vertex buffer の常駐量や
+チャンクごとのジオメトリ draw 数ではありません。GPU 経路は可視 draw の数を GPU counter で制限し、
+CPU の提出数を地形×pass 単位にまとめます。代替 index range はメモリを増やします。
+フル解像度 shadow のジオメトリコストは意図的に維持します。
 
 ```cpp
 if (!terrain->setLodSettings({ true, 4, 50.0f }))
@@ -2128,13 +2217,14 @@ Material texture reference の登録は owner thread で行い、テクスチャ
 
 Worker の処理手順:
 
-1. 取得済みの高さをコピーし、CPU Perlin/FBM (または Phase 9 の明示的な GPU noise と readback)、
-   平坦 sample の生成、WIC デコードのいずれかを行います。
+1. GPU Perlin/FBM／Flat を GPU mesh に連結します。通常経路は高さを読み戻しません。
+   GPU backend は必須です。画像は引き続き WIC でデコードします。
 2. 明示的な要求があった場合のみ hydraulic erosion (Phase 8) を適用し、グリッド全体の頂点、
    平滑法線、tangent、UV を生成します。
 3. グリッド全体のマテリアル layer weight を計算してから、チャンクに分割します。
-4. TerrainCollider がある場合、フル解像度の PhysX チャンクデータを cook します。
-5. LOD index を追加し、適用済み植生 recipe (Phase 10) を散布して、CPU 準備結果を公開します。
+   GPU 経路は bounds と LOD topology もここで生成し、検証 status のみ読み戻します。
+4. TerrainCollider は描画適用後に別 task で snapshot／cook を行います。
+5. 適用済み植生 recipe (Phase 10) の候補・採否・配置を GPU で生成し、準備結果を公開します。
 
 要求は値 snapshot を所有します。Worker は component、Scene、resource registry、
 renderer 所有リソース、PhysX scene／actor／shape に**アクセスしません**。
@@ -2145,19 +2235,151 @@ Terrain 間で遅延起動のバックグラウンド thread を1つ共有しま
 誤って実行することはありません。この queue 内の作業は直列で、Terrain／chunk／request ごとに
 thread を作成しません。
 
-**Background** 表示には Queued、Height samples、GPU noise、GPU readback、Hydraulic erosion、
-Mesh、Material weights、Chunks、PhysX cooking、LOD、Vegetation、Ready to apply、Applied、Cancelled、
+**Background** 表示には Queued、Height samples、GPU noise、GPU readback、GPU sculpt、Hydraulic erosion、
+Mesh、PhysX cooking、Vegetation、Ready to apply、Applied、Cancelled、
 Failed が表示されます。これらは処理段階であり、等しい時間の進捗率ではありません。
 完了後に build 全体と最終適用の所要時間を表示します。**Ready to apply** は新しい Terrain が
 稼働中であることを意味しません。処理中も描画、衝突、サーフェスクエリ、model handle、
 適用済み設定、保存済み sample は以前の Terrain を使います。要求を受理した未生成 component も、
 自動の同期 fallback を実行したり不完全なデータを描画したりしません。
 
+**Terrain build metrics** は worker の完了後、Source、Mesh、PhysX cooking、Vegetation の
+実行済み段階を経過時間と worker thread の CPU 時間で表示します。
+CPU 時間は Windows の user/kernel 実行時間で、GPU やスケジューリングの待機を含まず、短い処理は
+計測粒度により 0 ms になることがあります。取得できない場合はログにエラーを出し unavailable と表示します。
+他 thread や owner thread の CPU 時間は含みません。GPU の処理と fence 待機は段階の経過時間に含まれます。
+Compute submission wait は、readback のない mesh dispatch や複数に分割された Sculpt を含む、
+成功した compute 提出の fence signal／管理／完了待機の経過時間の合計です。
+合わせて提出回数を表示し、ログの `compute_submissions` に記録します。
+植生無効の通常背景 build は **1 submission / 0 CPU fence waits** です。
+これは Noise／Flat、GPU 高さの再利用／Sculpt、mesh、chunk/LOD を含む件数で、物理・CPU snapshot の別 task は含めません。
+GPU 植生生成は追加の1提出です。Readback wait and copy は提出後の
+fence 待機と CPU コピーの合計で、Sculpt では途中 batch の待機も含み、段階時間の内数です。
+GPU timestamp ではなく、CPU と GPU の
+処理時間を分離するものではありません。Readback は Heights、Sculpt、Vertices、Chunk metadata、
+LOD indices、Vegetation、Topology status の論理 payload ごとに回数と byte 数を表示します。Sculpt 矩形の複数行コピーは
+1 payload と数え、timestamp query や診断ツールの転送は含めません。中止／失敗時は記録済みの
+readback と実行済み段階のみを表示します。
+GPU noise／Sculpt と mesh を連結する場合、座標・stamp 準備、GPU 処理、最終 validation は Mesh 段階に含まれます。
+通常 GPU build の chunk/LOD dispatch と最終 status 待機は、連結した Mesh 段階に含まれます。
+Render model preparation はバックグラウンド結果の適用前に行う、Renderer の model cache 作成と
+頂点／index upload の CPU 経過時間で、Apply 時間の内数です。GPU timestamp や GPU 実行完了時間では
+ありません。同期 API の適用は対象外です。
+別途表示する GPU noise／mesh／vegetation は、それぞれ compute queue の timestamp 差です。
+noise は dispatch と、連結時の resource transition を含み、mesh と vegetation は dispatch を計測します。
+同一 build 中の再生成や複数植生レイヤーは各項目に合算します。GPU queue の待ち時間、
+readback、CPU 準備、描画は含みません。timestamp の初期化に失敗した項目はログに警告を記録し、
+表示しません。
+Height samples は成功した build に残る CPU 高さの論理データ量です。Generated GPU
+mesh buffer は全体グリッド、chunk/LOD index、chunk metadata buffer の論理サイズの合計です。
+これらには allocation overhead、一時領域、旧地形、PhysX、植生、texture は含まれず、
+総 RAM／VRAM 使用量でもピーク値でもありません。同期 API の build は対象外です。
+
+GPU mesh の生成時は入力の正規化高さ buffer を保持し、寸法・高さ変換・material／chunk／LOD／
+植生の再構築、植生候補の GPU 生成、および GPU ブラシ編集に再利用します。画像や既存 sample は最初に CPU から
+upload します。明示的な CPU Model API では GPU snapshot を取得します。
+GPU-only build は resource／寸法／device／state を検証し、CPU sample 比較を要求しません。高さ buffer の保持量は上記の
+Generated GPU mesh buffer には含まれません。
+
+GPU Noise／Flat と再構築は GPU 高さを正準とし、CPU 高さ snapshot と PhysX cook を待たずに描画を適用します。
+Noise／Flat → mesh → topology の間に CPU 待機はありません。
+Topology 検証 status の4-byte readback は、失敗時の旧 Terrain／revision 維持と Sculpt 無変更判定のため、
+**明示的な例外**として残します。背景生成は GPU 完了を非ブロッキング確認してから読み取り、
+通常生成の明示的な CPU compute fence 待機は0回です。
+GPU ブラシは不変高さから新しい GPU 高さを生成し、変更検出・mesh・topology まで同じ提出で実行します。
+通常 Sculpt build の変更矩形 readback／CPU 変更検出はありません。Sculpt API 自体の開始にも CPU snapshot は不要です。
+通常植生は候補・間隔判定・安定順圧縮・配置 Matrix・描画件数を GPU 上に保持し、readback しません。
+有効な layer がある場合は4 layer を追加の1 compute submission で処理し、公開前にその完了も非ブロッキング確認します。
+その場合も payload は topology status の **1 payload / 4 bytes** のみですが、
+提出は計2回ですが、背景生成の明示的な CPU fence 待機は0回です。
+通常の侵食も GPU 高さ → 格子侵食 → mesh → topology を1回の提出で連結し、高さを readback しません。
+通常 readback を厳密に0 bytesへ変更することは、検証／revision 契約を変更する別の設計判断です。
+保存、CPU 地表 query、互換 Model、植生 snapshot、PhysX だけを CPU 境界として残します。
+Inspector の GPU erosion 時間は侵食専用 timestamp です。CPU の Mesh 時間は連結した GPU 処理と最終待機を含みます。
+material／texture や各 frame の描画準備、総メモリの計測はまだ含まれません。
+既存 Frame Profiler の描画時間と GPU 時間はフレーム全体の値です。
+
+### GPU 移行の完了条件とベースライン
+
+最終目標は、通常の GPU Terrain 生成・Sculpt・侵食・植生配置・描画が CPU readback を必要としないことです。
+保存、PhysX、明示的な CPU API が必要とする snapshot の readback は許容します。描画はそれらを待たずに
+新世代を使います。CPU query・物理は snapshot 更新まで旧世代を使い、保存は現在の描画世代を待つ契約です。
+この世代分離と、背景生成の非ブロッキング検証は実装済みです。
+完了条件では topology status の **1 payload／4 bytes** を許容する方針を採用しています。
+GPU 処理自体の完了、GPU queue の依存関係、driver 内部の提出処理まで不要になるわけではありません。
+
+次の条件を満たした場合に通常経路の GPU 常駐化を完了とします。
+
+- GPU backend の通常生成、変更あり／無変更 Sculpt、侵食、植生有効の再生成で、
+  topology status は **1 payload / 4 bytes**、他の Terrain readback は **0 payload / 0 bytes**。
+  保存・物理・明示的 CPU API の snapshot と診断用 timestamp は別途扱います。
+- 通常の背景 GPU build の `cpuFenceWaitCount` と `submissionWaitMilliseconds` は **0**。
+  GPU の完了は非ブロッキング確認し、失敗・キャンセルでは旧 Terrain を維持します。
+- 描画のみのフレームでも同じ除外条件の Terrain 処理の readback が **0 payload / 0 bytes**。
+  描画、shadow、Hi-Z 有効／無効を検証します。
+- GPU 処理は CPU snapshot や readback の完了待ちをせずに次の GPU 段階へ進み、描画できること。
+  GPU queue 間の正しい依存関係と、旧 resource の fence による寿命保持は必要です。
+- 保存、PhysX、CPU query の snapshot の世代が明確で、キャンセル・失敗・連続編集・終了時にも
+  誤った世代の適用や resource の早期解放をしないこと。
+- 地形の境界、LOD、Sculpt、植生、保存／再読込、衝突について移行前の契約を満たすこと。
+  配置や侵食の規則を変更する場合は別途互換性を決めます。
+
+時間の数値目標は未設定です。まず同一環境で以下の手順を記録し、後続 Step ごとに比較します。
+
+1. GPU 名・driver、Debug／Release、解像度、VSync、camera、shadow／Hi-Z 設定を控えます。
+   他の描画負荷を変えず、同じ scene と camera で比較します。
+2. Terrain サイズ 257×257 と 1025×1025、同じ Noise seed と設定、chunk／LOD 設定を使います。
+   Collider と植生は無効・有効を分け、各条件で GPU Noise、変更あり Sculpt、Rebuild を測ります。
+   Sculpt は brush 設定と開始／終了位置を固定し、各試行前に同じ高さへ戻します。
+3. 各条件で warm-up 後に最低5回実行し、**Applied** になってから **Terrain build metrics** の
+   **Log Terrain Metrics** を押します。ログには build／apply、各 worker 段階、readback の種類別
+   件数・bytes、compute 待機、取得可能な compute timestamp、直近のフレーム全体の時間が出ます。
+   失敗・キャンセル結果は成功結果と混ぜず、操作・設定を別途記録してください。
+4. **Performance Profiler** で安定した描画フレームの GPU frame、Build Render Queue、
+   Prepare Draws、Record Commands、Render Fence Wait を記録します。これらは Terrain 単独ではなく
+   フレーム全体の値です。対象 Terrain なしの同条件も測定し、他の描画負荷と区別してください。
+   GPU frame は遅延回収され、ログには対応する frame ID を記録します。
+5. 各条件の中央値と最大値を比較します。`Log\Engine.log` は既定では起動時に消去されるため、
+   次の起動前に保存してください。ログ出力を無効化している場合はボタンから保存できません。
+
+種類別 readback 計測は1要求の値です。テスト専用の累計 API／atomic counter は削除しました。
+CPU と GPU の時間や submission wait は重なり得るため合算しません。これらは現在のボトルネックを
+比較する計測であり、実行環境や描画時間の保証ではありません。
+
+### 非ブロッキング完了と計測
+
+背景処理は C++20 coroutine で GPU 完了時点まで中断します。専用 worker は未完了の場合に
+condition variable を最長1 ms指定で待機し、fence の完了値を確認して同じスレッドの continuation を再開します。
+OS の scheduling により実際の再確認間隔は長くなり得ます。GPU fence の CPU event 待機ではありません。
+中断中の backend lock、command list、scratch、入力、出力を保持し、キャンセル／終了でも
+提出済み処理が完了するまで解放しません。単一 worker と内部直列化は維持します。
+検証後だけ Ready／適用へ進み、Sculpt 無変更は revision を進めません。
+同期の `buildTerrain`／GPU 互換 API、保存、PhysX snapshot は従来の同期境界を維持します。
+
+Inspector／ログは以下を分けます。
+
+- `cpuFenceWaitCount`：compute retirement の未完了 fence に対する明示的 CPU 待機回数。
+- `completionMilliseconds`／`completionPollCount`：非ブロッキング GPU 完了確認の wall latency／中断後の確認回数。
+- `submissionMilliseconds`：GPU-only queue の提出・bookkeeping の CPU wall 時間。
+  driver／D3D12 validation 内部の stall を含み得るため、**CPU fence 待機0をCPU提出時間0と解釈しない**でください。
+- worker wall、`GetThreadTimes` の thread CPU、既存 GPU timestamp は別の値です。
+  この環境の thread CPU 計測は約15.625 ms単位に量子化され、小さい要求で0／15.625 msになります。
+  GPU timestamp の合計は計測した Noise／mesh／侵食／植生のみで、topology と Sculpt stamp の全時間ではありません。
+
+Terrain テスト／専用 runner／一時ベースラインは削除しました。計測は上記 Inspector と Frame Profiler を使います。
+GPU／driver／他プロセス／validation の影響を受けるため、絶対時間や FPS 改善は保証せず、
+上記の readback・待機・世代・描画の契約を完了判定に使います。
+
 ゲーム／描画／physics の処理をすべて join した後、`Window::run` は
 `TerrainGenerationQueue::applyCompleted()` を呼び出します。Worker の完了を待つことはなく、
 1フレームで適用を試みる準備済み Terrain 結果は**最大1件**です。新しい heightmap、ジオメトリ、
 マテリアル、チャンク／LOD 設定、noise recipe をまとめて確定する前に、resource 登録と
-PhysX shape 置換を staging します。無効入力、デコード／cook の失敗、backend の失敗時は、
+PhysX snapshot 要求を staging します。通常の Window 実行では GPU 地形の resource を検証します。
+失敗した場合は旧地形を保持します。material／texture と植生モデルの GPU 準備は
+まだ遅延実行され、同期 API の適用もこの事前準備の対象外です。独自の GPU 対応 caller が
+バックグラウンド結果を適用する場合は、`applyCompleted` に model preparation callback が必要です。
+GPU 地形の callback には GPU resource と無効な Model handle が渡される場合があります。
+無効入力、デコード／cook の失敗、backend の失敗時は、
 以前の適用済み Terrain を維持して診断を出力します。Build 中に TerrainCollider の有無が変わった場合は
 結果を明示的に拒否します。現在の構成で再度要求してください。メインスレッドで予期せず recook することはありません。
 
@@ -2197,7 +2419,7 @@ if (terrain->requestNoise(recipe, meshSettings))
 
 追加 API は `requestTerrain`、`requestFlat`、`requestHeightmap`、`requestRebuild`、
 `cancelGeneration` です。既存の component API と同様、Scene、描画、その他の owner 操作と
-直列化する必要があります。独自／headless loop では、ゲーム／描画／physics の作業をすべて join した後に
+直列化する必要があります。独自 loop では、ゲーム／描画／physics の作業をすべて join した後に
 `TerrainGenerationQueue::applyCompleted()` を呼び出し、`PhysicsSystem::shutdown()` **より前**に
 `shutdown()` を呼び出してください。Shutdown は worker をキャンセルして join しますが、
 component の破棄や通常のキャンセルでは join しません。通常のエンジン loop と shutdown には
@@ -2213,36 +2435,63 @@ PhysX shape の作成／接続と、renderer が最初に行う GPU buffer/textu
 ## 水力侵食 (Phase 8)
 
 Terrain Inspector で **Hydraulic Erosion** を開き、**Apply Hydraulic Erosion** をクリックします。
-この操作は**適用済み** heightmap の snapshot を明示的に侵食します。未適用の下書きではなく、
-他の**適用済み** mesh/material/chunk/LOD 設定を使います。専用 Terrain worker は seed 指定の
-CPU droplet 処理を行い、mesh 全体、法線、tangent、layer weight、chunk、フル解像度 PhysX 衝突形状、
-LOD range を再構築します。通常のフレーム境界トランザクションが成功するまで、以前の Terrain は
-有効なままです。進捗に **Hydraulic erosion** stage が追加されます。キャンセルと最後に受理した要求を
-優先する動作は変わりません。
+この操作は**適用済み**高さを明示的に侵食します。未適用の下書きではなく、
+他の**適用済み** mesh/material/chunk/LOD 設定を使います。通常 GPU build は不変 GPU 高さを入力に、
+侵食、mesh 全体、法線、tangent、layer weight、chunk、LOD を同じ compute command list で生成します。
+Noise／Flat 生成にも直接連結でき、中間の高さ readback／CPU fence 待機はありません。
+最後の4-byte topology 検証 status に侵食のエラー bit **8** を合流し、正常完了した結果だけを公開します。
+以前の描画 resource は変更せず、失敗・キャンセルでは旧 Terrain を維持します。
+PhysX は別 worker task の非同期高さ snapshot からフル解像度の衝突を作り、現在 revision のみ適用します。
+CPU query／物理は更新完了まで旧世代を使用し、保存だけは現在の描画世代の snapshot を待ちます。
 
-シミュレーションでは高さ／勾配に双線形補間を使い、慣性に応じて1 cell 単位で進みます。
-水量／速度に応じた土砂容量と蒸発も扱います。下り坂で高さが低下すると速度が増し、上り坂では減少します。
-侵食には最寄り頂点を中心とする半径重み付き円盤を使い (マップ端では範囲を切り詰めて weight を正規化)、
-除去量は step の下り高低差と利用可能な sample 高さで制限します。堆積土砂は双線形に分配し、
-各 sample の正規化高さの残り容量を上限とします。最小／最大値に基づく再正規化は行いません。
-平坦なマップは平坦なままで、正規化 sample は常に `[0,1]` の範囲内です。
+### 通常 GPU 経路の格子 Hydraulic
 
-**単位と境界:** 水平方向の距離／半径は grid cell 単位、垂直方向の高さは正規化 sample 値です。
-Mesh 寸法、height scale、object transform、長方形 cell のワールド aspect ratio は
-シミュレーションに影響しません。これは制作用モデルであり、物理的な水流ソルバーではありません。
-Grid 解像度を上げると空間スケールが変化します。端は開放境界です。Grid 外へ出た droplet は、
-運んでいる土砂を外部へ排出します。寿命、蒸発、または方向ベクトルが0で停止した droplet は
-その場に堆積します。局所的な堆積容量を超える土砂も排出されます。
-このため高さの総量は減少することがありますが、何もないところから増えることはありません。
-`TerrainErosionBudget` は float 出力丸め前の侵食／堆積／排出合計を報告し、
-侵食量は堆積量と排出量の合計に一致します。
+従来の逐次 droplet と一致させず、並列の固定4近傍格子方式を使用します。
+`Droplets` 個の seed hash を頂点へ分配する整数 atomic 降雨の後、固定時間刻み **0.125** で
+flux → 局所侵食／堆積 → donor の水・土砂 gather を `Lifetime` 回実行します。
+浮動小数点 atomic は使わず、固定近傍順・固定 reduction 順を維持します。
+
+- **Droplets** は降雨単位の個数です。各単位は `Initial Water` を1頂点へ加え、解像度で自動調整しません。
+- **Lifetime** は格子時間ステップ数、**Radius** は高さ勾配の中心差分 stencil 半径です。
+- **Inertia** は前ステップの方向別 flux の保持率、**Initial Speed** は最初のステップの flux impulse です。
+  **Gravity** は高さ＋水面差から flux を加速し、各頂点の流出量をその水量以下へ制限します。
+- 容量は勾配、流速、水量、`Sediment Capacity` から求めます。侵食は高さ0、堆積は高さ1で制限し、
+  実際に FP32 高さが変わった量だけを土砂収支へ加減します。堆積の丸め超過は1 ULP 下へ補正します。
+- 端は開放境界で、水と運搬土砂を排出します。蒸発は水だけを減らし、終了時の残存土砂は
+  各頂点へ堆積します。高さ1の容量を超える分と表現できない端数は排出収支へ計上します。
+  最小正規 FP32 値 `1.17549435e-38` 未満の水は乾燥として水損失へ計上し、
+  reciprocal の overflow と乾燥頂点の古い flux による NaN を防ぎます。
+- Mesh 寸法、height scale／offset、object transform は正規化高さの侵食結果に影響しません。
+  高さ sample と現在の height transform による Y は新しい GPU 高さ resource に保持します。
+
+**再現性:** 同じ入力、recipe、GPU、driver、ビルドでは高さと budget が bit 単位で一致します。
+異なる GPU／driver／compiler や CPU droplet との bit 一致は保証しません。厳密に維持する場合は
+保存済み sample を使い、別 backend で recipe を再実行しないでください。
+
+`TerrainGpuMeshData::erosionBudget` は32-byte の GPU 診断用 `TerrainGpuErosionBudget` です。
+`eroded, deposited, exported, initialHeight, finalHeight, initialWater, finalWater, lostWater` の8個の FP32 値を保持します。
+通常描画／Inspector はこの buffer を readback しません。明示的診断では以下の収支を確認できます。
+
+- `finalHeight + exported ≈ initialHeight`
+- `eroded ≈ deposited + exported`
+- `finalWater + lostWater ≈ initialWater`
+
+GPU の処理コストは降雨数と `grid samples × Lifetime` に応じて増え、最大解像度と最大寿命の同時指定は
+重くなります。記録時は各ステップでキャンセルを確認しますが、提出済み GPU 処理は fence 完了まで保持します。
+侵食 PSO は必須で、欠落は backend 初期化エラーです。黙って CPU の別結果へ置き換えません。
+
+### パラメーターと CPU 境界
+
+旧 CPU droplet solver は廃止しました。侵食は常に上記 GPU 格子方式です。
+保存・CPU 地表 query・PhysX・互換 Model は侵食後の GPU 高さ snapshot を取得し、
+CPU で侵食を再実行しません。
 
 | パラメーター | 既定値 | 許容範囲 |
 |---|---:|---|
 | Seed | 0 | uint32 |
 | Droplets | 5000 | 1..1000000 |
-| Droplet Lifetime | 64 | 1..256 |
-| Erosion Radius | 3 | 1..8 cells |
+| Time Steps | 64 | 1..256 |
+| Slope Radius | 3 | 1..8 cells |
 | Inertia | 0.05 | 0..1 |
 | Sediment Capacity | 4 | 0.01..100 |
 | Minimum Slope | 0.001 | 0.00001..1 |
@@ -2252,10 +2501,8 @@ Grid 解像度を上げると空間スケールが変化します。端は開放
 | Initial Water | 1 | 0.01..10 |
 | Initial Speed | 1 | 0..10 |
 
-同じビルド内では、global RNG の状態にかかわらず、同じ sample と recipe から同じ sample が得られます。
-Droplet 数は解像度に応じて**自動調整されません**。処理コストは droplet 数、寿命、ブラシ面積に応じて増え、
-極端な設定では時間がかかります。Droplet/step ごとに協調的なキャンセル確認を行いますが、
-後続の mesh/cooking/upload と最終適用には Phase 7 の制限が引き続き適用されます。
+降雨数は解像度に応じて**自動調整されません**。GPU コストは降雨数と格子の時間ステップ数に応じて増えます。
+提出済み GPU 処理は完了まで保持し、PhysX snapshot と最終適用には Phase 7 の制限が引き続き適用されます。
 **Reset Erosion Draft** は未適用のコントロールのみをリセットします。
 
 ```cpp
@@ -2268,65 +2515,73 @@ if (terrain->requestErosion(erosion))
 }
 ```
 
-`TerrainComponent::applyErosion` は同期処理の成功／失敗をトランザクション方式で返します。
-`erodeTerrain(source, settings, destination, cancelled, budget)` は単体で使える CPU 処理で、
-source と destination の alias に対応します。入力が無効、またはキャンセルされた場合は
-destination と budget を維持します。Component API は無効な要求では保留中の処理を維持し、
+`TerrainComponent::applyErosion` は GPU 処理の完了を待ち、成功／失敗をトランザクション方式で返します。
+Component API は無効な要求では保留中の処理を維持し、
 新しい処理の置換／受理が成功した場合に限り古い処理をキャンセルします。
 
-**永続化と累積編集:** Payload **6** は実際に侵食された sample と最後に正常適用された recipe を保存します。
+**永続化と累積編集:** 現行 Payload **8** は実際に侵食された sample と最後に正常適用された recipe を保存します。
 Version **1..5** は sample を変更せず読み込み、erosion control を既定値にします。
 Scene/Prefab/Play の複製で侵食処理を再実行することはありません。通常の Rebuild、material/chunk/LOD の変更、
 save/load、noise／画像／平坦化による置換で自動的に侵食することもありません。
 侵食を適用するたびに成功した変更が累積します。別の処理が保留中に送信した要求は、すべて現在の
 適用済み sample を取得します。保留中の結果に連鎖適用するのではなく、既存の要求を置き換えます。
 保留中要求と Inspector の新しい下書き編集は保存されません。
-この段階では侵食の undo/history、雨量 mask、Terrain 間の水流、リアルタイム水描画、GPU 侵食には
-対応しません。Phase 9 で高速化するのは noise 生成のみです。
+侵食の undo/history、雨量 mask、Terrain 間の水流、リアルタイム水描画には対応しません。
 
 ## GPU Terrain Noise (Phase 9)
 
-Terrain Inspector で **Generate Noise** の隣にある **Generate Noise (GPU)** をクリックします。
-どちらの操作も同じ Perlin/FBM recipe と mesh 寸法の下書きを取得します。
-通常のボタンと `generateNoise`／`requestNoise` は CPU 処理のままです。
-GPU 実行は明示的に選択する操作であり、永続的な backend 設定や自動 fallback ではありません。
+Terrain Inspector の **Generate Noise** をクリックします。
+`generateNoise`／`requestNoise` は Perlin/FBM recipe と mesh 寸法の下書きを取得し、GPU で生成します。
+未初期化や GPU 失敗はログに記録し、以前の地形を維持します。
+重複していた GPU 専用ボタン／要求 API と CPU Noise generator は廃止しました。
 
 ```cpp
-if (terrain->requestGpuNoise(recipe, meshSettings))
+if (terrain->requestNoise(recipe, meshSettings))
 {
     // 要求は受理済みです。status.stage == Applied になるまで以前の Terrain を使い続けます。
 }
 ```
 
 `TerrainNoise.hlsl` は8x8 thread の Compute group を実行し、グリッド外の thread を除外して、
-各 sample の正規化 float 値を structured UAV に書き込みます。既存の noise parameter 全範囲、
+各 sample の正規化 float 値と変換後の高さを structured UAV に書き込みます。既存の noise parameter 全範囲、
 すなわち長方形の2..1025 grid、Perlin/FBM、uint32 seed、負の offset、12 octaves、
-大きな frequency/lacunarity に対応します。CPU 側で行うのは、分離可能な各軸の座標分解のみで、
+大きな frequency/lacunarity に対応します。dispatch の CPU 入力準備では、分離可能な各軸の座標分解に
 double 精度を使います (`O((width + height) * octaves)`)。符号付き64-bit の格子 cell と
 小数 offset を個別に upload するため、大きな offset／高 octave でも float 座標が潰れません。
 Hash、勾配、5次補間、octave の累積、正規化は shader 内で実行します。
 Hash 演算は32-bit pair と正確な下位64-bit 乗算を使い、任意の GPU double／Int64 機能には依存しません。
+この座標分解は CPU の double 精度を要するため現時点では残します。mesh の位置・UV 軸も CPU で
+各軸につき一度準備し、CPU のサーフェスクエリ／PhysX と同じ頂点座標を使います。
+GPU 上での軸生成や、optional な GPU double 対応は未実装です。
 
 GPU の補間／累積には CPU の double ではなく float を使います。同じ shader/device/build では、
 同じ GPU recipe から正確に同じ sample が得られますが、異なる device/build 間で bit 単位の一致は
-保証しません。極端な設定や最大 grid を含む全検証 sample は、CPU noise との差が
-**正規化高さ単位で2e-6以内**である必要があります。これは検証済みの許容誤差であり、
-CPU/GPU の bit 単位一致を保証するものではありません。ワールド高さの差は Height Scale に比例します。
+保証しません。
 サーフェスを厳密に維持する必要がある場合は、別 backend で recipe を再生成せず、保存済み sample を使ってください。
 
 Renderer は独自の D3D12 device 上に `TerrainGpuNoise` backend を1つ初期化します。
-描画 queue/resource とは独立した **COMPUTE queue**、command allocator/list、不変 PSO、
-upload/UAV/readback buffer、fence を所有します。専用 Terrain worker が dispatch し、fence を待って
-高さを読み戻します。Owner-thread での要求受理と `applyCompleted` は compute fence を待ちません。
-要求の完了に renderer frame は不要です。単体 backend の同時呼び出しは内部で直列化されます。
-直接呼び出す `generate` method は CPU を block するため、frame callback 内での使用を想定していません。
+この backend は Noise／Flat の不変 PSO を保持し、`TerrainGpuMesh` が所有する **COMPUTE queue** と
+command list に GPU-only の生成処理を記録します。座標 upload と GPU 高さ buffer は呼び出し側が保持します。
+未使用だった独立の同期生成 API と専用 queue／fence／command list／readback／GPU 計測リソースは廃止しました。
+通常生成の GPU 計測は引き続き `TerrainGpuMesh` の profiler が担当します。
+Owner-thread での要求受理と `applyCompleted` は compute fence を待ちません。
+要求の完了に renderer frame は不要です。Noise／Flat の記録呼び出しは内部で直列化されます。
+旧 Noise／Flat の CPU 高さ取得分岐、CPU 比較、readback storage の切替フラグと出力引数も削除しました。
+GPU 高さの CPU 取得には、保存・物理・CPU API の専用 snapshot 境界を使用します。
 
-Readback 後、既存の worker pipeline が**同じ高さ sample**から mesh 法線／tangent、
-material weight、chunk、フル解像度 PhysX cook、LOD を構築します。
-その後フレーム境界の transaction で Terrain を置き換えます。保存データ、高さ query、衝突形状、
-描画結果がそれぞれ独立に再生成され、食い違うことはありません。Payload は **6** のままです。
+通常 GPU noise 要求では、同一 command list に noise、任意の GPU 格子侵食、mesh、chunk/bounds/LOD index を
+続けて記録し、**1回の compute submission** で実行します。中間で CPU readback や fence を待ちません。
+全 GPU 段階の後で完了を非ブロッキング確認し、4-byte の検証 status だけを取得します。
+CPU 高さと PhysX は別 snapshot task で取得します。CPU 互換 model は `getModel()` で明示的に取得します。
+平坦地形は GPU 初期化後、compute shader で高さを生成して同じ command list の mesh／topology に渡します。
+通常 Flat build では CPU 高さ snapshot を作成せず、GPU の高さを正準とします。
+画像は引き続き WIC で CPU デコードし、normalized sample を GPU に upload
+して mesh と植生候補に渡します。画像デコード自体は GPU 化されていません。
+その後フレーム境界の transaction で Terrain を置き換えます。保存は現在の描画世代の snapshot を待ち、
+高さ query と衝突は各々の完了済み世代を使用します。現行 Payload は **8** です。
 正準 sample と既存の noise/erosion authoring recipe を保存し、queue、GPU handle、実行方式は保存しません。
-Scene/Prefab/Play/再構築時に GPU 生成を再実行しません。
+Scene/Prefab/Play/再構築時は保存済み高さから mesh と chunk/LOD を再構築し、
+noise/erosion recipe 自体は再実行しません。
 
 最後に受理した要求を優先する動作、無効入力時の既存データ保持、キャンセル、進捗、
 新しい Inspector 下書きの保持、適用済みデータのみの保存は Phase 7 の仕様を維持します。
@@ -2336,11 +2591,11 @@ GPU 処理の失敗はログに記録して以前の Terrain を保持し、**CP
 GPU timestamp のみの時間ではありません。送信済み GPU 作業は強制キャンセルしません。
 所有者が破棄された場合も compute fence の完了まで buffer を保持します。
 Queue shutdown は renderer/device shutdown より前に worker を join し、その後 backend を drain/release します。
-`DX12Renderer::finalize` がこの順序を保証します。独自／headless caller も同じ順序にし、
+`DX12Renderer::finalize` がこの順序を保証します。独自 caller も同じ順序にし、
 backend の initialize/shutdown を同時に呼び出さないでください。
 
 通常の shader build は DXC 1.10.2611 と Shader Model 6.6 で全 shader をコンパイルします。
-Terrain noise、mesh、vegetation candidate Compute Shader を含むため、実行環境は
+Terrain noise、mesh、vegetation 生成／配置 Compute Shader を含むため、実行環境は
 Shader Model 6.6、Resource Binding Tier 3、Root Signature 1.1 に対応している必要があります。
 Editor のホットリロードとカスタム PostProcess のコンパイルも 6.6 を使用し、Bindless は維持します。
 起動時の Shader Model 照会は、ランタイムが未知のバージョンを `E_INVALIDARG` で拒否した場合のみ
@@ -2349,18 +2604,32 @@ Editor のホットリロードとカスタム PostProcess のコンパイルも
 Display 変換の定数は使用する 16 要素のみを渡し、Bindless の graphics root constants の上限を
 超えないようにします。定数／OCIO binding の不正はテクスチャ競合とは区別してログに記録します。
 配布物にも含めてください。必須の rendering shader と同様、CSO の欠落／無効時は初期化に失敗したことを
-明示します。Vegetation candidate PSO は任意です。利用できない場合は CPU placement を使います。
+明示します。Vegetation PSO 群は任意ですが、利用できない状態で植生を有効にすると明示的に失敗します。
+CPU placement への fallback はありません。
 Terrain PSO は処理中不変であり、この段階では hot reload しません。
 Shader の変更を反映するには再ビルドして再起動してください。
 
-**制限:** 高さ・CPU model readback は保存、surface query、chunk/LOD 構築、PhysX cooking のため維持します。
-GPU mesh は単一 chunk・LOD level 0 の場合に Renderer が直接参照し、CPU upload を省略します。
-Compute queue の出力は readback copy 後に `COMMON` へ戻し、compute fence の完了後に公開します。
+**制限:** GPU 生成した高さは保存・CPU クエリ・PhysX のため readback します。
+通常構築では topology の検証 status を 4 bytes 読み戻します。chunk metadata は明示的な CPU API の
+要求時だけ、頂点と全 LOD index は Model API の要求時だけ readback します。
+GPU noise の高さは任意の GPU 侵食と mesh dispatch で直接参照され、その頂点を同じ提出の topology dispatch が使います。
+通常 build は高さを読み戻しません。明示的な CPU snapshot は normalized 高さと生成時の変換後 Y を検証し、
+不一致はエラーとして扱います。Mesh は現在の height scale／offset を適用し、GPU 高さを再利用します。
+Sculpt は現在の変換と一致する GPU buffer のみを再利用します。
+適用前に検証 status の非同期 readback が必要です。背景生成は CPU compute fence を待機しません。
+GPU mesh の頂点は複数 chunk と LOD でも Renderer が共有し、GPU が生成した global index を直接参照します。
+GPU が常駐 chunk bounds を使って frustum 判定を行い、camera 別 LOD を選択します。
+Depth/color は同じ選択結果となり、Hi-Z の色描画コマンドも GPU 選択の index range を引き継ぎます。
+Shadow は各 cascade の独立した frustum とフル解像度 range を使います。
+layer weight は GPU 計算結果をそのまま使い、狭い傾斜ブレンドでも CPU mesh upload に切り替えません。
+Compute queue の出力は `COMMON` へ戻し、compute fence の完了後に公開します。
 Direct queue の頂点・インデックス読み取りには buffer の暗黙的な state promotion を使います。
 `GENERIC_READ` は描画専用 state を含むため、Compute Command List の遷移先には指定しません。
-複数 chunk または LOD を使う Terrain は既存 CPU model upload 経路を使います。画像デコード、
-chunk/LOD 構築、PhysX cooking、Phase 8 の順序依存 water-droplet erosion は CPU 処理のままです。
-GPU erosion、距離 streaming、完全な GPU 駆動 Terrain pipeline ではありません。
+画像デコード、要求時の CPU 互換モデル構築と index のローカル化、CPU 地表 query、PhysX cooking は CPU 境界です。
+旧 CPU mesh／chunk／LOD／Noise／侵食／植生／ブラシ生成と headless fallback は削除しました。
+Runtime 起動時の Scene 読み込みは Renderer／Terrain GPU backend 初期化後に行い、
+保存済み Terrain の復元が旧 CPU 生成へ依存しない順序にしました。
+距離 streaming と GPU viewport picking は未対応です。
 GPU 作業は同じ hardware 上の描画と競合します。独立 queue でも同時実行、速度向上、特定 frame budget は
 保証されません。Readback と旧／置換 Terrain によってメモリ使用量が増えます。
 PhysX shape の最終接続と Renderer の初回 upload では、依然として適用時に負荷が発生する場合があります。
@@ -2370,8 +2639,10 @@ PhysX shape の最終接続と Renderer の初回 upload では、依然とし�
 **範囲:** `TerrainComponent` が所有する、明示的に有効化する seed 指定の静的 Model 散布です。
 独立した4レイヤーを使います。植物ごとの GameObject や PhysX shape、風による変形、streaming、
 植生専用の距離 LOD は作成しません。既存の静的 Model 向け frustum／layer／shadow カリング、
-対応する opaque/alpha-test の GPU instancing、Hi-Z occlusion を再利用します。
-Transparent material は Renderer の通常のソート済み非 instanced 経路を使います。
+対応する opaque/alpha-test を GPU 配置 buffer と GPU 件数による ExecuteIndirect で描画します。
+GPU layer は保守的な全体 bounds で frustum／shadow カリングします。既存の1 CPU instance 用 Hi-Z 圧縮には
+渡しません。植物ごとの GPU カリングは別の対応です。
+GPU layer の Transparent material は明示的な非対応エラーにし、以前の Terrain と植生を保持します。
 
 1. 既存の Model tool で静的 `.model`／`.mdl` asset を準備して保存します。上方向を +Y とし、
    原点を植物の根元に置きます。Model の mesh、node、埋め込み／既定 material、
@@ -2394,19 +2665,28 @@ Height/slope 範囲の境界値も含みます。接地位置は双線形補間�
 seed や instance 配置を変更しません。
 
 有効な各 layer について、worker は `ceil(sizeX * sizeZ * density)` 個の一様乱数 XZ 候補を
-決定的な順序で評価します。Height/slope の条件外、または受理済み中心との距離が Minimum Spacing
-未満の候補は除外されます。間隔は root offset 適用**前**の Terrain surface anchor で確認し、
+決定的な index を持つ候補として評価します。GPU 経路では Height/slope の条件外、または**自分より小さい index の
+filter 通過候補**との距離が Minimum Spacing 未満の候補を除外します。先行候補自身が間隔条件で除外されていても
+後続を除外する、並列化優先の規則です。従来の「受理済み候補だけで逐次判定」より疎になる場合があります。
+間隔は root offset 適用**前**の Terrain surface anchor で確認し、
 layer ごとに独立して判定します。layer 間や Model bounding box 間では判定しません。
 したがって `density` が決めるのは**候補数の上限**であり、最終的な配置数ではありません。
-Filter／間隔条件により配置数は減少します。`maxInstances` に達すると配置を終了します。
+Filter／間隔条件により配置数は減少します。GPU 圧縮は index 順を維持し、先頭 `maxInstances` 個までを保持します。
 同じ seed／規則の layer は意図的に同じ配置になります。分布を変えるには異なる seed を使用してください。
 
-Renderer の GPU vegetation candidate pipeline が利用できる場合、seed から候補位置・向き・scale を作り、
-三角形 surface sample、height/slope filter を Compute Shader で評価します。候補は安定した index 順で CPU に
-readback し、Minimum Spacing の逐次判定、`maxInstances` 上限、最終 Matrix 作成を行ってから既存の GPU
-instancing に提出します。このため最終 transforms の GPU 常駐化ではなく、CPU readback が残ります。
-GPU と CPU の浮動小数点演算差により、filter 境界付近の採否や CPU fallback と配置結果が異なる場合があります。
-GPU submission／readback の失敗は build を失敗させ、適用済み Terrain を保持します。
+GPU 経路では seed から候補位置・向き・scale を作り、三角形 surface sample、height/slope filter、
+空間 hash の構築と9隣接 cell の間隔判定、block prefix sum による安定順圧縮、最終 row-major Matrix を
+Compute Shader で生成します。filter 通過候補の hash list を使うため、hash 挿入順が異なっても採否は同じです。
+件数は GPU buffer に残し、描画時に GPU-to-GPU copy で indexed indirect 引数へ設定します。
+Model node → local placement → Object／親 world の順に合成し、color／depth／shadow で同じ配置を使います。
+GPU generation と frame slot は不変 placement を保持し、direct queue fence 完了前に破棄しません。
+GPU と CPU の浮動小数点演算差により、filter／間隔境界付近の採否が異なる場合があります。
+GPU submission の失敗は build を失敗させ、適用済み Terrain を保持します。
+
+`getGpuVegetationPlacement()` は GPU 世代だけを返し、readback しません。
+`getVegetationPlacement()` は明示的な同期 CPU 互換境界として、**現在の適用済み配置**の件数／Matrix を
+初回だけ readback して cache します。Inspector と通常描画はこの API を呼びません。
+GPU pipeline が利用できない場合は明示的に失敗します。CPU の逐次候補生成・採用・配置は廃止しました。
 
 範囲は、local XZ 面積あたり density **0..100**、spacing **0.1..10000**、
 layer ごとの最大 instance 数 **1..25000** (Terrain 全体で **100000**)、
@@ -2419,7 +2699,7 @@ root offset **-1000..1000** です。各 layer の候補数は最大 **100000** 
 **再生成と永続化:** 通常の高さインポート、flat/noise/GPU 生成、侵食、mesh/material/chunk/LOD 再構築では、
 現在の**適用済み**植生 recipe を取得し、更新後の正準 sample に対して配置を再計算します。
 Chunk/LOD の変更は分布に影響しません。`setVegetationSettings` は同期処理です。
-`requestVegetation` は専用 Terrain worker で準備します。CPU 配置処理は Scene object や asset manager に
+`requestVegetation` は専用 Terrain worker の GPU 処理で準備します。配置処理は Scene object や asset manager に
 アクセスしません。Model/material の読み込みと最終登録は owner thread で行います。
 Model が見つからない、または skinned model の場合は明示的に失敗し、以前の mesh、植生、PhysX を
 まとめて保持します。Asset の読み込み、physics shape の接続、GPU 初回 upload では、
@@ -2453,8 +2733,35 @@ Flatten/Smooth の Strength は0..1のブレンド率です。Falloff は0..1で
 ストローク内の stamp は補間し、ポインターが Terrain 外へ出た場合は離れた位置を線で結びません。
 Height Scale が0の Terrain は編集できません。
 
-編集中の高さサンプルは一時コピーに保持し、マウスを離した時点で1回だけ既存のバックグラウンド Terrain build
-へ送ります。適用が完了するまでは、描画、衝突、クエリ、保存データは以前の地形を維持します。
+マウスを離した時点でストロークをバックグラウンド Terrain build へ送ります。GPU backend が初期化済みなら
+不変の適用済み GPU 高さから新しい buffer を作り、stamp を順に GPU で適用します。
+Smooth は各 stamp の変更前の近傍を参照し、Flatten は最初の stamp 地点の三角形高さを GPU 上で取得して
+ストローク全体で固定します。Height Scale／Offset の変更後も、正規化 GPU 高さから現在の変換で Y を再計算します。
+**Sculpt → mesh → GPU 変更検出 → topology を1回の compute submission** に連結します。
+高さの upload／変更矩形 readback／CPU 高さ更新／CPU サンプル比較は不要で、CPU snapshot を作成・更新しません。
+最終的な GPU 高さと元の高さを GPU で比較し、変更フラグを既存の4-byte validation status に含めます。
+変更がなければ既存の描画・物理世代を保持します。この no-op 判定にも GPU 生成処理は実行しますが、新しい地形を適用しません。
+最終 status は非同期に取得し、背景生成の明示的な CPU fence 待機はありません。
+初期化済み GPU backend と適用済み GPU 高さが必要です。CPU ブラシは廃止しました。
+GPU エラー時は以前の地形を保持します。
+
+GPU Terrain の `beginSculptStroke()`／`finishSculptStroke()` は CPU snapshot が未取得でも使用できます。
+Game view のブラシ位置決め・表示は引き続き**明示的な CPU raycast query** です。
+この query は現在の CPU snapshot を非同期に要求し、未準備中はヒットを返しません。
+Viewport picking 自体の GPU 化はこの編集アルゴリズムの移行に含めません。
+保存、CPU query、PhysX、`getModel()` は既存の明示的 CPU snapshot 境界です。
+未使用だった Noise／Flat の同期互換 wrapper と CPU 結果取得用 Sculpt API は廃止しました。
+Sculpt 専用の高さ upload／矩形 readback buffer と計測分類も削除し、通常の GPU 編集経路のみを維持します。
+
+描画の適用が完了するまでは以前の地形を維持します。新世代の適用後、CPU query と PhysX は各々の
+完了済み snapshot を使い、保存は現在の描画世代を待ちます。
+GPUメッシュが存在する場合は旧バッファを新しいバッファへコピーし、変化した高さと法線に影響する
+**stamp の保守的な外接矩形と周囲1サンプル**の頂点だけをGPUで再計算します。
+実際の変更矩形を CPU に読み戻すための縮小処理は行いません。旧バッファは変更しません。チャンクbounds・LOD indexと
+植生は全体を再生成します。TerrainCollider がある場合は、
+同じ保守的な外接矩形に接するチャンクを物理用 snapshot task で再調理し、その他の衝突データを再利用します。
+実際には変化していないチャンクがこの矩形に含まれる場合もありますが、変化したチャンクを取りこぼしません。
+チャンク境界上のサンプルを変更した場合は、境界を共有するすべてのチャンクを再調理します。
 処理中は **Escape** で未適用ストロークを破棄できます。Brush 設定と Sculpt Mode はエディター状態であり、
 Scene/Prefabには保存されません。確定した高さサンプルは既存 Terrain payload に保存されます。
 この段階ではストローク単位のUndo/Redo、ドラッグ中の地形メッシュプレビューはありません。

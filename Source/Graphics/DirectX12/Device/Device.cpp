@@ -64,19 +64,14 @@ namespace Engine
 
 		debugController->EnableDebugLayer();
 
-		if (enableGpuBasedValidation)
+		Microsoft::WRL::ComPtr<ID3D12Debug1> debugController1;
+		const HRESULT debug1Result = debugController.As(&debugController1);
+		if (SUCCEEDED(debug1Result))
 		{
-			Microsoft::WRL::ComPtr<ID3D12Debug1> debugController1;
-			const HRESULT debug1Result = debugController.As(&debugController1);
-			if (SUCCEEDED(debug1Result))
-			{
-				debugController1->SetEnableGPUBasedValidation(TRUE);
-			}
-			else
-			{
-				LOG_WARNING("[DX12] GPU-based validation を利用できません (HRESULT: 0x{:08X})", static_cast<unsigned long>(debug1Result));
-			}
+			debugController1->SetEnableGPUBasedValidation(enableGpuBasedValidation ? TRUE : FALSE);
 		}
+		else if (enableGpuBasedValidation)
+			LOG_WARNING("[DX12] GPU-based validation を利用できません (HRESULT: 0x{:08X})", static_cast<unsigned long>(debug1Result));
 
 		return true;
 	}

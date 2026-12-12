@@ -2,15 +2,11 @@
 
 #include <array>
 #include <cstdint>
-#include <span>
 #include <vector>
 #include "Core\Math\Geometry.h"
 
 namespace Engine
 {
-	struct ModelResource;
-	struct TerrainChunk;
-
 	/** @brief Opt-in distance LOD. Thresholds double per level; collision remains full resolution. */
 	struct TerrainLodSettings
 	{
@@ -43,21 +39,6 @@ namespace Engine
 
 	/** @brief Validates maxLevel 1..4 and finite first transition distance 0.1..1000000; logs failures. */
 	bool validateTerrainLodSettings(const TerrainLodSettings& settings);
-
-	/**
-	 * @brief Appends simplified index ranges retaining every full-resolution chunk-border edge.
-	 * @details Vertex attributes/bounds and the original submesh range are unchanged. Interior
-	 * samples are decimated with a full-resolution outer ring, preventing cracks at arbitrary
-	 * adjacent levels without skirts, neighbor state or camera-dependent mesh generation.
-	 * @param model Generated row-major chunk meshes. Only unused index-buffer tails are appended.
-	 * @param chunks Matching chunk metadata.
-	 * @param settings Validated applied settings.
-	 * @param destination Replaced on success with level ranges matching the generated model.
-	 * @return True on success; invalid inputs are logged.
-	 * @thread_safety Independent model/destination pairs may be built concurrently.
-	 */
-	bool buildTerrainLods(ModelResource& model, std::span<const TerrainChunk> chunks,
-		const TerrainLodSettings& settings, TerrainLodSnapshot& destination);
 
 	/**
 	 * @brief Chooses a level from distance to the closest world AABB point, independently per view.

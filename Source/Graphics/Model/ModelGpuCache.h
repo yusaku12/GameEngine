@@ -6,8 +6,6 @@
 
 namespace Engine
 {
-	struct TerrainGpuMeshData;
-
 	class DX12Device;
 	class DX12Fence;
 
@@ -32,7 +30,6 @@ namespace Engine
 	{
 		ModelHandle handle;                                //!< Cache内でのModel Handle
 		std::shared_ptr<const ModelResource> source;       //!< 元のModelResourceへの参照
-		std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh; //!< Optional GPU-resident procedural terrain geometry.
 		std::vector<std::unique_ptr<ModelGpuMesh>> meshes; //!< Mesh単位のGPU描画Resource
 		DX12UploadBuffer bonePaletteBuffer;                //!< Bind Pose用Bone行列Buffer
 		std::uint64_t lastUsedFenceValue = 0;              //!< 最終描画提出Fence値
@@ -68,8 +65,7 @@ namespace Engine
 		 * @param handle ModelHandle
 		 * @param snapshot Optional immutable procedural geometry, retained even after the handle is unloaded.
 		 */
-		ModelGpuResource* getOrCreate(ModelHandle handle, std::shared_ptr<const ModelResource> snapshot = {},
-			std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh = {});
+		ModelGpuResource* getOrCreate(ModelHandle handle, std::shared_ptr<const ModelResource> snapshot = {});
 
 		/**
 		 * @brief 指定モデルのBufferへ最終使用Fence値を記録する。
@@ -98,8 +94,7 @@ namespace Engine
 		 * @param handle ModelHandle
 		 * @return 作成したGPU Resourceへのunique_ptr
 		 */
-		std::unique_ptr<ModelGpuResource> createResource(ModelHandle handle, std::shared_ptr<const ModelResource> source,
-			std::shared_ptr<const TerrainGpuMeshData> terrainGpuMesh);
+		std::unique_ptr<ModelGpuResource> createResource(ModelHandle handle, std::shared_ptr<const ModelResource> source);
 
 		DX12Device* m_device = nullptr;                                                   //!< DX12Deviceへの非所有参照
 		DX12Fence* m_fence = nullptr;                                                     //!< DX12Fenceへの非所有参照

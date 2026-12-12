@@ -11,6 +11,12 @@ namespace Engine
 	class DX12Shader;
 	class RenderQueue;
 
+	/** @brief Same-frame read-only Hi-Z in the shared resource heap; valid until frame-slot reuse. */
+	struct GpuOcclusionHierarchy
+	{
+		std::uint32_t width = 0, height = 0, mipCount = 0, descriptorIndex = 0;
+	};
+
 	/** @brief Fence完了済みの色描画統計。インスタンスはSubMesh単位で数える。 */
 	struct GpuOcclusionStatistics
 	{
@@ -93,6 +99,12 @@ namespace Engine
 
 		/** @brief 現在Frameの色描画候補バッチ数。 @return バッチ数。 */
 		std::uint32_t getBatchCount() const noexcept { return static_cast<std::uint32_t>(m_batches.size()); }
+		/** @brief Returns this frame's readable hierarchy, or an empty descriptor if none was recorded. */
+		GpuOcclusionHierarchy getHierarchy() const noexcept
+		{
+			return m_recorded ? GpuOcclusionHierarchy{ m_depthWidth, m_depthHeight, m_mipCount, m_hierarchySourceDescriptorIndex }
+				: GpuOcclusionHierarchy{};
+		}
 
 	private:
 		struct Candidate

@@ -8,9 +8,9 @@ namespace Engine
 	class DX12Fence;
 
 	/**
-	 * @brief Direct Queue上のFrame全体をTimestamp Queryで計測する。
+	 * @brief Direct または Compute Queue の処理を Timestamp Query で計測する。
 	 * @details ReadbackはFrame slot再利用時に回収し、GPU完了前にはCPUを待たせない。
-	 * @thread_safety Not thread-safe. Render thread only.
+	 * @thread_safety Not thread-safe. Each instance requires exclusive access.
 	 */
 	class DX12GpuProfiler
 	{
@@ -41,6 +41,12 @@ namespace Engine
 		 * @brief Query Resolveを提出したFence値をFrame slotへ記録する。
 		 */
 		bool markSubmitted(std::uint32_t frameIndex, std::uint64_t fenceValue);
+
+		/**
+		 * @brief 未提出の記録を破棄し、Frame slot を再利用可能にする。
+		 * @return 提出済みの計測を破棄しようとした場合は false。
+		 */
+		bool cancelFrame(std::uint32_t frameIndex);
 
 		/**
 		 * @brief GPU完了済みのFrame時間を読み取る。未回収結果がなければavailableはfalse。

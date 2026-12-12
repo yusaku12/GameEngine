@@ -1,14 +1,10 @@
 #include "Pch.h"
 #include "Terrain\Material\TerrainMaterial.h"
-#include "Terrain\Data\Heightmap.h"
-#include "Assets\Model\Resource\ModelResource.h"
 #include "Core\Serialization\AssetReferencePaths.h"
 #include "Graphics\Texture\TextureManager.h"
 #include <cmath>
-#include <numbers>
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
-#include "Core\Math\MathFunction.h"
 
 namespace Engine
 {
@@ -51,52 +47,6 @@ namespace Engine
 		if (!valid)
 			LOG_ERROR("[TerrainMaterial] Invalid layer count, PBR values, blend ranges or texture GUID/path pair.");
 		return valid;
-	}
-
-	Vector4 terrainLayerWeights(const TerrainMaterialSettings& settings, const float height, const float slope) noexcept
-	{
-		const auto band = [](const float value, const float minimum, const float maximum, const float blend)
-			{
-				if (value >= minimum && value <= maximum)
-					return 1.0f;
-				if (blend == 0)
-					return 0.0f;
-				const float distance = value < minimum ? minimum - value : value - maximum;
-				const float t = std::clamp(1.0f - distance / blend, 0.0f, 1.0f);
-				return t * t * (3 - 2 * t);
-			};
-		std::array<float, TERRAIN_LAYER_COUNT> weights{ 1, 0, 0, 0 };
-		for (std::size_t index = 1; index < settings.layerCount; ++index)
-		{
-			const auto& layer = settings.layers[index];
-			const float coverage = layer.strength
-				* band(height, layer.minimumHeight, layer.maximumHeight, layer.heightBlend)
-				* band(slope, layer.minimumSlope, layer.maximumSlope, layer.slopeBlend);
-			for (std::size_t previous = 0; previous < index; ++previous)
-				weights[previous] *= 1 - coverage;
-			weights[index] = coverage;
-		}
-		return Vector4(weights[0], weights[1], weights[2], weights[3]);
-	}
-
-	bool applyTerrainLayerWeights(const Heightmap& heights, const TerrainMaterialSettings& settings, ModelResource& model)
-	{
-		if (!validateTerrainMaterial(settings))
-			return false;
-		if (model.meshes.size() != 1 || model.meshes[0].vertices.size() != heights.samples().size())
-		{
-			LOG_ERROR("[TerrainMaterial] Layer weights require a generated terrain mesh matching the heightmap.");
-			return false;
-		}
-		auto& vertices = model.meshes[0].vertices;
-		for (std::size_t index = 0; index < vertices.size(); ++index)
-		{
-			const float slope = std::acos(std::clamp(vertices[index].normal.y, 0.0f, 1.0f))
-				* 180.0f / std::numbers::pi_v<float>;
-			vertices[index].color = settings.enabled
-				? terrainLayerWeights(settings, heights.samples()[index], slope) : Vector4::One;
-		}
-		return true;
 	}
 
 	bool resolveTerrainMaterialTextures(TerrainMaterialSettings& settings, const std::filesystem::path& owner)

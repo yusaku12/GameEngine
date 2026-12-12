@@ -1,4 +1,5 @@
 #include "Pch.h"
+#include "Terrain\Generation\TerrainBuildOperation.h"
 #include "Terrain\Generation\TerrainGeneration.h"
 #include "Core\Threading\ThreadUtility.h"
 #include "Core\Logging\Logger.h"
@@ -8,8 +9,8 @@ namespace Engine
 	const char* terrainGenerationStageName(const TerrainGenerationStage stage) noexcept
 	{
 		static constexpr std::array names{ "Idle", "Queued", "Height samples", "GPU noise", "GPU readback",
-			"Hydraulic erosion", "Mesh", "Material weights",
-			"Chunks", "PhysX cooking", "LOD", "Vegetation", "Ready to apply", "Applied", "Cancelled", "Failed" };
+			"GPU sculpt", "Hydraulic erosion", "Mesh",
+			"PhysX cooking", "Vegetation", "Ready to apply", "Applied", "Cancelled", "Failed" };
 		const auto index = static_cast<std::size_t>(stage);
 		return index < names.size() ? names[index] : "Invalid stage";
 	}
@@ -26,8 +27,11 @@ namespace Engine
 		{
 			value.buildMilliseconds = m_buildMilliseconds;
 			value.workerThread = m_workerThread;
+			if (m_workerThread != 0)
+				value.buildMetrics = m_buildMetrics;
 		}
 		value.applyMilliseconds = m_applyMilliseconds;
+		value.renderPreparationMilliseconds = m_renderPreparationMilliseconds;
 		value.applyThread = m_applyThread;
 		return value;
 	}
@@ -38,10 +42,40 @@ namespace Engine
 		return queue;
 	}
 
+	std::shared_ptr<const TerrainHeightSnapshot> TerrainGenerationTask::heightSnapshot(const bool wait) const noexcept
+	{
+		if (wait && !m_cancelled.load(std::memory_order_acquire))
+			m_ready.wait(false, std::memory_order_acquire);
+		if (!m_ready.load(std::memory_order_acquire) || m_cancelled.load(std::memory_order_acquire))
+			return nullptr;
+		return m_heightSnapshot;
+	}
+
 	TerrainGenerationQueue::~TerrainGenerationQueue() { shutdown(); }
 
 	std::shared_ptr<TerrainGenerationTask> TerrainGenerationQueue::submit(TerrainBuildRequest request,
 		std::function<bool(TerrainBuildResult&&)> apply)
+	{
+		if (!apply)
+		{
+			LOG_ERROR("[TerrainGeneration] Invalid completion callback.");
+			return nullptr;
+		}
+		try
+		{
+			return submitPrepared(std::move(request),
+				[apply = std::move(apply)](TerrainBuildResult&& result, const TerrainModelPreparer&)
+				{ return apply(std::move(result)); });
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TerrainGeneration] Cannot allocate the terrain completion callback.");
+			return nullptr;
+		}
+	}
+
+	std::shared_ptr<TerrainGenerationTask> TerrainGenerationQueue::submitPrepared(TerrainBuildRequest request,
+		std::function<bool(TerrainBuildResult&&, const TerrainModelPreparer&)> apply)
 	{
 		if (!apply || !validateTerrainBuildRequest(request))
 		{
@@ -73,7 +107,7 @@ namespace Engine
 					{
 						if (!queued->m_cancelled.load(std::memory_order_acquire))
 							return false;
-						queued->m_ready.store(true, std::memory_order_release);
+						queued->publishReady();
 						return true;
 					});
 				// Finish all potentially throwing allocations before publishing to the worker.
@@ -108,7 +142,7 @@ namespace Engine
 			}
 			if (task->m_cancelled.load(std::memory_order_acquire))
 			{
-				task->m_ready.store(true, std::memory_order_release);
+				task->publishReady();
 				continue;
 			}
 			const auto start = std::chrono::steady_clock::now();
@@ -116,8 +150,24 @@ namespace Engine
 			try
 			{
 				auto result = std::make_unique<TerrainBuildResult>();
-				if (buildTerrain(std::move(*task->m_request), *result, &task->m_cancelled, &task->m_stage))
+				TerrainBuildExecution execution;
+				auto operation = buildTerrainOperation(std::move(*task->m_request), *result, &task->m_cancelled,
+					&task->m_stage, &task->m_buildMetrics, &execution);
+				operation.start();
+				while (!operation.done())
+				{
+					++task->m_buildMetrics.gpu.completionPollCount;
+					if (!execution.resumeIfReady())
+					{
+						std::unique_lock lock(m_mutex);
+						m_condition.wait_for(lock, std::chrono::milliseconds(1));
+					}
+				}
+				if (operation.result())
+				{
+					task->m_heightSnapshot = result->heightSnapshot;
 					task->m_result = std::move(result);
+				}
 			}
 			catch (const std::exception& exception)
 			{
@@ -132,11 +182,11 @@ namespace Engine
 			task->m_request.reset();
 			task->m_stage.store(task->m_result ? TerrainGenerationStage::Ready : TerrainGenerationStage::Failed,
 				std::memory_order_release);
-			task->m_ready.store(true, std::memory_order_release);
+			task->publishReady();
 		}
 	}
 
-	void TerrainGenerationQueue::applyCompleted()
+	void TerrainGenerationQueue::applyCompleted(const TerrainModelPreparer& prepareModel)
 	{
 		if (m_applying)
 		{
@@ -175,7 +225,22 @@ namespace Engine
 			if (task->m_result)
 			{
 				appliedResult = true;
-				try { applied = task->m_apply(std::move(*task->m_result)); }
+				try
+				{
+					TerrainModelPreparer measuredPreparer;
+					if (prepareModel)
+					{
+						measuredPreparer = [&](const ModelHandle handle, const std::shared_ptr<const TerrainGpuMeshData>& gpu)
+							{
+								const auto preparationStart = std::chrono::steady_clock::now();
+								const bool succeeded = prepareModel(handle, gpu);
+								task->m_renderPreparationMilliseconds = std::chrono::duration<double, std::milli>(
+									std::chrono::steady_clock::now() - preparationStart).count();
+								return succeeded;
+							};
+					}
+					applied = task->m_apply(std::move(*task->m_result), measuredPreparer);
+				}
 				catch (const std::exception& exception)
 				{
 					LOG_ERROR("[TerrainGeneration] Terrain application failed: {}.", exception.what());
@@ -216,6 +281,7 @@ namespace Engine
 			task->m_request.reset();
 			task->m_result.reset();
 			task->m_apply = {};
+			task->publishReady();
 		}
 		m_queued.clear();
 		m_tasks.clear();

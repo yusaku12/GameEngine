@@ -1,12 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <atomic>
 
 namespace Engine
 {
-	class Heightmap;
-
 	/** @brief Single-octave gradient noise or normalized fractal Brownian motion. */
 	enum class TerrainNoiseMode : std::uint8_t
 	{
@@ -14,7 +11,7 @@ namespace Engine
 		FBM
 	};
 
-	/** @brief Reproducible CPU terrain recipe; independent of mesh dimensions and global RNG state. */
+	/** @brief Terrain noise recipe; independent of mesh dimensions and global RNG state. */
 	struct TerrainNoiseSettings
 	{
 		TerrainNoiseMode mode = TerrainNoiseMode::FBM;
@@ -40,19 +37,4 @@ namespace Engine
 	 */
 	bool validateTerrainNoiseSettings(const TerrainNoiseSettings& settings);
 
-	/**
-	 * @brief Generates seeded 2D Perlin noise or amplitude-normalized FBM into [0, 1] heights.
-	 * @details Uses quintic interpolation and fixed unit gradients. Base coordinates are
-	 * (x / (width - 1) * frequency + offsetX, z / (height - 1) * frequency + offsetZ).
-	 * FBM scales coordinates by lacunarity and amplitude by persistence each octave.
-	 * Output uses a fixed theoretical bound, not per-map min/max normalization.
-	 * Identical recipes reproduce identical samples in the same build.
-	 * @param settings Validated generation recipe; Perlin evaluates exactly one octave.
-	 * @param destination Replaced only on success. Invalid input is logged.
-	 * @param cancelled Optional cancellation flag, checked each sample row.
-	 * @return True when assigned successfully; false on logged invalid input or explicit cancellation.
-	 * @thread_safety Thread-safe for independent destinations; no shared mutable state.
-	 */
-	bool generateTerrainNoise(const TerrainNoiseSettings& settings, Heightmap& destination,
-		const std::atomic<bool>* cancelled = nullptr);
 }

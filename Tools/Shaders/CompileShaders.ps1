@@ -85,8 +85,33 @@ $jobs = @(
     @{ Source = Join-Path $ShaderRoot "HiZ.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "HiZ_csMain_cs.cso" },
     @{ Source = Join-Path $ShaderRoot "Occlusion.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "Occlusion_csMain_cs.cso" },
     @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainNoise_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainNoise.hlsl"; Entry = "csFlat"; Target = "cs_6_6"; Output = "TerrainNoise_csFlat_cs.cso"; WarningsAsErrors = $true },
     @{ Source = Join-Path $ShaderRoot "TerrainMesh.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainMesh_csMain_cs.cso"; WarningsAsErrors = $true },
-    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainVegetation_csMain_cs.cso"; WarningsAsErrors = $true }
+    @{ Source = Join-Path $ShaderRoot "TerrainSculpt.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainSculpt_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainSculpt.hlsl"; Entry = "csPrepare"; Target = "cs_6_6"; Output = "TerrainSculpt_csPrepare_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainSculpt.hlsl"; Entry = "csCompare"; Target = "cs_6_6"; Output = "TerrainSculpt_csCompare_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainSculptInfluence.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainSculptInfluence_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainVegetation_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csClear"; Target = "cs_6_6"; Output = "TerrainErosion_csClear_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csRain"; Target = "cs_6_6"; Output = "TerrainErosion_csRain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csInit"; Target = "cs_6_6"; Output = "TerrainErosion_csInit_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csFlux"; Target = "cs_6_6"; Output = "TerrainErosion_csFlux_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csExchange"; Target = "cs_6_6"; Output = "TerrainErosion_csExchange_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csTransport"; Target = "cs_6_6"; Output = "TerrainErosion_csTransport_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csFinish"; Target = "cs_6_6"; Output = "TerrainErosion_csFinish_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csReduce"; Target = "cs_6_6"; Output = "TerrainErosion_csReduce_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainErosion.hlsl"; Entry = "csValidate"; Target = "cs_6_6"; Output = "TerrainErosion_csValidate_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csClear"; Target = "cs_6_6"; Output = "TerrainVegetation_csClear_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csHash"; Target = "cs_6_6"; Output = "TerrainVegetation_csHash_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csSelect"; Target = "cs_6_6"; Output = "TerrainVegetation_csSelect_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csCount"; Target = "cs_6_6"; Output = "TerrainVegetation_csCount_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csScan"; Target = "cs_6_6"; Output = "TerrainVegetation_csScan_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainVegetation.hlsl"; Entry = "csEmit"; Target = "cs_6_6"; Output = "TerrainVegetation_csEmit_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainTopology.hlsl"; Entry = "csChunks"; Target = "cs_6_6"; Output = "TerrainTopology_csChunks_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainTopology.hlsl"; Entry = "csIndices"; Target = "cs_6_6"; Output = "TerrainTopology_csIndices_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainLod.hlsl"; Entry = "csMain"; Target = "cs_6_6"; Output = "TerrainLod_csMain_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainLod.hlsl"; Entry = "csReset"; Target = "cs_6_6"; Output = "TerrainLod_csReset_cs.cso"; WarningsAsErrors = $true },
+    @{ Source = Join-Path $ShaderRoot "TerrainLod.hlsl"; Entry = "csOcclusion"; Target = "cs_6_6"; Output = "TerrainLod_csOcclusion_cs.cso"; WarningsAsErrors = $true }
 )
 
 $outputs = @()
@@ -94,6 +119,7 @@ $dependencies = @()
 $compiled = 0
 foreach ($job in $jobs) {
     $optimization = "-O3"
+    $preserveDenormals = (Split-Path -Leaf $job.Source) -in @("TerrainNoise.hlsl", "TerrainMesh.hlsl", "TerrainSculpt.hlsl", "TerrainVegetation.hlsl", "TerrainTopology.hlsl", "TerrainErosion.hlsl")
     $output = Join-Path $OutputRoot $job.Output
     $recordFile = Join-Path $stateRoot ($job.Output + ".json")
     $settings = "$toolIdentity|$sourceInventory|$ShaderRoot|$($job.Source)|$($job.Entry)|$($job.Target)|$optimization|$($job.WarningsAsErrors)|-HV 2021 -Zi -Qembed_debug"
@@ -108,6 +134,7 @@ foreach ($job in $jobs) {
             $arguments = @("-HV", "2021", "-E", $job.Entry, "-T", $job.Target, "-Fo", $temporaryOutput,
                 "-I", $ShaderRoot, "-Zi", "-Qembed_debug", $optimization)
             if ($job.WarningsAsErrors) { $arguments += "-WX" }
+            if ($preserveDenormals) { $arguments += @("-denorm", "preserve") }
             & $Dxc @arguments $job.Source
             if ($LASTEXITCODE -ne 0) { throw "DXC failed for $($job.Source)::$($job.Entry)" }
             & $Dxc @arguments -MD -MF $dependencyFile $job.Source
