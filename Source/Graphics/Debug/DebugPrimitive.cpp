@@ -203,6 +203,8 @@ namespace Engine
 
 		m_pipeline.finalize();
 		m_shapePipeline.finalize();
+		m_noDepthPipeline.finalize();
+		m_noDepthShapePipeline.finalize();
 		{
 			const std::scoped_lock lock(m_mutex);
 			m_pending.clear();
@@ -254,8 +256,21 @@ namespace Engine
 		if (!shapeReplacement.initialize(*m_device->get(), shapeConfig))
 			return false;
 
+		DX12GraphicsPipelineConfig noDepthConfig = config;
+		noDepthConfig.depthStencilFormat = DXGI_FORMAT_UNKNOWN;
+		DX12GraphicsPipeline noDepthReplacement;
+		if (!noDepthReplacement.initialize(*m_device->get(), noDepthConfig))
+			return false;
+
+		shapeConfig.depthStencilFormat = DXGI_FORMAT_UNKNOWN;
+		DX12GraphicsPipeline noDepthShapeReplacement;
+		if (!noDepthShapeReplacement.initialize(*m_device->get(), shapeConfig))
+			return false;
+
 		m_pipeline.swap(replacement);
 		m_shapePipeline.swap(shapeReplacement);
+		m_noDepthPipeline.swap(noDepthReplacement);
+		m_noDepthShapePipeline.swap(noDepthShapeReplacement);
 		return true;
 	}
 
@@ -264,7 +279,8 @@ namespace Engine
 		const std::uint32_t frameIndex,
 		const Matrix& viewProjection,
 		const CameraFrustum& frustum,
-		const bool enabled)
+		const bool enabled,
+		const bool hasDepthTarget)
 	{
 		if (frameIndex >= FRAME_COUNT)
 			return false;
@@ -307,7 +323,7 @@ namespace Engine
 			DX12UploadBuffer& buffer = m_vertexBuffers[frameIndex];
 			if (!buffer.write(std::as_bytes(std::span(m_vertices)))
 				|| m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*nativeCommandList)
-				|| !m_pipeline.bind(commandList))
+				|| !(hasDepthTarget ? m_pipeline : m_noDepthPipeline).bind(commandList))
 				return false;
 			const D3D12_VERTEX_BUFFER_VIEW view{
 				.BufferLocation = buffer.getGpuVirtualAddress(),
@@ -326,7 +342,7 @@ namespace Engine
 			DX12UploadBuffer& buffer = m_instanceBuffers[frameIndex];
 			if (!buffer.write(std::as_bytes(std::span(m_instances)))
 				|| m_descriptorHeaps == nullptr || !m_descriptorHeaps->bind(*nativeCommandList)
-				|| !m_shapePipeline.bind(commandList))
+				|| !(hasDepthTarget ? m_shapePipeline : m_noDepthShapePipeline).bind(commandList))
 				return false;
 			const std::array views = {
 				D3D12_VERTEX_BUFFER_VIEW{ m_shapeVertices.getGpuVirtualAddress(),

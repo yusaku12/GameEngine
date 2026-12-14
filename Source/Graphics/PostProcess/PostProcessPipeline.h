@@ -82,7 +82,7 @@ namespace Engine
 	 * @brief A compiled OCIO fullscreen shader and the LUTs referenced by it.
 	 * @details Input and LUT resources use ResourceDescriptorHeap and SamplerDescriptorHeap indices.
 	 * A root SRV at t0, space1 exposes 38 resource indices followed by 38 sampler indices.
-	 * b0 contains the 14 standard PostProcess frame constants, and b1 contains the 16 supplied float constants.
+	 * b0 contains the 15 PostProcess frame constants, and b1 contains the 16 supplied float constants.
 	 * LUT slots must agree with the compiled shader's index-buffer accesses. The shader
 	 * must handle source/target viewport differences using the b0 constants.
 	 */

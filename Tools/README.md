@@ -733,6 +733,9 @@ Scene／Prefab はアセットの GUID と正規化した絶対パスを保存�
 
 ## デバッグプリミティブの視錐台カリング
 
+FSR 3 有効時は出力と深度の解像度が異なるため、デバッグプリミティブを深度テストなしで重ねて描画します。
+FSR 3 無効時は従来どおり深度テストを使用します。
+
 デバッグプリミティブは、描画時のカメラ行列から作った視錐台で線分と各形状の境界を判定し、
 完全に視界外の要求を頂点展開前に除外します。視錐台と交差するものは描画を維持します。
 球・箱・円柱・カプセルは共通の形状頂点を再利用し、行列、寸法、色をインスタンスごとに転送します。
@@ -1687,6 +1690,7 @@ Model/DeferredのRoot Signatureにstatic samplerはありません。
 PostProcess の Tone Mapping、組み込みエフェクト、Bloom/Auto Exposure/Light Shafts compute、Light Shafts fallback、
 最終出力、ユーザー定義パス、OCIO パスは Root Signature 1.1 の直接 Indexing を有効にし、
 入力・副入力・第3入力とACES 2 LUTを共有 Resource HeapのDescriptor Indexから直接参照します。
+Tone Mappingと最終出力では、自動露出の2D履歴とACES 2の1D LUTを別々のDescriptor Indexで参照します。
 PostProcessグラフィックスRoot SignatureにDescriptor Tableはありません。旧t0/t1/t2宣言を使うカスタムShaderは
 `PostProcess.hlsli` の直接Indexing helperへ移行してください。OCIO LUTのdescriptor indexは38個のResource indexと
 38個のSampler indexを持つroot SRVから読みます。Bloom/Auto Exposure/Light Shafts computeの出力UAVも

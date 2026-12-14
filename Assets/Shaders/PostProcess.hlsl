@@ -16,7 +16,8 @@ float3 displayEncoded(float3 color)
     const float autoExposureWeight = saturate(parameters[3].x);
     if (autoExposureWeight > 0.0f)
     {
-        const float autoEV = loadSecondaryColor(int3(0, 0, 0)).r;
+        Texture2D<float4> autoExposure = ResourceDescriptorHeap[autoExposureDescriptorIndex];
+        const float autoEV = autoExposure.Load(int3(0, 0, 0)).r;
         automaticMultiplier = exp2(autoEV * autoExposureWeight);
     }
     color = min(max(color * (getPostProcessExposure() * automaticMultiplier), 0.0f), 65504.0f);

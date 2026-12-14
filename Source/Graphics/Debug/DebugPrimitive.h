@@ -201,6 +201,7 @@ namespace Engine
 		 * @param viewProjection ビュー射影行列
 		 * @param frustum 描画に使用するビュー射影行列の視錐台
 		 * @param enabled 描画可能なCameraがある場合は true
+		 * @param hasDepthTarget 深度ビューがバインドされている場合は true
 		 * @return 描画に成功した場合は true
 		 */
 		bool render(
@@ -208,7 +209,8 @@ namespace Engine
 			std::uint32_t frameIndex,
 			const Matrix& viewProjection,
 			const CameraFrustum& frustum,
-			bool enabled);
+			bool enabled,
+			bool hasDepthTarget);
 
 		/**
 		 * @brief フレームインデックスに対応する頂点バッファを使用済みにする
@@ -265,6 +267,8 @@ namespace Engine
 		DX12ShaderVisibleDescriptorHeaps* m_descriptorHeaps = nullptr; //!< Renderer共有Shader Visible Heap（非所有）
 		DX12GraphicsPipeline m_pipeline;                           //!< DirectX 12 グラフィックスパイプライン
 		DX12GraphicsPipeline m_shapePipeline;                      //!< インスタンシング描画用パイプライン
+		DX12GraphicsPipeline m_noDepthPipeline;                    //!< 深度ビューなしの線分描画用パイプライン
+		DX12GraphicsPipeline m_noDepthShapePipeline;               //!< 深度ビューなしの形状描画用パイプライン
 		DX12UploadBuffer m_shapeVertices;                          //!< 全フレームで共有する形状頂点
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_vertexBuffers; //!< 頂点バッファ (Upload Heap)
 		std::array<DX12UploadBuffer, FRAME_COUNT> m_instanceBuffers; //!< フレーム別インスタンスバッファ

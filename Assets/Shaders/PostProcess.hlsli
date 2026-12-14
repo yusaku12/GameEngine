@@ -11,6 +11,7 @@ cbuffer PostProcessFrame : register(b0)
     uint tertiaryDescriptorIndex;
     uint samplerDescriptorIndex;
     uint pointSamplerDescriptorIndex;
+    uint autoExposureDescriptorIndex;
 };
 
 float getPostProcessExposure()

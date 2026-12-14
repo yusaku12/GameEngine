@@ -187,7 +187,7 @@ namespace Engine
 	{
 		std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[0].Constants = { 0, 0, 14 };
+		parameters[0].Constants = { 0, 0, 15 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[1].Constants = { 1, 0, 44 };
 		if (!outputTransform)
@@ -215,7 +215,7 @@ namespace Engine
 	{
 		std::array<D3D12_ROOT_PARAMETER, 3> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[0].Constants = { 0, 0, 14 };
+		parameters[0].Constants = { 0, 0, 15 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[1].Constants = { 1, 0, 16 };
 		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -240,7 +240,7 @@ namespace Engine
 	{
 		std::array<D3D12_ROOT_PARAMETER, 4> parameters{};
 		parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		parameters[0].Constants = { 0, 0, 14 };
+		parameters[0].Constants = { 0, 0, 15 };
 		parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		parameters[1].Constants = { 1, 0, 12 };
 		parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -681,8 +681,9 @@ namespace Engine
 			std::uint32_t tertiaryDescriptorIndex;
 			std::uint32_t samplerDescriptorIndex;
 			std::uint32_t pointSamplerDescriptorIndex;
+			std::uint32_t autoExposureDescriptorIndex;
 		};
-		static_assert(sizeof(Constants) == sizeof(float) * 14);
+		static_assert(sizeof(Constants) == sizeof(float) * 15);
 		std::uint32_t exposureMode = std::bit_cast<std::uint32_t>(exposure) & 0x7fffffffu;
 		if (toneMapping)
 			exposureMode |= 0x80000000u;
@@ -696,7 +697,8 @@ namespace Engine
 			outputTransform ? m_acesLuts->textures[1]->srv->gpu->index
 				: (tertiary ? tertiary->srv.index : input.srv.index),
 			m_linearClampSamplerIndex,
-				m_pointClampSamplerIndex,
+			m_pointClampSamplerIndex,
+			secondary ? secondary->srv.index : input.srv.index,
 		};
 		native->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		native->OMSetRenderTargets(1, &output.rtv.native, FALSE, nullptr);
@@ -708,7 +710,7 @@ namespace Engine
 			static_cast<LONG>(std::ceil(targetViewport.TopLeftY + targetViewport.Height)),
 		};
 		native->RSSetScissorRects(1, &scissor);
-		native->SetGraphicsRoot32BitConstants(0, 14, &constants, 0);
+		native->SetGraphicsRoot32BitConstants(0, 15, &constants, 0);
 		std::array<float, 44> rootParameters{};
 		std::copy(parameters.begin(), parameters.end(), rootParameters.begin());
 		native->SetGraphicsRoot32BitConstants(1, ocio ? 16 : static_cast<UINT>(rootParameters.size()),
@@ -759,8 +761,9 @@ namespace Engine
 			std::uint32_t tertiaryDescriptorIndex;
 			std::uint32_t samplerDescriptorIndex;
 			std::uint32_t pointSamplerDescriptorIndex;
+			std::uint32_t autoExposureDescriptorIndex;
 		};
-		static_assert(sizeof(Constants) == sizeof(float) * 14);
+		static_assert(sizeof(Constants) == sizeof(float) * 15);
 		const Constants constants{
 			Vector4(sourceViewport.TopLeftX, sourceViewport.TopLeftY, sourceViewport.Width, sourceViewport.Height),
 			Vector4(targetViewport.TopLeftX, targetViewport.TopLeftY, targetViewport.Width, targetViewport.Height),
@@ -770,6 +773,7 @@ namespace Engine
 			input.srv.index,
 			m_linearClampSamplerIndex,
 			m_pointClampSamplerIndex,
+			input.srv.index,
 		};
 		const auto& description = output.resource->getDescription();
 		const std::uint32_t left = static_cast<std::uint32_t>(std::floor(targetViewport.TopLeftX));
@@ -786,7 +790,7 @@ namespace Engine
 		const auto& auxiliaryViewport = secondaryViewport ? *secondaryViewport : sourceViewport;
 		const Vector4 auxiliary(auxiliaryViewport.TopLeftX, auxiliaryViewport.TopLeftY,
 			auxiliaryViewport.Width, auxiliaryViewport.Height);
-		native->SetComputeRoot32BitConstants(0, 14, &constants, 0);
+		native->SetComputeRoot32BitConstants(0, 15, &constants, 0);
 		native->SetComputeRoot32BitConstants(1, static_cast<UINT>(values.size()), values.data(), 0);
 		native->SetComputeRoot32BitConstants(2, 4, &auxiliary, 0);
 		native->SetComputeRoot32BitConstants(3, 5, dispatch.data(), 0);

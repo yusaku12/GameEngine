@@ -1589,7 +1589,8 @@ namespace Engine
 		nativeCommandList->RSSetScissorRects(1, &displayScissorRect);
 		const CameraFrustum debugFrustum = hasCameraView
 			? CameraUtils::buildWorldFrustum(m_viewProjection, Matrix::Identity) : CameraFrustum{};
-		if (!DebugPrimitive::instance().render(finishList, frameIndex, m_viewProjection, debugFrustum, hasCameraView))
+		if (!DebugPrimitive::instance().render(finishList, frameIndex, m_viewProjection, debugFrustum,
+			hasCameraView, debugDepthTarget != nullptr))
 			return false;
 
 		const bool hasUi = !RuntimeUI::instance().draws().empty();
