@@ -7,11 +7,16 @@
 #include "Core\Math\Transform.h"
 #include "Core\Math\MathFunction.h"
 #include "Core\Math\Geometry.h"
+#include <meshoptimizer.h>
 
 namespace Engine
 {
 	namespace
 	{
+		constexpr std::array<float, 2> MODEL_LOD_TARGET_RATIOS{ 0.5f, 0.25f };
+		constexpr float MODEL_LOD_MAX_RELATIVE_ERROR = 0.01f;
+		constexpr float MESH_OVERDRAW_CACHE_EFFICIENCY_THRESHOLD = 1.05f;
+
 		struct FbxDestroy
 		{
 			template <typename T>
@@ -403,6 +408,219 @@ namespace Engine
 			return nodeMaterialIndices[static_cast<std::size_t>(nodeMaterialIndex)];
 		}
 
+		bool haveMatchingAttributes(const ModelVertex& left, const ModelVertex& right)
+		{
+			return left.normal.x == right.normal.x && left.normal.y == right.normal.y
+				&& left.normal.z == right.normal.z
+				&& left.tangent.x == right.tangent.x && left.tangent.y == right.tangent.y
+				&& left.tangent.z == right.tangent.z
+				&& left.bitangent.x == right.bitangent.x && left.bitangent.y == right.bitangent.y
+				&& left.bitangent.z == right.bitangent.z
+				&& left.texCoord.x == right.texCoord.x && left.texCoord.y == right.texCoord.y
+				&& left.color.x == right.color.x && left.color.y == right.color.y
+				&& left.color.z == right.color.z && left.color.w == right.color.w
+				&& left.boneIndices == right.boneIndices
+				&& left.boneWeights.x == right.boneWeights.x && left.boneWeights.y == right.boneWeights.y
+				&& left.boneWeights.z == right.boneWeights.z && left.boneWeights.w == right.boneWeights.w;
+		}
+
+		int compareVertexAttributes(void* context, const unsigned int left, const unsigned int right)
+		{
+			const auto* vertices = static_cast<const ModelVertex*>(context);
+			return haveMatchingAttributes(vertices[left], vertices[right]) ? 1 : 0;
+		}
+
+		bool isOpaqueSubMeshMaterial(const SubMeshResource& subMesh, const ModelResource& model) noexcept
+		{
+			if (subMesh.materialIndex >= model.materials.size())
+				return false;
+
+			const MaterialResource& material = model.materials[subMesh.materialIndex];
+			return material.opacity >= 1.0f && material.textures.opacity.empty();
+		}
+
+		void deduplicateMeshVertices(MeshResource& mesh)
+		{
+			if (mesh.vertices.empty() || mesh.indices.empty())
+				return;
+
+			std::vector<unsigned int> remap(mesh.vertices.size());
+			const std::size_t optimizedVertexCount = meshopt_generateVertexRemapCustom(remap.data(),
+				mesh.indices.data(), mesh.indices.size(), &mesh.vertices.front().position.x,
+				mesh.vertices.size(), sizeof(ModelVertex), compareVertexAttributes, mesh.vertices.data());
+			std::vector<std::uint32_t> optimizedIndices(mesh.indices.size());
+			meshopt_remapIndexBuffer(optimizedIndices.data(), mesh.indices.data(), mesh.indices.size(),
+				remap.data());
+			std::vector<ModelVertex> optimizedVertices(optimizedVertexCount);
+			meshopt_remapVertexBuffer(optimizedVertices.data(), mesh.vertices.data(), mesh.vertices.size(),
+				sizeof(ModelVertex), remap.data());
+			mesh.indices.swap(optimizedIndices);
+			mesh.vertices.swap(optimizedVertices);
+		}
+
+		void generateMeshLods(MeshResource& mesh, const ModelResource& model)
+		{
+			if (mesh.vertices.empty() || mesh.indices.empty() || mesh.subMeshes.empty()
+				|| mesh.verticesInModelSpace
+				|| std::any_of(mesh.vertices.begin(), mesh.vertices.end(), [](const ModelVertex& vertex)
+				{
+					return vertex.boneWeights.x != 0.0f || vertex.boneWeights.y != 0.0f
+						|| vertex.boneWeights.z != 0.0f || vertex.boneWeights.w != 0.0f;
+				}))
+				return;
+
+			const float meshScale = meshopt_simplifyScale(&mesh.vertices.front().position.x,
+				mesh.vertices.size(), sizeof(ModelVertex));
+			if (!std::isfinite(meshScale) || meshScale <= 0.0f)
+				return;
+
+			mesh.lods.reserve(MODEL_LOD_TARGET_RATIOS.size());
+			std::size_t previousIndexCount = 0;
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+				previousIndexCount += subMesh.indexCount;
+
+			const std::size_t maxIndexCount = (std::numeric_limits<std::uint32_t>::max)();
+			for (const float targetRatio : MODEL_LOD_TARGET_RATIOS)
+			{
+				const MeshLodResource* previousLod = mesh.lods.empty() ? nullptr : &mesh.lods.back();
+				MeshLodResource lod;
+				lod.subMeshes.reserve(mesh.subMeshes.size());
+				std::vector<std::uint32_t> newIndices;
+				std::size_t lodIndexCount = 0;
+				float maxGeometricError = previousLod == nullptr ? 0.0f : previousLod->geometricError;
+				bool indexCapacityExceeded = false;
+
+				for (std::size_t subMeshIndex = 0; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+				{
+					const SubMeshResource& baseSubMesh = mesh.subMeshes[subMeshIndex];
+					const SubMeshResource& previousSubMesh = previousLod == nullptr
+						? baseSubMesh : previousLod->subMeshes[subMeshIndex];
+					if (!isOpaqueSubMeshMaterial(baseSubMesh, model) || baseSubMesh.indexCount < 6)
+					{
+						lod.subMeshes.push_back(previousSubMesh);
+						lodIndexCount += previousSubMesh.indexCount;
+						continue;
+					}
+
+					const std::size_t triangleCount = baseSubMesh.indexCount / 3;
+					const std::size_t targetTriangleCount = std::max<std::size_t>(1,
+						static_cast<std::size_t>(static_cast<float>(triangleCount) * targetRatio));
+					const std::size_t targetIndexCount = targetTriangleCount * 3;
+					std::vector<std::uint32_t> simplifiedIndices(baseSubMesh.indexCount);
+					float relativeError = 0.0f;
+					const std::size_t simplifiedIndexCount = meshopt_simplify(simplifiedIndices.data(),
+						mesh.indices.data() + baseSubMesh.indexStart, baseSubMesh.indexCount,
+						&mesh.vertices.front().position.x, mesh.vertices.size(), sizeof(ModelVertex),
+						targetIndexCount, MODEL_LOD_MAX_RELATIVE_ERROR, meshopt_SimplifyLockBorder,
+						&relativeError);
+					if (simplifiedIndexCount < 3 || simplifiedIndexCount % 3 != 0
+						|| simplifiedIndexCount >= baseSubMesh.indexCount
+						|| simplifiedIndexCount >= previousSubMesh.indexCount
+						|| !std::isfinite(relativeError) || relativeError < 0.0f)
+					{
+						lod.subMeshes.push_back(previousSubMesh);
+						lodIndexCount += previousSubMesh.indexCount;
+						continue;
+					}
+
+					if (mesh.indices.size() > maxIndexCount
+						|| newIndices.size() > maxIndexCount - mesh.indices.size()
+						|| simplifiedIndexCount > maxIndexCount - mesh.indices.size() - newIndices.size())
+					{
+						indexCapacityExceeded = true;
+						break;
+					}
+
+					const std::uint32_t indexStart = static_cast<std::uint32_t>(mesh.indices.size()
+						+ newIndices.size());
+					newIndices.insert(newIndices.end(), simplifiedIndices.begin(),
+						simplifiedIndices.begin() + simplifiedIndexCount);
+					lod.subMeshes.push_back({ indexStart, static_cast<std::uint32_t>(simplifiedIndexCount),
+						baseSubMesh.materialIndex });
+					lodIndexCount += simplifiedIndexCount;
+					maxGeometricError = std::max(maxGeometricError, relativeError * meshScale);
+				}
+
+				if (indexCapacityExceeded)
+				{
+					LOG_WARNING_CAT("FbxModelImporter", "Mesh LOD generation stopped at the 32-bit index limit: {}",
+						mesh.name);
+					break;
+				}
+				if (lodIndexCount >= previousIndexCount || newIndices.empty())
+					continue;
+
+				mesh.indices.insert(mesh.indices.end(), newIndices.begin(), newIndices.end());
+				lod.geometricError = maxGeometricError;
+				previousIndexCount = lodIndexCount;
+				mesh.lods.push_back(std::move(lod));
+			}
+		}
+
+		bool optimizeMeshIndexBuffers(MeshResource& mesh, const ModelResource& model)
+		{
+			if (mesh.vertices.empty() || mesh.indices.empty())
+				return true;
+
+			std::vector<std::pair<std::uint32_t, std::uint32_t>> optimizedCacheRanges;
+			const auto optimizeCacheRange = [&mesh, &optimizedCacheRanges](const SubMeshResource& subMesh)
+			{
+				const auto range = std::pair{ subMesh.indexStart, subMesh.indexCount };
+				if (subMesh.indexCount == 0
+					|| std::find(optimizedCacheRanges.begin(), optimizedCacheRanges.end(), range) != optimizedCacheRanges.end())
+					return;
+				std::uint32_t* indices = mesh.indices.data() + subMesh.indexStart;
+				meshopt_optimizeVertexCache(indices, indices, subMesh.indexCount, mesh.vertices.size());
+				optimizedCacheRanges.push_back(range);
+			};
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+				optimizeCacheRange(subMesh);
+			for (const MeshLodResource& lod : mesh.lods)
+				for (const SubMeshResource& subMesh : lod.subMeshes)
+					optimizeCacheRange(subMesh);
+
+			std::vector<std::pair<std::uint32_t, std::uint32_t>> optimizedOverdrawRanges;
+			const auto optimizeOverdrawRange = [&mesh, &model, &optimizedOverdrawRanges](
+				const SubMeshResource& subMesh)
+				{
+					if (!isOpaqueSubMeshMaterial(subMesh, model) || subMesh.indexCount == 0)
+						return true;
+					const std::size_t indexStart = subMesh.indexStart;
+					if (subMesh.indexCount < 3 || subMesh.indexCount % 3 != 0
+						|| indexStart > mesh.indices.size()
+						|| subMesh.indexCount > mesh.indices.size() - indexStart)
+					{
+						LOG_ERROR_CAT("FbxModelImporter", "Invalid opaque submesh range for overdraw optimization.");
+						return false;
+					}
+
+					const auto range = std::pair{ subMesh.indexStart, subMesh.indexCount };
+					if (std::find(optimizedOverdrawRanges.begin(), optimizedOverdrawRanges.end(), range)
+						!= optimizedOverdrawRanges.end())
+						return true;
+
+					std::uint32_t* indices = mesh.indices.data() + indexStart;
+					meshopt_optimizeOverdraw(indices, indices, subMesh.indexCount,
+						&mesh.vertices.front().position.x, mesh.vertices.size(), sizeof(ModelVertex),
+						MESH_OVERDRAW_CACHE_EFFICIENCY_THRESHOLD);
+					optimizedOverdrawRanges.push_back(range);
+					return true;
+				};
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+				if (!optimizeOverdrawRange(subMesh))
+					return false;
+			for (const MeshLodResource& lod : mesh.lods)
+				for (const SubMeshResource& subMesh : lod.subMeshes)
+					if (!optimizeOverdrawRange(subMesh))
+						return false;
+
+			const std::size_t optimizedFetchVertexCount = meshopt_optimizeVertexFetch(mesh.vertices.data(),
+				mesh.indices.data(), mesh.indices.size(), mesh.vertices.data(), mesh.vertices.size(),
+				sizeof(ModelVertex));
+			mesh.vertices.resize(optimizedFetchVertexCount);
+			return true;
+		}
+
 		bool loadMesh(FbxNode* node, FbxMesh* source, ModelResource& model,
 			const BoneIndexMap& boneIndices, const MaterialIndexMap& sceneMaterialIndices, MeshResource& mesh)
 		{
@@ -553,6 +771,10 @@ namespace Engine
 					static_cast<std::uint32_t>(materialIndex) });
 			}
 			if (mesh.vertices.empty())
+				return false;
+			deduplicateMeshVertices(mesh);
+			generateMeshLods(mesh, model);
+			if (!optimizeMeshIndexBuffers(mesh, model))
 				return false;
 			Vector3 minimum = mesh.vertices.front().position;
 			Vector3 maximum = minimum;

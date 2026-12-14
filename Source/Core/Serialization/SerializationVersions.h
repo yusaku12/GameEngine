@@ -10,7 +10,8 @@ namespace Engine::Serialization
 	inline constexpr std::uint32_t CURRENT_POST_PROCESS_EFFECT_ASSET_VERSION = 1;
 	inline constexpr std::uint32_t CURRENT_PARTICLE_EFFECT_ASSET_VERSION = 17;
 	inline constexpr std::uint32_t CURRENT_SCHEMA_VERSION = 1;                             //!< 現在のスキーマバージョン
-	inline constexpr std::uint32_t CURRENT_MODEL_VERSION = 3;                              //!< 現在のモデルバージョン
+	inline constexpr std::uint32_t OLDEST_SUPPORTED_MODEL_VERSION = 3;
+	inline constexpr std::uint32_t CURRENT_MODEL_VERSION = 5;                              //!< 現在のモデルバージョン
 	inline constexpr std::uint32_t CURRENT_SKELETON_VERSION = 1;                           //!< 現在のSkeletonバージョン
 	inline constexpr std::uint32_t CURRENT_ANIMATION_CLIP_VERSION = 1;                     //!< 現在のAnimation Clipバージョン
 	inline constexpr std::uint32_t CURRENT_ANIMATOR_CONTROLLER_VERSION = 1;                //!< 現在のAnimator Controllerバージョン

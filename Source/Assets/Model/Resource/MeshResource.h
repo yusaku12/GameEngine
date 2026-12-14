@@ -45,6 +45,15 @@ namespace Engine
 	};
 
 	/**
+	 * @brief 簡略化したメッシュLOD。indexStart/indexCountはMeshResource::indices内の範囲。
+	 */
+	struct MeshLodResource
+	{
+		float geometricError = 0.0f;                 //!< Meshローカル空間での最大幾何誤差
+		std::vector<SubMeshResource> subMeshes;       //!< LODごとの描画範囲
+	};
+
+	/**
 	 * @brief モデルのCPU側メッシュデータ。
 	 */
 	struct MeshResource
@@ -54,6 +63,7 @@ namespace Engine
 		std::vector<ModelVertex> vertices;      //!< 頂点バッファ
 		std::vector<std::uint32_t> indices;     //!< インデックスバッファ
 		std::vector<SubMeshResource> subMeshes; //!< サブメッシュ情報
+		std::vector<MeshLodResource> lods;      //!< LOD 1以降。LOD 0はvertices/indices/subMeshesを使用
 		AABB boundingBox{};                     //!< バウンディングボックス
 		BoundingSphere boundingSphere{};        //!< バウンディングスフィア
 	};

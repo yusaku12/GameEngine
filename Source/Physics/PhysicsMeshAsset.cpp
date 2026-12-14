@@ -109,7 +109,48 @@ namespace Engine
 			LOG_ERROR("[PhysicsMeshAsset] Failed to allocate model mesh vertices for cooking.");
 			return nullptr;
 		}
-		return cookTriangle(vertices, mesh.indices);
+		if (mesh.lods.empty())
+			return cookTriangle(vertices, mesh.indices);
+
+		if (mesh.subMeshes.empty())
+		{
+			LOG_ERROR("[PhysicsMeshAsset] LOD mesh is missing base submesh ranges.");
+			return nullptr;
+		}
+
+		std::vector<std::uint32_t> baseIndices;
+		try
+		{
+			std::size_t indexCount = 0;
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+			{
+				const std::size_t indexStart = subMesh.indexStart;
+				if (indexStart > mesh.indices.size() || subMesh.indexCount > mesh.indices.size() - indexStart
+					|| subMesh.indexCount > (std::numeric_limits<std::size_t>::max)() - indexCount)
+				{
+					LOG_ERROR("[PhysicsMeshAsset] Base submesh range is invalid for triangle cooking.");
+					return nullptr;
+				}
+				indexCount += subMesh.indexCount;
+			}
+			baseIndices.reserve(indexCount);
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+			{
+				const auto first = mesh.indices.begin() + subMesh.indexStart;
+				baseIndices.insert(baseIndices.end(), first, first + subMesh.indexCount);
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[PhysicsMeshAsset] Failed to allocate base model mesh indices for cooking.");
+			return nullptr;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[PhysicsMeshAsset] Base model mesh indices exceed triangle cooking capacity.");
+			return nullptr;
+		}
+		return cookTriangle(vertices, baseIndices);
 	}
 
 	std::shared_ptr<const PhysicsMeshAsset> PhysicsMeshAsset::cookConvex(

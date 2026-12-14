@@ -20,6 +20,11 @@ table SubMesh {
     material_index:uint;
 }
 
+table MeshLod {
+    geometric_error:float;
+    sub_meshes:[SubMesh];
+}
+
 table MaterialTexturePaths {
     base_color:string;
     normal:string;
@@ -61,6 +66,13 @@ table Mesh {
     sub_meshes:[SubMesh];
     bounds:Bounds;
     vertices_in_model_space:bool = false;
+    lods:[MeshLod];
+    vertex_count:uint;
+    index_count:uint;
+    vertex_data:[ubyte];
+    index_data:[ubyte];
+    vertex_data_compressed:bool = false;
+    index_data_compressed:bool = false;
 }
 
 table Bone {

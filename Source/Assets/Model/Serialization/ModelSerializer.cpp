@@ -12,11 +12,30 @@
 #include "Core\Containers\String.h"
 #include "Core\Math\MathTypes.h"
 #include "Core\Math\Geometry.h"
+#include <meshoptimizer.h>
+
+#include <cstring>
+#include <type_traits>
 
 namespace Engine::Serialization
 {
 	namespace
 	{
+		static_assert(std::is_trivially_copyable_v<Engine::ModelVertex>);
+		static_assert(sizeof(Engine::ModelVertex) == 96
+			&& offsetof(Engine::ModelVertex, position) == 0 && offsetof(Engine::ModelVertex, normal) == 12
+			&& offsetof(Engine::ModelVertex, tangent) == 24 && offsetof(Engine::ModelVertex, bitangent) == 36
+			&& offsetof(Engine::ModelVertex, texCoord) == 48 && offsetof(Engine::ModelVertex, color) == 56
+			&& offsetof(Engine::ModelVertex, boneIndices) == 72 && offsetof(Engine::ModelVertex, boneWeights) == 80);
+
+		struct EncodedMeshData
+		{
+			std::vector<std::uint8_t> vertices;
+			std::vector<std::uint8_t> indices;
+			bool verticesCompressed = false;
+			bool indicesCompressed = false;
+		};
+
 		Vec2 toFlat(const Vector2& value) { return Vec2(value.x, value.y); }
 		Vec3 toFlat(const Vector3& value) { return Vec3(value.x, value.y, value.z); }
 		Vec4 toFlat(const Vector4& value) { return Vec4(value.x, value.y, value.z, value.w); }
@@ -230,21 +249,203 @@ namespace Engine::Serialization
 				builder.CreateVector(vertex.boneIndices.data(), vertex.boneIndices.size()), &weights);
 		}
 
-		flatbuffers::Offset<Mesh> createMesh(flatbuffers::FlatBufferBuilder& builder, const Engine::MeshResource& mesh)
+		bool encodeVertexData(const std::vector<Engine::ModelVertex>& vertices,
+			std::vector<std::uint8_t>& data, bool& compressed)
 		{
-			std::vector<flatbuffers::Offset<ModelVertex>> vertices;
-			vertices.reserve(mesh.vertices.size());
-			for (const Engine::ModelVertex& vertex : mesh.vertices)
-				vertices.push_back(createVertex(builder, vertex));
+			if (vertices.size() > (std::numeric_limits<std::uint32_t>::max)() / sizeof(Engine::ModelVertex))
+			{
+				LOG_ERROR("[ModelSerializer] Mesh vertex data exceeds DirectX 12 buffer limits.");
+				return false;
+			}
+			if (vertices.empty())
+				return true;
+
+			const std::size_t rawSize = vertices.size() * sizeof(Engine::ModelVertex);
+			const std::size_t bound = meshopt_encodeVertexBufferBound(vertices.size(), sizeof(Engine::ModelVertex));
+			if (bound == 0)
+			{
+				LOG_ERROR("[ModelSerializer] MeshOptimizer returned an invalid vertex encoding bound.");
+				return false;
+			}
+			try
+			{
+				data.resize(bound);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[ModelSerializer] Failed to allocate encoded mesh vertex data.");
+				return false;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[ModelSerializer] Encoded mesh vertex data exceeds supported capacity.");
+				return false;
+			}
+
+			const std::size_t encodedSize = meshopt_encodeVertexBuffer(data.data(), data.size(),
+				vertices.data(), vertices.size(), sizeof(Engine::ModelVertex));
+			if (encodedSize == 0 || encodedSize > data.size())
+			{
+				LOG_ERROR("[ModelSerializer] MeshOptimizer failed to encode mesh vertices.");
+				return false;
+			}
+			if (encodedSize < rawSize)
+			{
+				data.resize(encodedSize);
+				compressed = true;
+				return true;
+			}
+
+			try
+			{
+				data.resize(rawSize);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[ModelSerializer] Failed to allocate raw mesh vertex data.");
+				return false;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[ModelSerializer] Raw mesh vertex data exceeds supported capacity.");
+				return false;
+			}
+			std::memcpy(data.data(), vertices.data(), rawSize);
+			compressed = false;
+			return true;
+		}
+
+		bool encodeIndexData(const std::vector<std::uint32_t>& indices, const std::size_t vertexCount,
+			std::vector<std::uint8_t>& data, bool& compressed)
+		{
+			if (indices.size() > (std::numeric_limits<std::uint32_t>::max)() / sizeof(std::uint32_t))
+			{
+				LOG_ERROR("[ModelSerializer] Mesh index data exceeds DirectX 12 buffer limits.");
+				return false;
+			}
+			if (indices.empty())
+				return true;
+			for (const std::uint32_t index : indices)
+			{
+				if (index >= vertexCount)
+				{
+					LOG_ERROR("[ModelSerializer] Mesh index is outside the vertex array.");
+					return false;
+				}
+			}
+
+			const std::size_t rawSize = indices.size() * sizeof(std::uint32_t);
+			if (indices.size() % 3 != 0)
+			{
+				try
+				{
+					data.resize(rawSize);
+				}
+				catch (const std::bad_alloc&)
+				{
+					LOG_ERROR("[ModelSerializer] Failed to allocate raw mesh index data.");
+					return false;
+				}
+				catch (const std::length_error&)
+				{
+					LOG_ERROR("[ModelSerializer] Raw mesh index data exceeds supported capacity.");
+					return false;
+				}
+				std::memcpy(data.data(), indices.data(), rawSize);
+				return true;
+			}
+
+			const std::size_t bound = meshopt_encodeIndexBufferBound(indices.size(), vertexCount);
+			if (bound == 0)
+			{
+				LOG_ERROR("[ModelSerializer] MeshOptimizer returned an invalid index encoding bound.");
+				return false;
+			}
+			try
+			{
+				data.resize(bound);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[ModelSerializer] Failed to allocate encoded mesh index data.");
+				return false;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[ModelSerializer] Encoded mesh index data exceeds supported capacity.");
+				return false;
+			}
+
+			const std::size_t encodedSize = meshopt_encodeIndexBuffer(data.data(), data.size(),
+				indices.data(), indices.size());
+			if (encodedSize == 0 || encodedSize > data.size())
+			{
+				LOG_ERROR("[ModelSerializer] MeshOptimizer failed to encode mesh indices.");
+				return false;
+			}
+			if (encodedSize < rawSize)
+			{
+				data.resize(encodedSize);
+				compressed = true;
+				return true;
+			}
+
+			try
+			{
+				data.resize(rawSize);
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[ModelSerializer] Failed to allocate raw mesh index data.");
+				return false;
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[ModelSerializer] Raw mesh index data exceeds supported capacity.");
+				return false;
+			}
+			std::memcpy(data.data(), indices.data(), rawSize);
+			compressed = false;
+			return true;
+		}
+
+		bool encodeMeshData(const Engine::MeshResource& mesh, EncodedMeshData& data)
+		{
+			return encodeVertexData(mesh.vertices, data.vertices, data.verticesCompressed)
+				&& encodeIndexData(mesh.indices, mesh.vertices.size(), data.indices, data.indicesCompressed);
+		}
+
+		bool createMesh(flatbuffers::FlatBufferBuilder& builder, const Engine::MeshResource& mesh,
+			flatbuffers::Offset<Mesh>& result)
+		{
+			EncodedMeshData encodedData;
+			if (!encodeMeshData(mesh, encodedData))
+				return false;
 
 			std::vector<flatbuffers::Offset<SubMesh>> subMeshes;
 			subMeshes.reserve(mesh.subMeshes.size());
 			for (const SubMeshResource& subMesh : mesh.subMeshes)
 				subMeshes.push_back(CreateSubMesh(builder, subMesh.indexStart, subMesh.indexCount, subMesh.materialIndex));
 
-			return CreateMesh(builder, builder.CreateString(mesh.name), builder.CreateVector(vertices),
-				builder.CreateVector(mesh.indices), builder.CreateVector(subMeshes),
-				createBounds(builder, mesh.boundingBox, mesh.boundingSphere), mesh.verticesInModelSpace);
+			std::vector<flatbuffers::Offset<MeshLod>> lods;
+			lods.reserve(mesh.lods.size());
+			for (const MeshLodResource& lod : mesh.lods)
+			{
+				std::vector<flatbuffers::Offset<SubMesh>> lodSubMeshes;
+				lodSubMeshes.reserve(lod.subMeshes.size());
+				for (const SubMeshResource& subMesh : lod.subMeshes)
+					lodSubMeshes.push_back(CreateSubMesh(builder, subMesh.indexStart, subMesh.indexCount,
+						subMesh.materialIndex));
+				lods.push_back(CreateMeshLod(builder, lod.geometricError, builder.CreateVector(lodSubMeshes)));
+			}
+
+			result = CreateMesh(builder, builder.CreateString(mesh.name), 0, 0, builder.CreateVector(subMeshes),
+				createBounds(builder, mesh.boundingBox, mesh.boundingSphere), mesh.verticesInModelSpace,
+				builder.CreateVector(lods), static_cast<std::uint32_t>(mesh.vertices.size()),
+				static_cast<std::uint32_t>(mesh.indices.size()), builder.CreateVector(encodedData.vertices),
+				builder.CreateVector(encodedData.indices), encodedData.verticesCompressed,
+				encodedData.indicesCompressed);
+			return true;
 		}
 
 		flatbuffers::Offset<Bone> createBone(flatbuffers::FlatBufferBuilder& builder, const Engine::Bone& bone)
@@ -312,14 +513,152 @@ namespace Engine::Serialization
 				&& sphere.Radius >= 0.0f;
 		}
 
-		bool readMesh(const Mesh* source, MeshResource& mesh)
+		bool validateMeshVertex(const Engine::ModelVertex& vertex) noexcept
+		{
+			const float totalBoneWeight = vertex.boneWeights.x + vertex.boneWeights.y
+				+ vertex.boneWeights.z + vertex.boneWeights.w;
+			return isFinite(vertex.position) && isFinite(vertex.normal)
+				&& isFinite(vertex.tangent) && isFinite(vertex.bitangent)
+				&& isFinite(vertex.texCoord) && isFinite(vertex.color)
+				&& isFinite(vertex.boneWeights) && std::isfinite(totalBoneWeight)
+				&& vertex.boneWeights.x >= 0.0f && vertex.boneWeights.y >= 0.0f
+				&& vertex.boneWeights.z >= 0.0f && vertex.boneWeights.w >= 0.0f
+				&& std::all_of(vertex.boneIndices.begin(), vertex.boneIndices.end(),
+					[](const std::uint16_t boneIndex) { return boneIndex < MAX_SKINNING_BONES; });
+		}
+
+		bool decodeMeshData(const Mesh* source, MeshResource& mesh, const std::uint32_t assetVersion)
+		{
+			if (assetVersion < 5)
+			{
+				if (source->vertex_count() != 0 || source->index_count() != 0
+					|| source->vertex_data() != nullptr || source->index_data() != nullptr
+					|| source->vertex_data_compressed() || source->index_data_compressed())
+					return false;
+				if (const auto* indices = source->indices())
+					mesh.indices.assign(indices->begin(), indices->end());
+				if (const auto* vertices = source->vertices())
+				{
+					mesh.vertices.reserve(vertices->size());
+					for (const ModelVertex* sourceVertex : *vertices)
+					{
+						if (sourceVertex == nullptr || sourceVertex->bone_indices() == nullptr
+							|| sourceVertex->bone_indices()->size() != MAX_BONE_INFLUENCES)
+							return false;
+						Engine::ModelVertex vertex;
+						vertex.position = toEngine(sourceVertex->position());
+						vertex.normal = toEngine(sourceVertex->normal());
+						vertex.tangent = toEngine(sourceVertex->tangent());
+						vertex.bitangent = toEngine(sourceVertex->bitangent());
+						vertex.texCoord = toEngine(sourceVertex->tex_coord());
+						vertex.color = toEngine(sourceVertex->color());
+						vertex.boneWeights = toEngine(sourceVertex->bone_weights());
+						std::copy(sourceVertex->bone_indices()->begin(), sourceVertex->bone_indices()->end(),
+							vertex.boneIndices.begin());
+						if (!validateMeshVertex(vertex))
+							return false;
+						mesh.vertices.push_back(vertex);
+					}
+				}
+			}
+			else
+			{
+				const auto* vertexData = source->vertex_data();
+				const auto* indexData = source->index_data();
+				const std::size_t vertexCount = source->vertex_count();
+				const std::size_t indexCount = source->index_count();
+				if (source->vertices() != nullptr || source->indices() != nullptr
+					|| (vertexCount != 0 && vertexData == nullptr)
+					|| (indexCount != 0 && indexData == nullptr)
+					|| vertexCount > (std::numeric_limits<std::uint32_t>::max)() / sizeof(Engine::ModelVertex)
+					|| indexCount > (std::numeric_limits<std::uint32_t>::max)() / sizeof(std::uint32_t)
+					|| (source->index_data_compressed() && indexCount % 3 != 0))
+				{
+					LOG_ERROR("[ModelSerializer] Mesh metadata is invalid: {}", mesh.name);
+					return false;
+				}
+
+				const std::size_t vertexByteCount = vertexCount * sizeof(Engine::ModelVertex);
+				const std::size_t indexByteCount = indexCount * sizeof(std::uint32_t);
+				const std::size_t vertexPayloadSize = vertexData != nullptr ? vertexData->size() : 0;
+				const std::size_t indexPayloadSize = indexData != nullptr ? indexData->size() : 0;
+				if ((vertexCount == 0 && (vertexPayloadSize != 0 || source->vertex_data_compressed()))
+					|| (indexCount == 0 && (indexPayloadSize != 0 || source->index_data_compressed()))
+					|| (vertexCount != 0 && source->vertex_data_compressed() && vertexPayloadSize == 0)
+					|| (indexCount != 0 && source->index_data_compressed() && indexPayloadSize == 0)
+					|| (!source->vertex_data_compressed() && vertexPayloadSize != vertexByteCount)
+					|| (!source->index_data_compressed() && indexPayloadSize != indexByteCount))
+				{
+					LOG_ERROR("[ModelSerializer] Mesh payload size does not match its metadata: {}", mesh.name);
+					return false;
+				}
+
+				try
+				{
+					mesh.vertices.resize(vertexCount);
+					mesh.indices.resize(indexCount);
+				}
+				catch (const std::bad_alloc&)
+				{
+					LOG_ERROR("[ModelSerializer] Failed to allocate decoded mesh data: {}", mesh.name);
+					return false;
+				}
+				catch (const std::length_error&)
+				{
+					LOG_ERROR("[ModelSerializer] Decoded mesh data exceeds supported capacity: {}", mesh.name);
+					return false;
+				}
+
+				if (vertexCount != 0)
+				{
+					const int result = source->vertex_data_compressed()
+						? meshopt_decodeVertexBuffer(mesh.vertices.data(), vertexCount, sizeof(Engine::ModelVertex),
+							vertexData->data(), vertexData->size())
+						: 0;
+					if (result != 0)
+					{
+						LOG_ERROR("[ModelSerializer] MeshOptimizer failed to decode mesh vertices: {}", mesh.name);
+						return false;
+					}
+					if (!source->vertex_data_compressed())
+						std::memcpy(mesh.vertices.data(), vertexData->data(), vertexByteCount);
+					if (!std::all_of(mesh.vertices.begin(), mesh.vertices.end(), validateMeshVertex))
+					{
+						LOG_ERROR("[ModelSerializer] Decoded mesh contains invalid vertex attributes: {}", mesh.name);
+						return false;
+					}
+				}
+
+				if (indexCount != 0)
+				{
+					const int result = source->index_data_compressed()
+						? meshopt_decodeIndexBuffer(mesh.indices.data(), indexCount, sizeof(std::uint32_t),
+							indexData->data(), indexData->size())
+						: 0;
+					if (result != 0)
+					{
+						LOG_ERROR("[ModelSerializer] MeshOptimizer failed to decode mesh indices: {}", mesh.name);
+						return false;
+					}
+					if (!source->index_data_compressed())
+						std::memcpy(mesh.indices.data(), indexData->data(), indexByteCount);
+				}
+			}
+
+			for (const std::uint32_t index : mesh.indices)
+				if (index >= mesh.vertices.size())
+					return false;
+			return true;
+		}
+
+		bool readMesh(const Mesh* source, MeshResource& mesh, const std::uint32_t assetVersion)
 		{
 			if (source == nullptr || source->name() == nullptr || !readBounds(source->bounds(), mesh.boundingBox, mesh.boundingSphere))
 				return false;
 			mesh.name = source->name()->str();
 			mesh.verticesInModelSpace = source->vertices_in_model_space();
-			if (const auto* indices = source->indices())
-				mesh.indices.assign(indices->begin(), indices->end());
+			if (!decodeMeshData(source, mesh, assetVersion))
+				return false;
 			if (const auto* subMeshes = source->sub_meshes()) {
 				mesh.subMeshes.reserve(subMeshes->size());
 				for (const SubMesh* subMesh : *subMeshes) {
@@ -328,40 +667,25 @@ namespace Engine::Serialization
 					mesh.subMeshes.push_back({ subMesh->index_start(), subMesh->index_count(), subMesh->material_index() });
 				}
 			}
-			if (const auto* vertices = source->vertices()) {
-				mesh.vertices.reserve(vertices->size());
-				for (const ModelVertex* sourceVertex : *vertices) {
-					if (sourceVertex == nullptr || sourceVertex->bone_indices() == nullptr)
+			if (const auto* lods = source->lods())
+			{
+				mesh.lods.reserve(lods->size());
+				for (const MeshLod* sourceLod : *lods)
+				{
+					if (sourceLod == nullptr || sourceLod->sub_meshes() == nullptr)
 						return false;
-					Engine::ModelVertex vertex;
-					vertex.position = toEngine(sourceVertex->position());
-					vertex.normal = toEngine(sourceVertex->normal());
-					vertex.tangent = toEngine(sourceVertex->tangent());
-					vertex.bitangent = toEngine(sourceVertex->bitangent());
-					vertex.texCoord = toEngine(sourceVertex->tex_coord());
-					vertex.color = toEngine(sourceVertex->color());
-					vertex.boneWeights = toEngine(sourceVertex->bone_weights());
-					const float totalBoneWeight = vertex.boneWeights.x + vertex.boneWeights.y
-						+ vertex.boneWeights.z + vertex.boneWeights.w;
-					if (sourceVertex->bone_indices()->size() != vertex.boneIndices.size())
-						return false;
-					std::copy(sourceVertex->bone_indices()->begin(), sourceVertex->bone_indices()->end(), vertex.boneIndices.begin());
-					if (!isFinite(vertex.position) || !isFinite(vertex.normal)
-						|| !isFinite(vertex.tangent) || !isFinite(vertex.bitangent)
-						|| !isFinite(vertex.texCoord) || !isFinite(vertex.color)
-						|| !isFinite(vertex.boneWeights)
-						|| !std::isfinite(totalBoneWeight)
-						|| vertex.boneWeights.x < 0.0f || vertex.boneWeights.y < 0.0f
-						|| vertex.boneWeights.z < 0.0f || vertex.boneWeights.w < 0.0f
-						|| std::any_of(vertex.boneIndices.begin(), vertex.boneIndices.end(),
-							[](const std::uint16_t boneIndex) { return boneIndex >= MAX_SKINNING_BONES; }))
-						return false;
-					mesh.vertices.push_back(vertex);
+					MeshLodResource& lod = mesh.lods.emplace_back();
+					lod.geometricError = sourceLod->geometric_error();
+					lod.subMeshes.reserve(sourceLod->sub_meshes()->size());
+					for (const SubMesh* subMesh : *sourceLod->sub_meshes())
+					{
+						if (subMesh == nullptr)
+							return false;
+						lod.subMeshes.push_back({ subMesh->index_start(), subMesh->index_count(),
+							subMesh->material_index() });
+					}
 				}
 			}
-			for (const std::uint32_t index : mesh.indices)
-				if (index >= mesh.vertices.size())
-					return false;
 			return true;
 		}
 
@@ -511,7 +835,12 @@ namespace Engine::Serialization
 		std::vector<flatbuffers::Offset<Mesh>> meshes;
 		meshes.reserve(model.meshes.size());
 		for (const MeshResource& mesh : model.meshes)
-			meshes.push_back(createMesh(builder, mesh));
+		{
+			flatbuffers::Offset<Mesh> serializedMesh;
+			if (!createMesh(builder, mesh, serializedMesh))
+				return false;
+			meshes.push_back(serializedMesh);
+		}
 		bool hasCompleteMaterialBundle = model.materialSlots.size() >= model.materials.size()
 			&& model.embeddedMaterials.size() == model.materialSlots.size();
 		for (std::size_t index = 0; hasCompleteMaterialBundle && index < model.materialSlots.size(); ++index)
@@ -593,8 +922,10 @@ namespace Engine::Serialization
 			return false;
 		}
 		const ModelFile* source = GetModelFile(reader.data());
-		if (source == nullptr || source->header() == nullptr || source->header()->schema_version() != CURRENT_SCHEMA_VERSION ||
-			source->header()->asset_version() != CURRENT_MODEL_VERSION ||
+		if (source == nullptr || source->header() == nullptr
+			|| source->header()->schema_version() != CURRENT_SCHEMA_VERSION
+			|| source->header()->asset_version() < OLDEST_SUPPORTED_MODEL_VERSION
+			|| source->header()->asset_version() > CURRENT_MODEL_VERSION ||
 			source->bounds() == nullptr) {
 			LOG_ERROR("Unsupported or invalid model version: {}", path.string());
 			return false;
@@ -622,7 +953,7 @@ namespace Engine::Serialization
 			model.meshes.reserve(meshes->size());
 			for (const Mesh* mesh : *meshes) {
 				model.meshes.emplace_back();
-				if (!readMesh(mesh, model.meshes.back()))
+				if (!readMesh(mesh, model.meshes.back(), source->header()->asset_version()))
 					return false;
 			}
 		}
@@ -675,6 +1006,35 @@ namespace Engine::Serialization
 					|| subMesh.indexCount > mesh.indices.size() - indexStart
 					|| subMesh.indexCount % 3 != 0)
 					return false;
+			}
+			if (!mesh.lods.empty() && mesh.subMeshes.empty())
+				return false;
+			float previousGeometricError = 0.0f;
+			std::size_t previousLodIndexCount = 0;
+			for (const SubMeshResource& subMesh : mesh.subMeshes)
+				previousLodIndexCount += subMesh.indexCount;
+			for (const MeshLodResource& lod : mesh.lods)
+			{
+				if (!std::isfinite(lod.geometricError) || lod.geometricError < previousGeometricError
+					|| lod.subMeshes.size() != mesh.subMeshes.size())
+					return false;
+				std::size_t lodIndexCount = 0;
+				for (std::size_t index = 0; index < lod.subMeshes.size(); ++index)
+				{
+					const SubMeshResource& baseSubMesh = mesh.subMeshes[index];
+					const SubMeshResource& lodSubMesh = lod.subMeshes[index];
+					const std::size_t indexStart = lodSubMesh.indexStart;
+					if (lodSubMesh.materialIndex != baseSubMesh.materialIndex || lodSubMesh.indexCount == 0
+						|| lodSubMesh.indexCount % 3 != 0 || indexStart > mesh.indices.size()
+						|| lodSubMesh.indexCount > mesh.indices.size() - indexStart
+						|| lodSubMesh.indexCount > (std::numeric_limits<std::size_t>::max)() - lodIndexCount)
+						return false;
+					lodIndexCount += lodSubMesh.indexCount;
+				}
+				if (lodIndexCount >= previousLodIndexCount)
+					return false;
+				previousGeometricError = lod.geometricError;
+				previousLodIndexCount = lodIndexCount;
 			}
 		}
 		if (model.embeddedMaterials.size() != model.materialSlots.size()

@@ -22,6 +22,68 @@ namespace Engine
 {
 	namespace
 	{
+		constexpr float MODEL_LOD_SCREEN_ERROR_PIXELS = 1.0f;
+
+		std::size_t selectModelLodIndex(const MeshResource& mesh, const Matrix& meshWorldMatrix,
+			const AABB& meshWorldBounds, const Vector3& cameraPosition, const Vector3& cameraForward,
+			const Matrix& projection, const Vector2& viewportSize, const float nearClip) noexcept
+		{
+			if (mesh.lods.empty() || !std::isfinite(viewportSize.y) || viewportSize.y <= 0.0f
+				|| !std::isfinite(projection._22) || !std::isfinite(projection._34)
+				|| !std::isfinite(nearClip) || nearClip <= 0.0f
+				|| !std::isfinite(cameraPosition.x) || !std::isfinite(cameraPosition.y)
+				|| !std::isfinite(cameraPosition.z))
+				return 0;
+
+			const float forwardLengthSquared = cameraForward.x * cameraForward.x
+				+ cameraForward.y * cameraForward.y + cameraForward.z * cameraForward.z;
+			if (!std::isfinite(forwardLengthSquared) || forwardLengthSquared <= 0.0f)
+				return 0;
+			const float inverseForwardLength = 1.0f / std::sqrt(forwardLengthSquared);
+			const Vector3 relativeCenter = Vector3(meshWorldBounds.Center) - cameraPosition;
+			const float cameraDepth = (relativeCenter.x * cameraForward.x
+				+ relativeCenter.y * cameraForward.y + relativeCenter.z * cameraForward.z)
+				* inverseForwardLength;
+			const Vector3& extents = meshWorldBounds.Extents;
+			const float boundsRadius = std::sqrt(extents.x * extents.x + extents.y * extents.y
+				+ extents.z * extents.z);
+			const float worldScale = std::sqrt(
+				meshWorldMatrix._11 * meshWorldMatrix._11 + meshWorldMatrix._12 * meshWorldMatrix._12
+				+ meshWorldMatrix._13 * meshWorldMatrix._13
+				+ meshWorldMatrix._21 * meshWorldMatrix._21 + meshWorldMatrix._22 * meshWorldMatrix._22
+				+ meshWorldMatrix._23 * meshWorldMatrix._23
+				+ meshWorldMatrix._31 * meshWorldMatrix._31 + meshWorldMatrix._32 * meshWorldMatrix._32
+				+ meshWorldMatrix._33 * meshWorldMatrix._33);
+			const float projectionScale = std::abs(projection._22) * viewportSize.y * 0.5f;
+			const bool perspective = std::abs(projection._34) > 1.0e-6f;
+			if (!std::isfinite(cameraDepth) || !std::isfinite(boundsRadius)
+				|| !std::isfinite(worldScale) || worldScale <= 0.0f
+				|| !std::isfinite(projectionScale) || projectionScale <= 0.0f)
+				return 0;
+
+			float depthScale = 1.0f;
+			if (perspective)
+			{
+				const float nearestDepth = cameraDepth - boundsRadius;
+				if (!std::isfinite(nearestDepth) || nearestDepth <= nearClip)
+					return 0;
+				depthScale = 1.0f / nearestDepth;
+			}
+
+			std::size_t selectedLod = 0;
+			for (std::size_t index = 0; index < mesh.lods.size(); ++index)
+			{
+				const float geometricError = mesh.lods[index].geometricError;
+				if (!std::isfinite(geometricError) || geometricError < 0.0f)
+					return 0;
+				const float screenError = geometricError * worldScale * projectionScale * depthScale;
+				if (!std::isfinite(screenError) || screenError > MODEL_LOD_SCREEN_ERROR_PIXELS)
+					break;
+				selectedLod = index + 1;
+			}
+			return selectedLod;
+		}
+
 		struct CachedSkinningVertex
 		{
 			ModelVertex vertex;
@@ -2710,6 +2772,16 @@ namespace Engine
 					if (submission.skinningPalette != nullptr && boundsCullable)
 						meshWorldBounds = m_animatedMeshBounds[meshIndex].worldBounds;
 					const TerrainChunkLod* terrain = !gpuTerrain && submission.terrainLod ? &submission.terrainLod->chunks[meshIndex] : nullptr;
+					std::size_t modelLodIndex = 0;
+					if (!gpuTerrain && !terrain && !submission.gpuVegetation && submission.skinningPalette == nullptr)
+						modelLodIndex = selectModelLodIndex(mesh, meshWorldMatrix, meshWorldBounds, m_cameraPosition,
+							m_cameraForward, m_unjitteredProjection, m_currentRenderSize, m_cameraNearClip);
+					if (modelLodIndex != 0
+						&& mesh.lods[modelLodIndex - 1].subMeshes.size() != mesh.subMeshes.size())
+					{
+						LOG_ERROR("[ModelLod] Selected LOD does not match the base submesh layout.");
+						continue;
+					}
 					const bool terrainInCamera = !terrain || !m_frustum || isVisible(*m_frustum, meshWorldBounds);
 					std::array<bool, SHADOW_CASCADE_COUNT> inShadow{};
 					bool inAnyShadow = false;
@@ -2746,7 +2818,7 @@ namespace Engine
 					}
 
 					const auto submitSubMesh = [&](const std::uint32_t indexStart, const std::uint32_t indexCount,
-						const std::uint32_t materialIndex)
+						const std::uint32_t materialIndex, const SubMeshResource* lodSubMesh)
 						{
 							const auto availableIndices = gpuTerrain
 								? submission.terrainGpuMesh->chunkDrawIndexBufferView.SizeInBytes / sizeof(std::uint32_t) : mesh.indices.size();
@@ -2767,6 +2839,16 @@ namespace Engine
 								pass = RenderPassType::AlphaTest;
 							else if (gpuMaterial->source->renderState.surfaceType == MaterialSurfaceType::Transparent)
 								pass = RenderPassType::Transparent;
+							const bool useLod = pass == RenderPassType::Opaque && lodSubMesh != nullptr;
+							const std::uint32_t drawIndexStart = useLod ? lodSubMesh->indexStart : indexStart;
+							const std::uint32_t drawIndexCount = useLod ? lodSubMesh->indexCount : indexCount;
+							if (drawIndexCount == 0 || drawIndexStart > availableIndices
+								|| drawIndexCount > availableIndices - drawIndexStart)
+							{
+								if (useLod)
+									LOG_ERROR("[ModelLod] Selected LOD index range is outside the mesh index buffer.");
+								return;
+							}
 							if ((gpuTerrain || submission.gpuVegetation) && pass == RenderPassType::Transparent)
 							{
 								LOG_ERROR("[TerrainDraw] GPU terrain requires an opaque or alpha-test material.");
@@ -2778,8 +2860,8 @@ namespace Engine
 								.indexBuffer = gpuTerrain ? &submission.terrainGpuMesh->chunkDrawIndexBufferView : &gpuMesh->indexBufferView,
 								.worldMatrix = meshWorldMatrix,
 								.worldBounds = meshWorldBounds,
-								.indexStart = indexStart,
-								.indexCount = indexCount,
+								.indexStart = drawIndexStart,
+								.indexCount = drawIndexCount,
 								.objectID = submission.objectID,
 								.pipelineID = static_cast<std::uint32_t>(pass),
 								.shaderVariantID = gpuMaterial->shaderVariantID,
@@ -2830,6 +2912,11 @@ namespace Engine
 							{
 								RenderItem shadowItem = colorItem;
 								shadowItem.pipelineID = colorItem.surfaceType == MaterialSurfaceType::AlphaTest ? 1u : 0u;
+								if (useLod)
+								{
+									shadowItem.indexStart = indexStart;
+									shadowItem.indexCount = indexCount;
+								}
 								if (terrain)
 								{
 									// Shadows retain full resolution, independent of camera LOD or visibility.
@@ -2864,18 +2951,23 @@ namespace Engine
 						};
 
 					if (gpuTerrain)
-						submitSubMesh(0, submission.terrainGpuMesh->indexCount, 0);
+						submitSubMesh(0, submission.terrainGpuMesh->indexCount, 0, nullptr);
 					else if (terrain)
 					{
 						const auto range = terrain->levels[terrainLevel];
-						submitSubMesh(range.start, range.count, 0);
+						submitSubMesh(range.start, range.count, 0, nullptr);
 					}
 					else if (mesh.subMeshes.empty())
-						submitSubMesh(0, static_cast<std::uint32_t>(mesh.indices.size()), 0);
+						submitSubMesh(0, static_cast<std::uint32_t>(mesh.indices.size()), 0, nullptr);
 					else
 					{
-						for (const SubMeshResource& subMesh : mesh.subMeshes)
-							submitSubMesh(subMesh.indexStart, subMesh.indexCount, subMesh.materialIndex);
+						for (std::size_t subMeshIndex = 0; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+						{
+							const SubMeshResource& subMesh = mesh.subMeshes[subMeshIndex];
+							const SubMeshResource* lodSubMesh = modelLodIndex == 0 ? nullptr
+								: &mesh.lods[modelLodIndex - 1].subMeshes[subMeshIndex];
+							submitSubMesh(subMesh.indexStart, subMesh.indexCount, subMesh.materialIndex, lodSubMesh);
+						}
 					}
 				}
 
