@@ -1581,7 +1581,10 @@ namespace Engine
 			}
 		}
 		nativeCommandList = finishList.getForRecording();
-		nativeCommandList->OMSetRenderTargets(1, &renderTargetView, FALSE, &m_depthStencilView.native);
+		// FSR output uses display dimensions, but the scene depth buffer remains at render resolution.
+		const D3D12_CPU_DESCRIPTOR_HANDLE* const debugDepthTarget =
+			m_fsr3FrameActive ? nullptr : &m_depthStencilView.native;
+		nativeCommandList->OMSetRenderTargets(1, &renderTargetView, FALSE, debugDepthTarget);
 		nativeCommandList->RSSetViewports(1, &displayViewport);
 		nativeCommandList->RSSetScissorRects(1, &displayScissorRect);
 		const CameraFrustum debugFrustum = hasCameraView
