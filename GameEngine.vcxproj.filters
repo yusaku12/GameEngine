@@ -504,6 +504,9 @@
     <ClCompile Include="Source\Core\GameObject\GameObject.cpp">
       <Filter>Source\Core\GameObject</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Core\GameObject\GameObjectReference.cpp">
+      <Filter>Source\Core\GameObject</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Core\GameObject\GameObjectManager.cpp">
       <Filter>Source\Core\GameObject</Filter>
     </ClCompile>
@@ -1167,6 +1170,12 @@
       <Filter>Source\Core\GameObject</Filter>
     </ClInclude>
     <ClInclude Include="Source\Core\GameObject\Component.h">
+      <Filter>Source\Core\GameObject</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Core\GameObject\GameObjectReference.h">
+      <Filter>Source\Core\GameObject</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Core\GameObject\GameObjectEvents.h">
       <Filter>Source\Core\GameObject</Filter>
     </ClInclude>
     <ClInclude Include="Source\Core\GameObject\ComponentRegistry.h">

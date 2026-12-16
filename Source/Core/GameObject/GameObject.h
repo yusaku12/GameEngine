@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "Core\GameObject\Component.h"
+#include "Core\GameObject\GameObjectEvents.h"
 #include "Components\Transform\TransformComponent.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\Logging\Logger.h"
@@ -33,6 +34,9 @@ namespace Engine
 		 * @brief GameObjectのGUIDを取得する。
 		 */
 		const ObjectGUID& getGUID() const noexcept { return m_guid; }
+
+		/** @brief このGameObject専用の同期イベントを取得する。 */
+		GameObjectEvents& events() noexcept { return m_events; }
 
 		/**
 		 * @brief GameObjectの名前を取得する。
@@ -348,6 +352,7 @@ namespace Engine
 
 		friend class GameObjectManager;
 		friend class Component;
+		friend class GameObjectReference;
 
 		/**
 		 * @brief Componentの追加・削除を遅延処理するための操作種別。
@@ -565,5 +570,7 @@ namespace Engine
 		mutable std::uint64_t m_cachedParentRevision = 0;                                          //!< 親のTransformの変更リビジョンをキャッシュするための変数
 		mutable std::uint64_t m_worldRevision = 0;                                                 //!< Transformの変更リビジョンをキャッシュするための変数
 		bool m_lifecycleAwake = false;                                                             //!< LifecycleのAwakeが呼ばれたかどうか
+		std::shared_ptr<Detail::GameObjectLifetime> m_referenceLifetime;
+		GameObjectEvents m_events;
 	};
 } // namespace Engine

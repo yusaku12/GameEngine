@@ -5,13 +5,12 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
-#include "Core\Object\ObjectGUID.h"
+#include "Core\GameObject\GameObjectReference.h"
 #include "Core\Math\Transform.h"
 
 namespace Engine
 {
 	class GameObject;
-	using ObjectReferenceMap = std::unordered_map<ObjectGUID, GameObject*, ObjectGUIDHash>;
 
 	/**
 	 * @brief GameObjectが所有する機能拡張の基底クラス。

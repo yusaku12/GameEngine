@@ -192,6 +192,8 @@
     <ClInclude Include="Source\Graphics\Texture\TextureManager.h" />
     <ClInclude Include="Source\Core\Object\ObjectGUID.h" />
     <ClInclude Include="Source\Core\GameObject\Component.h" />
+    <ClInclude Include="Source\Core\GameObject\GameObjectReference.h" />
+    <ClInclude Include="Source\Core\GameObject\GameObjectEvents.h" />
     <ClInclude Include="Source\Components\Animation\AnimatorComponent.h" />
     <ClInclude Include="Source\Components\StateMachine\StateMachineComponent.h" />
     <ClInclude Include="Source\Components\Rendering\CameraComponent.h" />
@@ -381,6 +383,7 @@
     <ClCompile Include="Source\Graphics\Texture\TextureManager.cpp" />
     <ClCompile Include="Source\Core\Object\ObjectGUID.cpp" />
     <ClCompile Include="Source\Core\GameObject\GameObject.cpp" />
+    <ClCompile Include="Source\Core\GameObject\GameObjectReference.cpp" />
     <ClCompile Include="Source\Components\Animation\AnimatorComponent.cpp" />
     <ClCompile Include="Source\Components\StateMachine\StateMachineComponent.cpp" />
     <ClCompile Include="Source\Components\Rendering\CameraComponent.cpp" />

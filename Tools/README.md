@@ -364,9 +364,39 @@ Physics のように機能内に明確な分類がある場合はサブフォル
 
 Scene読み込み時に未登録のComponent型は既存仕様により無視されるため、そのSceneを保存すると
 未知のComponentは失われます。ゲーム固有コードを含む実行ファイルを使用し、型名を維持してください。
-参照の保存には `Component::resolveObjectReferences`、生成には `Scene::createGameObject`、
-遅延破棄には `GameObject::destroy` を利用できます。これらを統合するゲーム向け汎用参照・
-イベントAPIは、まだ用意されていません。
+生成には `Scene::createGameObject`、遅延破棄には `GameObject::destroy` を利用できます。
+
+### GameObject参照
+
+`GameObjectReference` は対象を所有せず、`set` でGameObjectを割り当てます。`get` は対象または
+その親が破棄待ちの場合、対象が破棄された場合、未解決の場合に `nullptr` を返します。
+戻り値は非所有ポインターであり、取得後に対象が破棄され得る処理をまたいで保持しないでください。
+同じGUIDの別インスタンスが後から生成されても自動では再接続されません。
+
+Componentのpayloadには `getGUID` を保存し、復元時に `setGUID` を呼びます。さらに
+`Component::resolveObjectReferences` をオーバーライドし、受け取ったマップを `resolve` に渡して
+結果を返してください。Scene読込、Play複製、Prefab生成は全対象の生成後にこのフックを呼びます。
+Prefab内の対象は生成先のGUIDへ更新されます。解決失敗時はログに記録し、GUIDを保持したまま
+実行時参照を解除してfalseを返します。未割り当てGUIDの解決は成功します。
+Sceneファイルの読み込みでは同じScene内の参照を解決します。異なるSceneへの永続参照は
+Sceneファイルの読込時には解決されません。Componentインスタンス自体の永続参照や、
+Inspectorでの汎用参照選択UIは含まれません。
+
+### GameObjectイベント
+
+各GameObjectの `events()` は、そのオブジェクトに限定された型付き同期イベントを提供します。
+`subscribe<Event>` は `const Event&` を受け取る関数を登録し、移動専用の
+`GameObjectEventConnection` を返します。購読を継続する間はハンドルを保持し、
+購読終了時やComponent無効化時は `disconnect` するかハンドルを破棄してください。
+受信側をキャプチャする場合は、その寿命より前に購読を解除する必要があります。
+
+`publish` はコピー可能なイベント値のコピーを、通知開始時の購読に登録順で渡します。
+通知中の解除は即時に反映され、新規購読は現在の通知には含まれません。入れ子の通知は可能で、
+その開始時点の購読を使用します。発行元またはその親が破棄待ちになった場合や発行元が破棄された
+場合は残りの通知を中止し、falseを返します。ハンドラーの例外はログに記録し、残りの有効な
+ハンドラーを実行した後にfalseを返します。イベント値のポインターや参照先の寿命は呼び出し側が
+管理してください。購読と通知は実行時のみで、Scene／Prefabの保存やPlay複製では引き継がれません。
+参照とイベントへのアクセスはGameObjectの操作と同様に外部で直列化してください。
 
 次の例のように、Source ルートからの相対パスでインクルードします。
 `#include "Components\Physics\Collider\BoxColliderComponent.h"`.

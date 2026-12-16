@@ -13,7 +13,8 @@
 namespace Engine
 {
 	GameObject::GameObject(GameObjectManager& manager, const ObjectGUID guid, std::string name)
-		: m_manager(&manager), m_guid(guid), m_name(std::move(name))
+		: m_manager(&manager), m_guid(guid), m_name(std::move(name)),
+		  m_referenceLifetime(std::make_shared<Detail::GameObjectLifetime>(this)), m_events(*this)
 	{
 		ComponentRegistry::instance().registerType<TransformComponent>("Transform", false, true, false);
 		m_transformComponent = addComponent<TransformComponent>();
@@ -21,6 +22,7 @@ namespace Engine
 
 	GameObject::~GameObject()
 	{
+		m_referenceLifetime.reset();
 		detachFromParent();
 		for (PendingComponentOperation& operation : m_pendingComponentOperations)
 		{
