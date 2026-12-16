@@ -1,6 +1,7 @@
 ﻿#include "Pch.h"
 #include "Editor\ImGui\EditorUi.h"
 #include "Assets\Model\ModelManager.h"
+#include "Components\Animation\AnimatorComponent.h"
 #include "Components\Rendering\CameraComponent.h"
 #include "Components\Effects\ParticleEffectComponent.h"
 #include "Components\Rendering\ModelRendererComponent.h"
@@ -263,9 +264,9 @@ namespace Engine
 		}
 
 		drawHierarchy();
+		drawGameView(gameTextureId, gameWidth, gameHeight);
 		GameSession::instance().setParticlePreviewSelection(
 			m_selectedObjects.size() == 1 ? m_selectedObjectGuid : ObjectGUID{});
-		drawGameView(gameTextureId, gameWidth, gameHeight);
 		drawInspector();
 		drawShaderManager(shaderManager);
 		drawThreadDebug();
@@ -305,20 +306,30 @@ namespace Engine
 		{
 			const ImVec2 cursorPosition = ImGui::GetCursorScreenPos();
 			const ImVec2 framebufferScale = ImGui::GetIO().DisplayFramebufferScale;
+			const std::uint32_t displayedWidth = width;
+			const std::uint32_t displayedHeight = height;
 			width = static_cast<std::uint32_t>(std::clamp(
 				std::lround(availableSize.x * framebufferScale.x), 1l, 16384l));
 			height = static_cast<std::uint32_t>(std::clamp(
 				std::lround(availableSize.y * framebufferScale.y), 1l, 16384l));
 			ImGui::Image(static_cast<ImTextureID>(textureId), availableSize);
+			const bool imageHovered = ImGui::IsItemHovered();
 			RuntimeUI::instance().setSurface(Vector2(cursorPosition.x, cursorPosition.y),
 				Vector2(availableSize.x, availableSize.y),
 				ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput);
 			if (!GameSession::instance().isPlaying())
 			{
 				const bool sculptMode = drawTerrainSculpt(cursorPosition, availableSize, width, height,
-					ImGui::IsItemHovered());
+					imageHovered);
 				if (!sculptMode)
+				{
 					drawSelectedObjectGizmo(cursorPosition, availableSize);
+					if (imageHovered && !ImGui::GetIO().WantTextInput
+						&& !ImGui::IsMouseDown(ImGuiMouseButton_Right)
+						&& ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+						&& !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+						selectObjectAtViewportPoint(cursorPosition, availableSize, displayedWidth, displayedHeight);
+				}
 			}
 			else
 			{
@@ -329,6 +340,192 @@ namespace Engine
 			static_cast<void>(drawTerrainSculpt({}, {}, 0, 0, false));
 
 		ImGui::End();
+	}
+
+	void EditorUi::selectObjectAtViewportPoint(const ImVec2& imagePosition, const ImVec2& imageSize,
+		const std::uint32_t width, const std::uint32_t height)
+	{
+		Scene* const scene = SceneManager::instance().getActiveScene();
+		CameraComponent* const camera = CameraManager::instance().getActiveCamera();
+		if (scene == nullptr || camera == nullptr)
+			return;
+
+		const ImVec2 mouse = ImGui::GetIO().MousePos;
+		const float x = (mouse.x - imagePosition.x) / imageSize.x;
+		const float y = (mouse.y - imagePosition.y) / imageSize.y;
+		const CameraViewport& viewport = camera->getViewport();
+		if (x < viewport.x || y < viewport.y || x >= viewport.x + viewport.width
+			|| y >= viewport.y + viewport.height)
+			return;
+
+		const Vector2 pixel(x * static_cast<float>(width), y * static_cast<float>(height));
+		const Vector3 nearPoint = camera->screenToWorldPoint(Vector3(pixel.x, pixel.y, 0.0f));
+		const Vector3 farPoint = camera->screenToWorldPoint(Vector3(pixel.x, pixel.y, 1.0f));
+		Vector3 direction = farPoint - nearPoint;
+		const float maxDistance = direction.Length();
+		if (!std::isfinite(maxDistance) || maxDistance <= 0.0f)
+		{
+			LOG_WARNING("[Editor] Cannot select an object: the camera ray is invalid.");
+			return;
+		}
+		direction /= maxDistance;
+		float closestDistance = maxDistance;
+		GameObject* closestObject = nullptr;
+		bool terrainSnapshotPending = false;
+		bool terrainSnapshotFailed = false;
+
+		for (const auto& entry : scene->getGameObjects())
+		{
+			GameObject& object = *entry;
+			if (object.isDestroyRequested() || !object.isActiveInHierarchy() || object.getLayer() >= 32
+				|| (camera->getCullingMask() & (1u << object.getLayer())) == 0)
+				continue;
+
+			const auto localRay = [&](const Matrix& world, Ray& ray, float& scale)
+				{
+					const float determinant = world.Determinant();
+					if (!std::isfinite(determinant) || determinant == 0.0f)
+						return false;
+					const Matrix inverse = world.Invert();
+					ray.position = Vector3::Transform(nearPoint, inverse);
+					ray.direction = Vector3::TransformNormal(direction, inverse);
+					scale = ray.direction.Length();
+					if (!std::isfinite(ray.position.x) || !std::isfinite(ray.position.y)
+						|| !std::isfinite(ray.position.z) || !std::isfinite(scale) || scale <= 0.0f)
+						return false;
+					ray.direction /= scale;
+					return true;
+				};
+
+			if (const auto* terrain = object.getComponent<TerrainComponent>();
+				terrain != nullptr && terrain->isEnabled() && terrain->getRevision() != 0)
+			{
+				Ray ray;
+				float scale = 0.0f;
+				if (localRay(object.getWorldMatrix(), ray, scale))
+				{
+					const auto snapshot = terrain->getHeightSnapshot();
+					if (!snapshot || snapshot->revision != terrain->getRevision())
+					{
+						if (terrain->getHeightSnapshotStatus().pending())
+							terrainSnapshotPending = true;
+						else
+							terrainSnapshotFailed = true;
+					}
+					else if (const auto hit = raycastTerrainSurface(snapshot->heightmap, snapshot->mesh,
+						ray.position, ray.direction, closestDistance * scale))
+					{
+						const float distance = (hit->position - ray.position).Dot(ray.direction) / scale;
+						if (distance >= 0.0f && distance < closestDistance)
+						{
+							closestDistance = distance;
+							closestObject = &object;
+						}
+					}
+				}
+			}
+
+			const auto* renderer = object.getComponent<ModelRendererComponent>();
+			if (renderer == nullptr || !renderer->isEnabled() || !renderer->getModel().isValid())
+				continue;
+			const auto model = ModelManager::instance().get(renderer->getModel());
+			if (!model)
+				continue;
+			const auto* animator = object.getComponent<AnimatorComponent>();
+			auto palette = animator != nullptr && animator->isEnabled() ? animator->getSkinningSnapshot() : nullptr;
+			if (palette && palette->skeletonGuid != model->skeletonAssetGuid)
+				palette.reset();
+
+			for (std::size_t meshIndex = 0; meshIndex < model->meshes.size(); ++meshIndex)
+			{
+				const MeshResource& mesh = model->meshes[meshIndex];
+				Matrix nodeTransform = Matrix::Identity;
+				if (!mesh.verticesInModelSpace)
+				{
+					for (std::size_t nodeIndex = 0; nodeIndex < model->nodes.size(); ++nodeIndex)
+					{
+						const auto& node = model->nodes[nodeIndex];
+						if (std::find(node.meshIndices.begin(), node.meshIndices.end(), meshIndex) == node.meshIndices.end())
+							continue;
+						nodeTransform = node.localTransform;
+						std::size_t current = nodeIndex;
+						while (model->nodes[current].parentIndex >= 0
+							&& static_cast<std::size_t>(model->nodes[current].parentIndex) < current)
+						{
+							current = static_cast<std::size_t>(model->nodes[current].parentIndex);
+							nodeTransform *= model->nodes[current].localTransform;
+						}
+						break;
+					}
+				}
+
+				Ray ray;
+				float scale = 0.0f;
+				if (!localRay(nodeTransform * object.getWorldMatrix(), ray, scale))
+					continue;
+				float boundsDistance = 0.0f;
+				if (!palette && !ray.Intersects(mesh.boundingBox, boundsDistance))
+					continue;
+				const auto vertexPosition = [&palette](const ModelVertex& vertex)
+					{
+						const auto& weights = vertex.boneWeights;
+						const float total = weights.x + weights.y + weights.z + weights.w;
+						if (!palette || total <= 0.00001f)
+							return vertex.position;
+						const std::array values{ weights.x, weights.y, weights.z, weights.w };
+						Vector3 result = Vector3::Zero;
+						for (std::size_t i = 0; i < values.size(); ++i)
+						{
+							const auto index = std::min<std::size_t>(vertex.boneIndices[i], MAX_SKINNING_BONES - 1);
+							result += Vector3::Transform(vertex.position, palette->constants.boneMatrices[index])
+								* (values[i] / total);
+						}
+						return result;
+					};
+				const auto testRange = [&](const std::size_t start, const std::size_t count)
+					{
+						if (start > mesh.indices.size() || count > mesh.indices.size() - start)
+							return;
+						for (std::size_t index = start; index + 2 < start + count; index += 3)
+						{
+							const auto a = mesh.indices[index];
+							const auto b = mesh.indices[index + 1];
+							const auto c = mesh.indices[index + 2];
+							if (a >= mesh.vertices.size() || b >= mesh.vertices.size() || c >= mesh.vertices.size())
+								continue;
+							float distance = 0.0f;
+							if (ray.Intersects(vertexPosition(mesh.vertices[a]), vertexPosition(mesh.vertices[b]),
+								vertexPosition(mesh.vertices[c]), distance) && distance / scale < closestDistance)
+							{
+								closestDistance = distance / scale;
+								closestObject = &object;
+							}
+						}
+					};
+				if (mesh.subMeshes.empty())
+					testRange(0, mesh.indices.size());
+				else
+					for (const auto& subMesh : mesh.subMeshes)
+						testRange(subMesh.indexStart, subMesh.indexCount);
+			}
+		}
+
+		if (terrainSnapshotFailed)
+		{
+			m_hierarchyStatus = "Terrain picking data failed; use Refresh CPU Height Snapshot in the Terrain Inspector.";
+			return;
+		}
+		if (terrainSnapshotPending)
+		{
+			m_hierarchyStatus = "Terrain picking data is pending; click again after the snapshot is ready.";
+			return;
+		}
+		m_hierarchyStatus.clear();
+		if (ImGui::GetIO().KeyCtrl && closestObject != nullptr)
+			toggleObjectSelection(*closestObject);
+		else if (!ImGui::GetIO().KeyCtrl
+			&& (m_selectedObjects.size() != 1 || m_selectedObject != closestObject))
+			selectObject(closestObject);
 	}
 
 	bool EditorUi::drawTerrainSculpt(const ImVec2& imagePosition, const ImVec2& imageSize,

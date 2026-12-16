@@ -336,6 +336,31 @@ Physics のように機能内に明確な分類がある場合はサブフォル
 `Editor` 配下の既存の機能分割を維持してください。明確な責務がある場合に新しい機能
 フォルダーを追加し、想定上の機能のために空のフォルダーを作らないでください。
 
+## ゲーム固有Behaviourの追加
+
+ゲーム固有のコードは `Game\` に配置します。現段階ではエンジンとは別のライブラリではなく、
+同じ実行ファイルにコンパイルされます。DLLの動的読み込みやホットリロードには対応していません。
+
+1. `Engine::Behaviour` を継承し、必要なLifecycleを実装します。ゲーム固有Componentの `.h` と `.cpp` を
+   `GameEngine.vcxproj` と `GameEngine.vcxproj.filters` に追加します。
+2. `Game\GameComponents.cpp` の `Game::registerComponents` で
+   `ComponentRegistry::registerType<型>("一意な登録名", false, false, true)` を呼び、
+   戻り値が0の場合は失敗を返します。最後の `true` はLifecycleの実行に必要です。
+   この関数はエディター／Runtime起動時にSceneの読み込みより前に呼ばれます。
+   登録名はSceneとPrefabに保存されるため、既存データの移行なしに変更しないでください。
+3. Inspectorで編集する値は `onImGui` に実装し、同じ値を `getPayloadVersion`、
+   `serializePayload`、`deserializePayload` で保存・検証・復元します。
+   スキーマの追加・変更時はプロジェクトにも追加し、ビルドで生成されるヘッダーを使用します。
+   破損したpayloadや未対応バージョンを拒否し、不正な値で既存設定を上書きしないでください。
+4. ビルド後、GameObjectの **Add Component** から登録したComponentを選択します。
+   Inspectorで編集した設定はSceneに保存できます。
+
+Scene読み込み時に未登録のComponent型は既存仕様により無視されるため、そのSceneを保存すると
+未知のComponentは失われます。ゲーム固有コードを含む実行ファイルを使用し、型名を維持してください。
+参照の保存には `Component::resolveObjectReferences`、生成には `Scene::createGameObject`、
+遅延破棄には `GameObject::destroy` を利用できます。これらを統合するゲーム向け汎用参照・
+イベントAPIは、まだ用意されていません。
+
 次の例のように、Source ルートからの相対パスでインクルードします。
 `#include "Components\Physics\Collider\BoxColliderComponent.h"`.
 互換性用ヘッダーや機能別の追加インクルード検索パスは不要です。
@@ -1193,6 +1218,16 @@ keyboard/mouse/gamepad 入力を受け取るには **Game** view をクリック
 ウィンドウのフォーカスを失うと、一時入力をクリアして振動を停止します。
 エディターカメラの移動は編集中のみ動作します。アニメーションプレビューはゲームプレイの
 Awake/Start/Update/FixedUpdate/LateUpdate コールバックを実行せず、physics actor も有効化しません。
+
+編集中の **Game** view では、表示中のモデルまたは Terrain を左クリックすると最も手前の
+GameObject を選択して Inspector に表示します。Ctrl を押しながらクリックすると Hierarchy と同じ
+複数選択を切り替え、背景クリックでは選択を解除します。Transform gizmo の操作中と Terrain の
+Sculpt モード中は選択せず、Play 中はゲーム入力を優先します。Collider は不要です。
+モデルは現在のアニメーション姿勢の基本メッシュ、Terrain は適用済み高さデータで判定します。
+マテリアルの透明部分、描画 LOD、パーティクル、Terrain の植生は判定に反映されません。
+GPU Terrain の CPU 高さスナップショットがまだない場合は選択を保留し、Hierarchy に案内を表示します。
+準備完了後に再度クリックしてください。取得失敗時は Terrain Inspector の
+**Refresh CPU Height Snapshot** で再試行できます。
 
 コンポーネントは `Component::copyConfigurationTo` を通じて設定を複製します。
 既定ではバージョン付き payload のシリアライズを使います。未保存のメモリアセットを参照する

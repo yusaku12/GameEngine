@@ -1,4 +1,5 @@
 ﻿#include "Pch.h"
+#include "Game\GameComponents.h"
 #include "Terrain\Generation\TerrainGeneration.h"
 #include "Assets\Model\ModelManager.h"
 #include "Core\Scene\SceneManager.h"
@@ -147,6 +148,11 @@ namespace Engine
 			LOG_INFO("Usage: GameEngine.exe [--runtime --scene <scene file>] [--help]");
 			finalizeCore();
 			return 0;
+		}
+		if (!Game::registerComponents())
+		{
+			finalizeCore();
+			return -1;
 		}
 		GameSession::instance().initialize(options.mode);
 

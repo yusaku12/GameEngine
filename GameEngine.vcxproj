@@ -11,6 +11,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Game\GameComponents.h" />
     <ClInclude Include="Source\Components\Camera\PlayerCamera.h" />
     <ClInclude Include="Source\Terrain\Data\Heightmap.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainNoise.h" />
@@ -269,6 +270,7 @@
     <ClInclude Include="Library\ImGuizmo\ImGuizmo.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Game\GameComponents.cpp" />
     <ClCompile Include="Source\Animation\Runtime\AnimatorInstance.cpp" />
     <ClCompile Include="Source\Animation\Runtime\FootIK.cpp" />
     <ClCompile Include="Source\Animation\Runtime\LookAt.cpp" />

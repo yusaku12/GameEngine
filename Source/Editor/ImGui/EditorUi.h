@@ -124,6 +124,8 @@ namespace Engine
 		void drawSelectedObjectGizmo(const ImVec2& imagePosition, const ImVec2& imageSize);
 		bool drawTerrainSculpt(const ImVec2& imagePosition, const ImVec2& imageSize,
 			std::uint32_t width, std::uint32_t height, bool imageHovered);
+		void selectObjectAtViewportPoint(const ImVec2& imagePosition, const ImVec2& imageSize,
+			std::uint32_t width, std::uint32_t height);
 
 		/**
 		 * @brief RendererのGame Textureを表示する。
