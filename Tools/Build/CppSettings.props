@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <FBXSDKRoot Condition="'$(FBXSDKRoot)' == ''">$(ProgramW6432)\Autodesk\FBX\FBX SDK\2020.3.9</FBXSDKRoot>
+    <OpenColorIOInstalledRoot Condition="'$(OpenColorIOInstalledRoot)' == ''">$(ProjectDir)vcpkg_installed\x64-windows-static</OpenColorIOInstalledRoot>
+    <MeshOptimizerInstalledRoot Condition="'$(MeshOptimizerInstalledRoot)' == ''">$(ProjectDir)vcpkg_installed\x64-windows-static</MeshOptimizerInstalledRoot>
+    <FidelityFXSdkRoot Condition="'$(FidelityFXSdkRoot)' == ''">$(ProjectDir)Build\FidelityFX-SDK</FidelityFXSdkRoot>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir)Source;$(ProjectDir)Library;$(ProjectDir)Library\ozz-animation\include;$(ProjectDir)Library\flatbuffers\include;$(ProjectDir)Library\spdlog\include;$(ProjectDir)Library\DirectXTex-main\DirectXTex;$(ProjectDir)Library\DirectXTex-main\Common;$(ProjectDir)Library\imgui;$(ProjectDir)Library\imgui\backends;$(ProjectDir)Library\ImGuizmo;$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(MeshOptimizerInstalledRoot)\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;%(ExternalIncludePath)</ExternalIncludePath>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>Pch.h</PrecompiledHeaderFile>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;PX_PHYSX_STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;PX_PHYSX_STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+</Project>

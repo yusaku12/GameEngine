@@ -11,7 +11,6 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="Game\GameComponents.h" />
     <ClInclude Include="Source\Components\Camera\PlayerCamera.h" />
     <ClInclude Include="Source\Terrain\Data\Heightmap.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainNoise.h" />
@@ -270,7 +269,6 @@
     <ClInclude Include="Library\ImGuizmo\ImGuizmo.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="Game\GameComponents.cpp" />
     <ClCompile Include="Source\Animation\Runtime\AnimatorInstance.cpp" />
     <ClCompile Include="Source\Animation\Runtime\FootIK.cpp" />
     <ClCompile Include="Source\Animation\Runtime\LookAt.cpp" />
@@ -531,6 +529,8 @@
     <None Include="Tools\Shaders\GenerateAcesOutput.cpp" />
     <None Include="Tools\Shaders\CleanShaderCache.bat" />
     <None Include="Tools\Build\NativeDependencies.targets" />
+    <None Include="Tools\Build\CppSettings.props" />
+    <None Include="Tools\Build\FlatBuffers.targets" />
     <None Include="Tools\Build\Shaders.targets" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
@@ -569,30 +569,11 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <FBXSDKRoot Condition="'$(FBXSDKRoot)' == ''">$(ProgramW6432)\Autodesk\FBX\FBX SDK\2020.3.9</FBXSDKRoot>
     <IntDir>$(ProjectDir)Build\GameEngine\$(Platform)\$(Configuration)\</IntDir>
     <OutDir>$(ProjectDir)x64\$(Configuration)\</OutDir>
-    <FLATBUFFERS_FLATC_EXECUTABLE Condition="'$(FLATBUFFERS_FLATC_EXECUTABLE)' == ''">$(ProjectDir)Tools\FlatBuffers\flatc.exe</FLATBUFFERS_FLATC_EXECUTABLE>
-    <OpenColorIOInstalledRoot Condition="'$(OpenColorIOInstalledRoot)' == ''">$(ProjectDir)vcpkg_installed\x64-windows-static</OpenColorIOInstalledRoot>
-    <MeshOptimizerInstalledRoot Condition="'$(MeshOptimizerInstalledRoot)' == ''">$(ProjectDir)vcpkg_installed\x64-windows-static</MeshOptimizerInstalledRoot>
-    <FidelityFXSdkRoot Condition="'$(FidelityFXSdkRoot)' == ''">$(ProjectDir)Build\FidelityFX-SDK</FidelityFXSdkRoot>
   </PropertyGroup>
+  <Import Project="$(ProjectDir)Tools\Build\CppSettings.props" />
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <ClCompile>
-      <WarningLevel>Level4</WarningLevel>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;PX_PHYSX_STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(MeshOptimizerInstalledRoot)\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;%(ExternalIncludePath)</ExternalIncludePath>
-      <TreatWarningAsError>true</TreatWarningAsError>
-      <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <PrecompiledHeader>Use</PrecompiledHeader>
-      <PrecompiledHeaderFile>Pch.h</PrecompiledHeaderFile>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -604,23 +585,6 @@
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <ClCompile>
-      <WarningLevel>Level4</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;PX_PHYSX_STATIC_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <ConformanceMode>true</ConformanceMode>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>.\Source;.\Library;.\Library\ozz-animation\include;.\Library\flatbuffers\include;.\Library\spdlog\include;.\Library\DirectXTex-main\DirectXTex;.\Library\DirectXTex-main\Common;.\Library\imgui;.\Library\imgui\backends;.\Library\ImGuizmo;.\Library\PhysX\physx\include;.\Library\PhysX\physx\source\foundation\include;.\Library\PhysX\physx\source\common\include;.\Library\PhysX\pxshared\include;$(FBXSDKRoot)\include;$(OpenColorIOInstalledRoot)\include;$(MeshOptimizerInstalledRoot)\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;$(SolutionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <ExternalIncludePath>$(ProjectDir)Library\PhysX\physx\include;$(ProjectDir)Library\PhysX\physx\source\foundation\include;$(ProjectDir)Library\PhysX\physx\source\common\include;$(ProjectDir)Library\PhysX\pxshared\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include;$(FidelityFXSdkRoot)\Kits\FidelityFX\api\include\dx12;$(FidelityFXSdkRoot)\Kits\FidelityFX\upscalers\include;%(ExternalIncludePath)</ExternalIncludePath>
-      <TreatWarningAsError>true</TreatWarningAsError>
-      <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <PrecompiledHeader>Use</PrecompiledHeader>
-      <PrecompiledHeaderFile>Pch.h</PrecompiledHeaderFile>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -632,16 +596,11 @@
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <FlatBufferSchema Include="$(ProjectDir)Schemas\FlatBuffers\*.fbs" />
+    <ProjectReference Include="Game.vcxproj">
+      <Project>{CD1DD0D8-E283-4C8A-BBB0-683F6489A1B2}</Project>
+    </ProjectReference>
   </ItemGroup>
-  <Target Name="CollectFlatBufferSchemas" BeforeTargets="GenerateFlatBuffers">
-    <Error Condition="'@(FlatBufferSchema)' == ''" Text="No FlatBuffers schemas were found." />
-    <MakeDir Directories="$(IntDir)" />
-    <WriteLinesToFile File="$(IntDir)FlatBuffers.schemas" Lines="@(FlatBufferSchema)" Overwrite="true" WriteOnlyWhenDifferent="true" />
-  </Target>
-  <Target Name="GenerateFlatBuffers" BeforeTargets="ClCompile" Inputs="@(FlatBufferSchema);$(IntDir)FlatBuffers.schemas;$(ProjectDir)Tools\FlatBuffers\build_schema.ps1;$(FLATBUFFERS_FLATC_EXECUTABLE)" Outputs="@(FlatBufferSchema->'$(ProjectDir)Generated\FlatBuffers\%(Filename)_generated.h')">
-    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Tools\FlatBuffers\build_schema.ps1&quot; -Flatc &quot;$(FLATBUFFERS_FLATC_EXECUTABLE)&quot;" />
-  </Target>
+  <Import Project="$(ProjectDir)Tools\Build\FlatBuffers.targets" />
   <Import Project="$(ProjectDir)Tools\Build\NativeDependencies.targets" />
   <Import Project="$(ProjectDir)Tools\Build\Cacao.targets" />
   <Target Name="CheckOpenColorIO" BeforeTargets="ClCompile">

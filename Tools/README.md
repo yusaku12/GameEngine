@@ -227,13 +227,15 @@ Terrain の警告をエラーとして扱うオプションなど、他の設定
 ## リポジトリのディレクトリ
 
 - `Source`: 公開拡張 API を含む、エンジンとエディターの C++ ソース。
+- `Game`: ゲーム固有の C++ ソース。`Game.vcxproj` で静的ライブラリにビルドします。
 - `Assets`: 制作用アセットと HLSL ソース。Scene、Prefab、Model を保持します。
 - `Schemas`: 正式な FlatBuffers スキーマ。
 - `Library`: サードパーティのソースとライセンス。上流のビルドスクリプト、テスト、
   ドキュメント、サンプルデータをエンジン生成の不要物として扱わないでください。
 - `Tools`: 依存関係のビルドとオフラインのアセット生成。
 - `Build`: 再生成可能な依存関係の出力とエンジンの中間ファイル。
-  エンジン中間ファイルは `Build\GameEngine\x64\<Configuration>` にあります。
+  エンジン中間ファイルは `Build\GameEngine\x64\<Configuration>`、ゲームライブラリと
+  中間ファイルは `Build\Game\x64\<Configuration>` にあります。
 - `Generated\FlatBuffers`: 再生成可能なヘッダー。手動で編集しないでください。
 - `x64\<Configuration>`: 実行ファイル、ランタイム DLL、デバッグシンボル。
 - `Config`、`Log`、`.vs`: ローカルのエディター設定、ログ、IDE キャッシュ。
@@ -241,7 +243,7 @@ Terrain の警告をエラーとして扱うオプションなど、他の設定
 
 ### 生成物のクリーンアップ範囲
 
-`Build` 以下で有効なビルドディレクトリは `GameEngine`、`PhysX`、`ozz-animation` です。
+`Build` 以下で有効なビルドディレクトリには `Game`、`GameEngine`、`PhysX`、`ozz-animation` があります。
 インクリメンタルビルド用にこれらを保持し、`Generated\FlatBuffers`、
 `Assets\Shaders\Compiled`、実行ファイルの各ディレクトリも残します。
 `x64\<Configuration>` には `GameEngine.exe`、その `.pdb`、`libfbxsdk.dll` を保持してください。
@@ -338,19 +340,24 @@ Physics のように機能内に明確な分類がある場合はサブフォル
 
 ## ゲーム固有Behaviourの追加
 
-ゲーム固有のコードは `Game\` に配置します。現段階ではエンジンとは別のライブラリではなく、
-同じ実行ファイルにコンパイルされます。DLLの動的読み込みやホットリロードには対応していません。
+ゲーム固有のコードは `Game\` に配置し、`Game.vcxproj` の静的ライブラリにコンパイルします。
+`GameEngine.vcxproj` はプロジェクト参照によって同じ構成のライブラリをビルドし、実行ファイルに
+リンクします。DLLの動的読み込みやホットリロードには対応していません。エンジン側とゲーム側は
+`Tools\Build\CppSettings.props` でコンパイラー設定と依存ヘッダーのパスを共有します。
 
 1. `Engine::Behaviour` を継承し、必要なLifecycleを実装します。ゲーム固有Componentの `.h` と `.cpp` を
-   `GameEngine.vcxproj` と `GameEngine.vcxproj.filters` に追加します。
+   `Game.vcxproj` と `Game.vcxproj.filters` に追加します。
 2. `Game\GameComponents.cpp` の `Game::registerComponents` で
    `ComponentRegistry::registerType<型>("一意な登録名", false, false, true)` を呼び、
    戻り値が0の場合は失敗を返します。最後の `true` はLifecycleの実行に必要です。
    この関数はエディター／Runtime起動時にSceneの読み込みより前に呼ばれます。
+   静的ライブラリ内の未参照オブジェクトはリンクされないため、静的初期化だけに依存せず、
+   この関数から各型の登録を明示的に呼び出してください。
    登録名はSceneとPrefabに保存されるため、既存データの移行なしに変更しないでください。
 3. Inspectorで編集する値は `onImGui` に実装し、同じ値を `getPayloadVersion`、
    `serializePayload`、`deserializePayload` で保存・検証・復元します。
    スキーマの追加・変更時はプロジェクトにも追加し、ビルドで生成されるヘッダーを使用します。
+   生成処理はゲームライブラリのコンパイル前にも実行されます。
    破損したpayloadや未対応バージョンを拒否し、不正な値で既存設定を上書きしないでください。
 4. ビルド後、GameObjectの **Add Component** から登録したComponentを選択します。
    Inspectorで編集した設定はSceneに保存できます。

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <FLATBUFFERS_FLATC_EXECUTABLE Condition="'$(FLATBUFFERS_FLATC_EXECUTABLE)' == ''">$(ProjectDir)Tools\FlatBuffers\flatc.exe</FLATBUFFERS_FLATC_EXECUTABLE>
+  </PropertyGroup>
+  <ItemGroup>
+    <FlatBufferSchema Include="$(ProjectDir)Schemas\FlatBuffers\*.fbs" />
+  </ItemGroup>
+  <Target Name="CollectFlatBufferSchemas" BeforeTargets="GenerateFlatBuffers">
+    <Error Condition="'@(FlatBufferSchema)' == ''" Text="No FlatBuffers schemas were found." />
+    <MakeDir Directories="$(IntDir)" />
+    <WriteLinesToFile File="$(IntDir)FlatBuffers.schemas" Lines="@(FlatBufferSchema)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="GenerateFlatBuffers" BeforeTargets="ClCompile" Inputs="@(FlatBufferSchema);$(IntDir)FlatBuffers.schemas;$(ProjectDir)Tools\FlatBuffers\build_schema.ps1;$(FLATBUFFERS_FLATC_EXECUTABLE)" Outputs="@(FlatBufferSchema->'$(ProjectDir)Generated\FlatBuffers\%(Filename)_generated.h')">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Tools\FlatBuffers\build_schema.ps1&quot; -Flatc &quot;$(FLATBUFFERS_FLATC_EXECUTABLE)&quot;" />
+  </Target>
+</Project>
