@@ -789,6 +789,27 @@ namespace Engine
 		else
 			ImGui::TextDisabled("Model: None");
 
+		ImGui::Button("Drop .model / .mdl asset here", ImVec2(-1.0f, 0.0f));
+		std::filesystem::path droppedModelPath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedModelPath))
+		{
+			std::wstring extension = droppedModelPath.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			if (extension != L".model" && extension != L".mdl")
+				m_loadStatus = "Only serialized .model and .mdl assets can be assigned here.";
+			else
+			{
+				const ModelHandle droppedModel = ModelManager::instance().load(droppedModelPath);
+				const AssetGUID droppedGuid = droppedModel.isValid()
+					? AssetRegistry::instance().registerPath(droppedModelPath) : AssetGUID{};
+				if (!droppedGuid.isValid() || !setManagedModel(droppedModel, droppedGuid))
+					m_loadStatus = "Dropped model could not be loaded or registered; see the engine log.";
+				else
+					m_loadStatus = "Model assigned from Asset Browser.";
+			}
+		}
+
 		if (m_managedModelGuid.isValid())
 		{
 			ImGui::PushID("ManagedModelSource");

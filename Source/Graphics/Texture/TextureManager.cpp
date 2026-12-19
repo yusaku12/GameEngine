@@ -138,6 +138,24 @@ namespace Engine
 		return loadInternal(normPath, desc);
 	}
 
+	TextureHandle TextureManager::loadTransient(const std::filesystem::path& path, const TextureLoadDesc& desc)
+	{
+		if (path.empty())
+		{
+			LOG_ERROR("[TextureManager] Transient texture path is empty.");
+			return TextureHandle::Invalid();
+		}
+		std::error_code error;
+		const auto normalizedPath = std::filesystem::weakly_canonical(path, error);
+		if (error)
+		{
+			LOG_ERROR("[TextureManager] Cannot resolve transient texture path: {} ({})",
+				String::fromWide(path.c_str()).c_str(), error.message());
+			return TextureHandle::Invalid();
+		}
+		return loadInternal(normalizedPath, desc, false);
+	}
+
 	bool TextureManager::registerAssetPath(const AssetGUID& guid, const std::filesystem::path& path)
 	{
 		if (!guid.isValid() || path.empty())
@@ -483,7 +501,8 @@ namespace Engine
 			&& create({ 255, 0, 255, 255 }, m_defaultError);
 	}
 
-	TextureHandle TextureManager::loadInternal(const std::filesystem::path& path, const TextureLoadDesc& desc)
+	TextureHandle TextureManager::loadInternal(const std::filesystem::path& path, const TextureLoadDesc& desc,
+		const bool addToCache)
 	{
 		if (m_device == nullptr)
 		{
@@ -519,11 +538,13 @@ namespace Engine
 			const std::uint32_t generation = m_nextGeneration;
 			const TextureHandle handle{ static_cast<std::uint32_t>(m_textures.size()), generation };
 			m_textures.reserve(m_textures.size() + 1);
-			m_pathToHandle.reserve(m_pathToHandle.size() + 1);
+			if (addToCache)
+				m_pathToHandle.reserve(m_pathToHandle.size() + 1);
 			m_textures.push_back({ std::move(texture), generation });
 			try
 			{
-				m_pathToHandle.emplace(cachePath, CachedTexture{ desc, handle });
+				if (addToCache)
+					m_pathToHandle.emplace(cachePath, CachedTexture{ desc, handle });
 			}
 			catch (const std::bad_alloc&)
 			{

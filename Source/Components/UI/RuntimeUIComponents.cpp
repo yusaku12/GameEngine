@@ -303,6 +303,31 @@ namespace Engine
 			value.path = String(path).toWide();
 			value.assetGuid = {};
 		}
+		std::filesystem::path droppedImagePath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedImagePath))
+		{
+			std::wstring extension = droppedImagePath.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			static constexpr std::array<std::wstring_view, 10> imageExtensions{
+				L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff",
+				L".ico", L".wdp", L".jxr"
+			};
+			if (std::find(imageExtensions.begin(), imageExtensions.end(), extension) == imageExtensions.end())
+				LOG_ERROR("[UI] Only supported image files can be assigned by drag and drop.");
+			else
+			{
+				const AssetGUID guid = AssetRegistry::instance().registerPath(droppedImagePath);
+				if (guid.isValid())
+				{
+					value.path = droppedImagePath;
+					value.assetGuid = guid;
+					changed = true;
+				}
+				else
+					LOG_ERROR("[UI] Dropped image could not be registered.");
+			}
+		}
 		const GameObject* const object = getGameObject();
 		ImGui::BeginDisabled(object == nullptr);
 		if (ImGui::Button("Browse...") && object != nullptr)

@@ -2,10 +2,12 @@
 
 #include <chrono>
 #include <future>
+#include "Assets\AssetSourceTracker.h"
 #include "Editor\Scene\SceneDocument.h"
 #include "Editor\Assets\AssetDependencies.h"
 #include "Editor\StateMachine\StateMachineGraphEditor.h"
 #include "Core\Object\ObjectGUID.h"
+#include "Graphics\Texture\TextureTypes.h"
 
 struct ImVec2;
 
@@ -27,6 +29,7 @@ namespace Engine
 		 * @brief Editor UIを構築する。
 		 */
 		EditorUi();
+		~EditorUi();
 
 		/**
 		 * @brief Editorのメニューバー、DockSpace、標準Panelを描画する
@@ -102,6 +105,7 @@ namespace Engine
 		 * @return 生成したGameObject。失敗した場合はnullptr。
 		 */
 		GameObject* createGameObject(Scene& scene, GameObjectCreateType type, GameObject* parent = nullptr);
+		GameObject* createFromAssetDrop(Scene& scene, const std::filesystem::path& path, GameObject* parent);
 
 		/**
 		 * @brief HierarchyでGameObject生成を予約する。
@@ -191,6 +195,22 @@ namespace Engine
 		void updateAssetDependencyRefresh();
 		/** @brief 配布候補と既知の一時ファイルを表示する。 */
 		void drawAssetDistribution();
+		/** @brief Assets配下のファイルを検索・プレビュー・ドラッグできるブラウザー。 */
+		void drawAssetBrowser();
+		void requestAssetBrowserRefresh();
+		void updateAssetBrowserTasks();
+		void selectAssetBrowserPath(const std::filesystem::path& path);
+
+		struct AssetBrowserEntry
+		{
+			std::filesystem::path path;
+			std::uintmax_t size = 0;
+		};
+		struct AssetBrowserScanResult
+		{
+			std::vector<AssetBrowserEntry> files;
+			std::vector<Editor::AssetDependencyIssue> issues;
+		};
 
 		bool m_showShaderManager = false;                                         //!< シェーダーマネージャーパネルの表示フラグ
 		bool m_showThreadDebug = false;                                           //!< スレッドデバッグパネルの表示フラグ
@@ -207,6 +227,27 @@ namespace Engine
 		std::vector<Editor::AssetDependency> m_assetDependencies;
 		std::vector<Editor::AssetDependencyIssue> m_assetDependencyIssues;
 		std::string m_assetDependencyStatus;
+		bool m_showAssetBrowser = true;
+		bool m_assetBrowserRefreshPending = false;
+		bool m_hasAssetBrowserSnapshot = false;
+		bool m_assetBrowserSourceCheckPending = false;
+		bool m_assetBrowserSourceKnown = false;
+		bool m_assetBrowserReimportPending = false;
+		AssetGUID m_assetBrowserSourceCheckGuid;
+		AssetGUID m_assetBrowserReimportGuid;
+		bool m_assetBrowserPreviewAttempted = false;
+		std::future<AssetBrowserScanResult> m_assetBrowserFuture;
+		std::future<std::pair<bool, AssetSourceStatus>> m_assetBrowserSourceCheckFuture;
+		std::future<bool> m_assetBrowserReimportFuture;
+		std::vector<AssetBrowserEntry> m_assetBrowserFiles;
+		std::vector<Editor::AssetDependencyIssue> m_assetBrowserIssues;
+		std::vector<std::pair<AssetGUID, std::filesystem::path>> m_assetBrowserRegistryEntries;
+		std::filesystem::path m_assetBrowserSelectedPath;
+		std::array<char, 256> m_assetBrowserSearch{};
+		int m_assetBrowserTypeFilter = 0;
+		AssetSourceStatus m_assetBrowserSourceStatus;
+		TextureHandle m_assetBrowserPreviewTexture;
+		std::string m_assetBrowserStatus;
 		bool m_showAssetDistribution = false;
 		bool m_assetDistributionRefreshPending = false;
 		bool m_hasAssetDistributionSnapshot = false;

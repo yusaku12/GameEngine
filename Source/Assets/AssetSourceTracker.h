@@ -13,6 +13,7 @@ namespace Engine
 	struct AssetSourceStatus
 	{
 		bool hasRecord = false;
+		std::filesystem::path sourcePath;
 		AssetSourceFileState source = AssetSourceFileState::Missing;
 		AssetSourceFileState destination = AssetSourceFileState::Missing;
 		/** @brief True when the inspected destination has multiple filesystem hard links. */
@@ -42,7 +43,7 @@ namespace Engine::Detail
 	 * @thread_safety Caller must hold the registry write lock. Records are never overwritten.
 	 */
 	bool recordAssetSource(const std::filesystem::path& projectRoot, const AssetGUID& guid,
-		const std::filesystem::path& destination, const std::filesystem::path& source);
+		const std::filesystem::path& destination, const std::filesystem::path& source, bool replaceExisting = false);
 
 	/**
 	 * @brief Compares the recorded digest with the source and managed file without changing either.

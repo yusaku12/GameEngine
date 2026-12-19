@@ -104,6 +104,8 @@ namespace Engine
 		 * @return Descriptor Heap の総容量
 		 */
 		std::uint32_t getCapacity() const noexcept { return m_capacity; }
+		/** @brief Returns a shader-visible GPU handle for an in-range heap index. */
+		std::optional<DX12GpuDescriptorHandle> gpuHandle(std::uint32_t index) const noexcept;
 
 		/**
 		 * @brief DirectX 12 Descriptor Heap を取得する

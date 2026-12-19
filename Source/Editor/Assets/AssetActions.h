@@ -3,8 +3,19 @@
 #include <filesystem>
 #include "Assets\Material\MaterialTypes.h"
 
+struct ImGuiPayload;
+
 namespace Engine::Editor::AssetActions
 {
+	inline constexpr char ASSET_PATH_PAYLOAD_TYPE[] = "ENGINE_ASSET_PATH";
+	/** @brief Draws an asset-path drag source for an existing Assets file. */
+	void drawAssetDragSource(const std::filesystem::path& path, const char* label);
+	/** @brief Accepts and validates an asset-path payload on the last ImGui item. */
+	bool acceptAssetDrop(std::filesystem::path& path);
+	/** @brief Decodes a payload inside an already-open ImGui drag target. */
+	bool decodeAssetDropPayload(const ImGuiPayload* payload, std::filesystem::path& path);
+	/** @brief Reimports a changed, source-linked texture using engine default load settings. */
+	bool reimportTextureSource(const AssetGUID& guid);
 	/**
 	 * @brief Draws an editor action for moving a registered asset.
 	 * @param guid Asset to move; an invalid GUID disables the action.

@@ -527,7 +527,48 @@ namespace Engine
 		return true;
 	}
 
+	bool AssetRegistry::snapshot(std::vector<std::pair<AssetGUID, std::filesystem::path>>& entries)
+	{
+		const std::scoped_lock lock(m_mutex);
+		entries.clear();
+		if (!load()) return false;
+		entries.reserve(m_entries.size());
+		for (const auto& entry : m_entries)
+			entries.push_back(entry);
+		return true;
+	}
+
 	bool AssetRegistry::recordSource(const AssetGUID& guid, const std::filesystem::path& source)
+	{
+		return writeSourceRecord(guid, source, false);
+	}
+
+	bool AssetRegistry::updateSource(const AssetGUID& guid, const std::filesystem::path& source)
+	{
+		AssetSourceStatus status;
+		if (!inspectSource(guid, status) || !status.hasRecord || status.sourcePath.empty())
+		{
+			LOG_ERROR("[AssetRegistry] Cannot update a missing local source record.");
+			return false;
+		}
+		std::error_code error;
+		const auto recordedSource = std::filesystem::canonical(status.sourcePath, error);
+		if (error)
+		{
+			LOG_ERROR("[AssetRegistry] Cannot resolve the recorded source path: {}", error.message());
+			return false;
+		}
+		const auto requestedSource = std::filesystem::canonical(source, error);
+		if (error || recordedSource != requestedSource)
+		{
+			LOG_ERROR("[AssetRegistry] Refusing to replace a different recorded source.");
+			return false;
+		}
+		return writeSourceRecord(guid, source, true);
+	}
+
+	bool AssetRegistry::writeSourceRecord(const AssetGUID& guid, const std::filesystem::path& source,
+		const bool replaceExisting)
 	{
 		const std::scoped_lock lock(m_mutex);
 		if (!guid.isValid() || source.empty())
@@ -553,7 +594,7 @@ namespace Engine
 			LOG_ERROR("[AssetRegistry] Cannot record a source for an unregistered GUID.");
 			return false;
 		}
-		return Detail::recordAssetSource(m_root, guid, found->second, source);
+		return Detail::recordAssetSource(m_root, guid, found->second, source, replaceExisting);
 	}
 
 	bool AssetRegistry::inspectSource(const AssetGUID& guid, AssetSourceStatus& status)

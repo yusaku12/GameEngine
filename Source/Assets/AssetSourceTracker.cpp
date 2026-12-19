@@ -148,7 +148,7 @@ namespace Engine::Detail
 	}
 
 	bool recordAssetSource(const std::filesystem::path& projectRoot, const AssetGUID& guid,
-		const std::filesystem::path& destination, const std::filesystem::path& source)
+		const std::filesystem::path& destination, const std::filesystem::path& source, const bool replaceExisting)
 	{
 		if (!guid.isValid() || destination.empty() || source.empty())
 		{
@@ -283,7 +283,7 @@ namespace Engine::Detail
 		const auto bytes = offsetof(FILE_RENAME_INFO, FileName) + nameBytes;
 		std::vector<std::max_align_t> storage((bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
 		auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
-		rename->ReplaceIfExists = FALSE;
+		rename->ReplaceIfExists = replaceExisting ? TRUE : FALSE;
 		rename->RootDirectory = nullptr;
 		rename->FileNameLength = static_cast<DWORD>(nameBytes);
 		std::memcpy(rename->FileName, destinationName.data(), nameBytes);
@@ -291,7 +291,7 @@ namespace Engine::Detail
 		{
 			const DWORD code = GetLastError();
 			discard();
-			LOG_ERROR("[AssetSource] Cannot publish local source record without overwriting (Windows error {}).", code);
+			LOG_ERROR("[AssetSource] Cannot publish local source record (Windows error {}).", code);
 			return false;
 		}
 		return true;
@@ -438,6 +438,7 @@ namespace Engine::Detail
 		}
 		AssetSourceStatus checked;
 		checked.hasRecord = true;
+		checked.sourcePath = source;
 		checked.destinationHasOtherLinks = targetFile && targetInfo.nNumberOfLinks > 1;
 		const auto compare = [&](HANDLE file, AssetSourceFileState& state)
 			{

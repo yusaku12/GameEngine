@@ -245,6 +245,24 @@ namespace Engine
 			value.path = String(buffer.data()).toWide();
 			value.assetGuid = {};
 		}
+		std::filesystem::path droppedAudioPath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedAudioPath))
+		{
+			if (_wcsicmp(droppedAudioPath.extension().c_str(), L".wav") != 0)
+				LOG_ERROR("[Audio] Only WAV assets can be assigned by drag and drop.");
+			else
+			{
+				const AssetGUID guid = AssetRegistry::instance().registerPath(droppedAudioPath);
+				if (guid.isValid())
+				{
+					value.path = droppedAudioPath;
+					value.assetGuid = guid;
+					changed = true;
+				}
+				else
+					LOG_ERROR("[Audio] Dropped WAV could not be registered.");
+			}
+		}
 		const GameObject* const object = getGameObject();
 		ImGui::BeginDisabled(object == nullptr);
 		if (ImGui::Button("Browse...") && object != nullptr)

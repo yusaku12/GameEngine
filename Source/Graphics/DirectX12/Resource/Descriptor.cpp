@@ -119,6 +119,18 @@ namespace Engine
 		m_shaderVisible = false;
 	}
 
+	std::optional<DX12GpuDescriptorHandle> DX12DescriptorHeap::gpuHandle(const std::uint32_t index) const noexcept
+	{
+		if (m_heap == nullptr || !m_shaderVisible || index >= m_capacity
+			|| index >= m_allocated.size() || m_allocated[index] != 1 || m_descriptorSize == 0)
+			return std::nullopt;
+		const SIZE_T offset = static_cast<SIZE_T>(index) * m_descriptorSize;
+		return DX12GpuDescriptorHandle{
+			.native = { m_gpuStart.ptr + offset },
+			.index = index,
+		};
+	}
+
 	std::optional<DX12DescriptorAllocation> DX12DescriptorHeap::allocate()
 	{
 		collectRetiredDescriptors();

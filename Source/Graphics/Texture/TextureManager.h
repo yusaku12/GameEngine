@@ -74,6 +74,15 @@ namespace Engine
 		 * @return 割り当てたテクスチャハンドル。失敗時は無効なハンドル
 		 */
 		TextureHandle load(const std::filesystem::path& path, const TextureLoadDesc& desc);
+		/**
+		 * @brief Loads an uncached texture for temporary editor previews.
+		 * @details The caller must unload the returned handle when it is no longer displayed.
+		 * @param path Texture file to load.
+		 * @param desc Runtime texture settings.
+		 * @return A transient texture handle, or an invalid handle on failure.
+		 * @thread_safety Not thread-safe; call on the rendering/editor thread.
+		 */
+		TextureHandle loadTransient(const std::filesystem::path& path, const TextureLoadDesc& desc = {});
 
 		/**
 		 * @brief Texture Asset GUIDとPathを登録する。
@@ -230,7 +239,8 @@ namespace Engine
 		 * @param desc ロード設定
 		 * @return 成功時はハンドル、失敗時は無効なハンドル
 		 */
-		TextureHandle loadInternal(const std::filesystem::path& path, const TextureLoadDesc& desc);
+		TextureHandle loadInternal(const std::filesystem::path& path, const TextureLoadDesc& desc,
+			bool addToCache = true);
 
 		// リソース
 		DX12Device* m_device = nullptr;            //!< DirectX 12 デバイス（非所有）

@@ -6,6 +6,7 @@
 #include <span>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 #include "Assets\AssetSourceTracker.h"
 #include "Assets\Material\MaterialTypes.h"
 
@@ -64,6 +65,12 @@ namespace Engine
 		 */
 		bool find(const AssetGUID& guid, std::filesystem::path& path);
 		/**
+		 * @brief Copies the currently registered GUID/path pairs without registering new files.
+		 * @param entries Receives the complete registry snapshot on success.
+		 * @return True when the registry could be loaded; failures are logged.
+		 */
+		bool snapshot(std::vector<std::pair<AssetGUID, std::filesystem::path>>& entries);
+		/**
 		 * @brief Moves a registered file inside Assets without overwriting an existing file.
 		 * @details Ordinary moves require hard-link support on the same volume. The registry
 		 * is replaced before the original link is removed. If registration fails, the new link
@@ -85,6 +92,14 @@ namespace Engine
 		 */
 		bool recordSource(const AssetGUID& guid, const std::filesystem::path& source);
 		/**
+		 * @brief Updates an existing local source record after its source and asset match.
+		 * @details Intended for validated editor reimports; the source record is replaced atomically.
+		 * @param guid Managed asset identifier.
+		 * @param source Source file path.
+		 * @return True when the matching source record was updated.
+		 */
+		bool updateSource(const AssetGUID& guid, const std::filesystem::path& source);
+		/**
 		 * @brief Checks whether the local source or managed file changed since source registration.
 		 * @param guid Managed asset identifier.
 		 * @param status Receives the comparison result.
@@ -97,6 +112,7 @@ namespace Engine
 
 	private:
 		AssetGUID registerPathImpl(const std::filesystem::path& path, const AssetGUID& existingGuid);
+		bool writeSourceRecord(const AssetGUID& guid, const std::filesystem::path& source, bool replaceExisting);
 		bool load();
 		bool readRegistry();
 		bool save(const std::unordered_map<AssetGUID, std::filesystem::path, ObjectGUIDHash>& entries) const;
