@@ -1206,9 +1206,7 @@ namespace Engine
 					}
 				}
 				else
-					m_assetBrowserStatus = succeeded
-						? "WAV reimported; the cached clip is refreshed."
-						: "Asset reimport failed; inspect the engine log and source status.";
+					m_assetBrowserStatus = "Asset reimport failed; inspect the engine log and source status.";
 				m_assetBrowserSourceKnown = false;
 			}
 			catch (const std::bad_alloc&)
