@@ -2,6 +2,9 @@
 
 #include "Assets\Material\MaterialAsset.h"
 #include "Core\CoreDefines.h"
+#include <array>
+#include <cstdint>
+#include <memory>
 
 namespace Engine
 {
@@ -109,6 +112,11 @@ namespace Engine
 			std::filesystem::path path;                    //!< Material Assetのアセットパス
 			std::uint32_t generation = 0;                  //!< 世代番号
 			bool builtIn = false;                          //!< 組み込みMaterialかどうか
+			std::uint32_t fileVolume = 0;
+			std::uint64_t fileIndex = 0;
+			std::array<std::uint8_t, 32> fileDigest{};
+			bool hasFileIdentity = false;
+			bool managedFile = false;
 		};
 
 		MaterialManager();

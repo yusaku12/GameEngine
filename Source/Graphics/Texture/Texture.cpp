@@ -17,6 +17,30 @@ namespace Engine
 		finalize();
 	}
 
+	bool Texture::validateFile(const std::filesystem::path& path)
+	{
+		const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		if (FAILED(com) && com != RPC_E_CHANGED_MODE)
+		{
+			LOG_ERROR("[Texture] COM initialization failed (0x{:08X}).", static_cast<unsigned int>(com));
+			return false;
+		}
+		struct ComGuard
+		{
+			HRESULT result;
+			~ComGuard() { if (SUCCEEDED(result)) CoUninitialize(); }
+		} guard{ com };
+		auto image = loadImageFromFile(path);
+		TextureLoadDesc desc{};
+		desc.generateMips = false;
+		if (image.GetImageCount() == 0 || FAILED(TextureImageUtils::prepare(image, desc)))
+		{
+			LOG_ERROR("[Texture] Texture validation failed: {}", String::fromWide(path.c_str()).c_str());
+			return false;
+		}
+		return true;
+	}
+
 	bool Texture::initialize(
 		ID3D12Device& device,
 		DX12DescriptorHeap& descriptorHeap,

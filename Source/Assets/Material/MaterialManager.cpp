@@ -1,4 +1,6 @@
 ﻿#include "Pch.h"
+#include "Assets\AssetRegistry.h"
+#include "Assets\AssetSourceTracker.h"
 #include "Assets\Material\MaterialManager.h"
 #include "Assets\Material\Serialization\MaterialSerializer.h"
 #include "Assets\Material\Serialization\TextureReferencePaths.h"
@@ -11,6 +13,12 @@ namespace Engine
 {
 	namespace
 	{
+		struct FileHandleDeleter
+		{
+			void operator()(void* handle) const noexcept { CloseHandle(handle); }
+		};
+		using FileHandle = std::unique_ptr<void, FileHandleDeleter>;
+
 		struct TextureReferencePair
 		{
 			AssetGUID MaterialTextureReferences::* guid;
@@ -75,13 +83,35 @@ namespace Engine
 				return found->second;
 		}
 
+		HANDLE rawFile = CreateFileW(normalizedPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+			OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+		if (rawFile == INVALID_HANDLE_VALUE)
+		{
+			LOG_ERROR("[MaterialManager] Cannot lock Material for loading (Windows error: {}).", GetLastError());
+			return MaterialHandle::Invalid();
+		}
+		const FileHandle file(rawFile);
+		BY_HANDLE_FILE_INFORMATION fileInfo{};
+		if (!GetFileInformationByHandle(file.get(), &fileInfo))
+		{
+			LOG_ERROR("[MaterialManager] Cannot inspect Material file identity (Windows error: {}).", GetLastError());
+			return MaterialHandle::Invalid();
+		}
+		std::array<std::uint8_t, 32> fileDigest{};
+		if (!Detail::digestLockedAssetFile(file.get(), fileDigest))
+			return MaterialHandle::Invalid();
+		const std::uint64_t fileIndex = (static_cast<std::uint64_t>(fileInfo.nFileIndexHigh) << 32)
+			| fileInfo.nFileIndexLow;
 		MaterialAsset material;
 		if (!Serialization::MaterialSerializer{}.load(normalizedPath, material)) {
 			LOG_ERROR("[MaterialManager] Materialのロードに失敗しました: {}", normalizedPath.string());
 			return MaterialHandle::Invalid();
 		}
-		registerTexturePaths(material.textures);
 		const AssetGUID guid = material.guid;
+		std::filesystem::path registeredPath;
+		std::error_code error;
+		const bool registeredFile = AssetRegistry::instance().find(guid, registeredPath)
+			&& std::filesystem::equivalent(normalizedPath, registeredPath, error) && !error;
 		const std::scoped_lock lock(m_mutex);
 		if (const auto found = m_pathCache.find(normalizedPath); found != m_pathCache.end())
 			return found->second;
@@ -96,14 +126,51 @@ namespace Engine
 			if (const auto conflict = m_pathCache.find(normalizedPath);
 				conflict != m_pathCache.end() && conflict->second != handle)
 				return MaterialHandle::Invalid();
-			if (!entry.path.empty())
-				m_pathCache.erase(entry.path);
-			entry.resource = std::make_shared<const MaterialAsset>(std::move(material));
-			entry.path = normalizedPath;
-			m_pathCache[normalizedPath] = handle;
+			const bool sameManagedFile = registeredFile && entry.managedFile && entry.hasFileIdentity
+				&& entry.fileVolume == fileInfo.dwVolumeSerialNumber && entry.fileIndex == fileIndex
+				&& entry.fileDigest == fileDigest;
+			if (registeredFile && entry.managedFile && entry.path != normalizedPath && !sameManagedFile)
+			{
+				LOG_ERROR("[MaterialManager] Cannot verify the identity of the moved Material; cached edits were retained.");
+				return MaterialHandle::Invalid();
+			}
+			std::shared_ptr<const MaterialAsset> resource = entry.resource;
+			if (!sameManagedFile)
+			{
+				registerTexturePaths(material.textures);
+				resource = std::make_shared<const MaterialAsset>(std::move(material));
+			}
+			std::filesystem::path stagedPath = normalizedPath;
+			const auto [destination, inserted] = m_pathCache.emplace(stagedPath, handle);
+			if (!inserted && destination->second != handle)
+				return MaterialHandle::Invalid();
+			if (!entry.path.empty() && entry.path != stagedPath)
+			{
+				const auto previous = m_pathCache.find(entry.path);
+				if (previous != m_pathCache.end() && previous->second == handle)
+					m_pathCache.erase(previous);
+			}
+			entry.path.swap(stagedPath);
+			entry.resource = std::move(resource);
+			entry.fileVolume = fileInfo.dwVolumeSerialNumber;
+			entry.fileIndex = fileIndex;
+			entry.fileDigest = fileDigest;
+			entry.hasFileIdentity = registeredFile && fileIndex != 0;
+			entry.managedFile = registeredFile;
 			return handle;
 		}
-		return addEntry(std::move(material), normalizedPath, false);
+		registerTexturePaths(material.textures);
+		const MaterialHandle handle = addEntry(std::move(material), normalizedPath, false);
+		if (handle.isValid())
+		{
+			Entry& entry = m_entries[handle.index];
+			entry.fileVolume = fileInfo.dwVolumeSerialNumber;
+			entry.fileIndex = fileIndex;
+			entry.fileDigest = fileDigest;
+			entry.hasFileIdentity = registeredFile && fileIndex != 0;
+			entry.managedFile = registeredFile;
+		}
+		return handle;
 	}
 
 	MaterialHandle MaterialManager::create(MaterialAsset material, const std::filesystem::path& cacheKey)
@@ -186,11 +253,14 @@ namespace Engine
 		fillTexturePaths(material.textures);
 		if (targetPath.empty() || !Serialization::MaterialSerializer{}.save(targetPath, material))
 			return false;
+		const std::scoped_lock lock(m_mutex);
+		if (handle.index >= m_entries.size())
+			return false;
+		Entry& entry = m_entries[handle.index];
+		if (entry.generation == handle.generation)
+			entry.hasFileIdentity = false;
 		if (path.empty())
 			return true;
-
-		const std::scoped_lock lock(m_mutex);
-		Entry& entry = m_entries[handle.index];
 		if (entry.generation != handle.generation || entry.resource != snapshot)
 			return false;
 		if (const auto conflict = m_pathCache.find(targetPath);
@@ -200,6 +270,8 @@ namespace Engine
 		}
 		if (!entry.path.empty())
 			m_pathCache.erase(entry.path);
+		if (targetPath != entry.path)
+			entry.managedFile = false;
 		entry.path = targetPath;
 		entry.resource = std::make_shared<const MaterialAsset>(std::move(material));
 		m_pathCache[targetPath] = handle;
@@ -270,6 +342,8 @@ namespace Engine
 		m_guidCache.erase(entry.resource->guid);
 		entry.resource.reset();
 		entry.path.clear();
+		entry.hasFileIdentity = false;
+		entry.managedFile = false;
 		entry.generation = 0;
 	}
 

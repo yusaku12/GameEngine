@@ -207,12 +207,14 @@ namespace Engine
 				const AssetGUID savedGuid = index < previousGuids.size() ? previousGuids[index] : AssetGUID{};
 				std::filesystem::path savedPath = index < previousPaths.size()
 					? previousPaths[index] : std::filesystem::path{};
+				if (!savedPath.empty() && !manager.resolveClipPath(savedGuid, savedPath, savedPath))
+					return false;
 				if (!savedPath.empty())
 				{
 					if (savedPath.is_relative() && !model.sourcePath.empty())
 						savedPath = model.sourcePath.parent_path() / savedPath;
 					savedPath = savedPath.lexically_normal();
-					const AnimationClipHandle handle = manager.loadClip(savedPath);
+					const AnimationClipHandle handle = manager.loadClip(savedGuid, savedPath);
 					const std::shared_ptr<const AnimationClipAsset> snapshot = manager.getClip(handle);
 					if (snapshot == nullptr || (savedGuid.isValid() && snapshot->guid != savedGuid)
 						|| snapshot->skeletonGuid != skeletonSnapshot->guid
@@ -252,11 +254,12 @@ namespace Engine
 					return false;
 				std::filesystem::path clipPath = index < previousPaths.size()
 					? previousPaths[index] : std::filesystem::path{};
+				if (!manager.resolveClipPath(previousGuids[index], clipPath, clipPath))
+					return false;
 				if (clipPath.is_relative() && !model.sourcePath.empty())
 					clipPath = model.sourcePath.parent_path() / clipPath;
 				clipPath = clipPath.lexically_normal();
-				const AnimationClipHandle handle = clipPath.empty()
-					? manager.findClipByGuid(previousGuids[index]) : manager.loadClip(clipPath);
+				const AnimationClipHandle handle = manager.loadClip(previousGuids[index], clipPath);
 				const std::shared_ptr<const AnimationClipAsset> snapshot = manager.getClip(handle);
 				if (snapshot == nullptr || snapshot->guid != previousGuids[index]
 					|| snapshot->skeletonGuid != skeletonSnapshot->guid
@@ -465,6 +468,10 @@ namespace Engine
 		AnimationAssetManager& animations = AnimationAssetManager::instance();
 		for (std::size_t index = 0; index < snapshot.animationClipGuids.size(); ++index)
 		{
+			if (!snapshot.animationClipPaths[index].empty()
+				&& !animations.resolveClipPath(snapshot.animationClipGuids[index],
+					snapshot.animationClipPaths[index], snapshot.animationClipPaths[index]))
+				return false;
 			if (snapshot.animationClipPaths[index].empty())
 			{
 				const AnimationClipHandle clip = animations.findClipByGuid(snapshot.animationClipGuids[index]);

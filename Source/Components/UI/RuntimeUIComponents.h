@@ -2,6 +2,7 @@
 
 #include <span>
 
+#include "Assets\Material\MaterialTypes.h"
 #include "Core\GameObject\Component.h"
 #include "Core\Serialization\SerializationVersions.h"
 
@@ -18,7 +19,12 @@ namespace Engine
 		Vector2 offsetMax = Vector2(100, 30);
 	};
 	/** @brief Image path and RGBA modulation; empty path draws a solid rectangle. */
-	struct UIImageSettings { std::filesystem::path path; Color color = Color(1, 1, 1, 1); };
+	struct UIImageSettings
+	{
+		std::filesystem::path path;
+		Color color = Color(1, 1, 1, 1);
+		AssetGUID assetGuid;
+	};
 	/** @brief UTF-8 text, installed font family, font size and horizontal alignment. */
 	struct UITextSettings
 	{
@@ -91,18 +97,35 @@ namespace Engine
 	public:
 		/** @brief Returns image configuration. */
 		const UIImageSettings& settings() const noexcept { return m_settings; }
-		/** @brief Validates color and assigns the image path. */
+		/** @brief Assigns image settings; editing a managed path clears its unchanged GUID. */
 		bool setSettings(const UIImageSettings& value);
+		/** @brief Resolves a managed image GUID or returns its legacy path. */
+		bool resolveImagePath(std::filesystem::path& path) const;
 		/** @brief Returns the versioned image configuration format. */
 		std::uint32_t getPayloadVersion() const noexcept override { return Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION; }
 		/** @brief Saves a UTF-8 image path and its tint. */
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Validates and restores image configuration. */
 		bool deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload) override;
+		/**
+		 * @brief Decodes image settings without constructing a component.
+		 * @param version Serialized component version.
+		 * @param payload Serialized component bytes.
+		 * @param destination Receives validated settings.
+		 * @return True on success; destination is unchanged on failure.
+		 * @thread_safety Thread-safe for independent inputs and destination.
+		 */
+		static bool decodeSettings(std::uint32_t version, std::span<const std::uint8_t> payload,
+			UIImageSettings& destination);
 	protected:
 		void onImGui() override;
 	private:
+		bool assignSettings(const UIImageSettings& value);
 		UIImageSettings m_settings;
+		mutable AssetGUID m_resolvedGuid;
+		mutable std::filesystem::path m_resolvedPath;
+		mutable std::uint64_t m_resolvedRevision = UINT64_MAX;
+		mutable bool m_resolved = false;
 	};
 	/**
 	 * @brief Unicode text rendered by DirectWrite, with wrapping and clipping.

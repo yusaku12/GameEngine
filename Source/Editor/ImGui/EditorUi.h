@@ -1,6 +1,9 @@
 ﻿#pragma once
 
+#include <chrono>
+#include <future>
 #include "Editor\Scene\SceneDocument.h"
+#include "Editor\Assets\AssetDependencies.h"
 #include "Editor\StateMachine\StateMachineGraphEditor.h"
 #include "Core\Object\ObjectGUID.h"
 
@@ -182,12 +185,33 @@ namespace Engine
 		void drawPerformanceProfiler();
 		/** @brief 物理デバッグ／プロファイラーパネルを描画する */
 		void drawPhysicsDebug();
+		/** @brief 開いているSceneのUI画像・WAV参照と欠損を表示する。 */
+		void drawAssetDependencies();
+		void requestAssetDependencyRefresh();
+		void updateAssetDependencyRefresh();
+		/** @brief 配布候補と既知の一時ファイルを表示する。 */
+		void drawAssetDistribution();
 
 		bool m_showShaderManager = false;                                         //!< シェーダーマネージャーパネルの表示フラグ
 		bool m_showThreadDebug = false;                                           //!< スレッドデバッグパネルの表示フラグ
 		bool m_showPerformanceProfiler = true;                                    //!< CPU/GPUプロファイラーパネルの表示フラグ
 		bool m_showPhysicsDebug = false;                                          //!< 物理デバッグパネルの表示フラグ
 		bool m_showStateMachineGraph = false;
+		bool m_showAssetDependencies = false;
+		bool m_assetDependencyRefreshPending = false;
+		bool m_hasAssetDependencySnapshot = false;
+		bool m_assetDependencyRefreshFailed = false;
+		std::size_t m_missingAssetDependencyCount = 0;
+		std::chrono::steady_clock::time_point m_nextAssetDependencyRefresh{};
+		std::future<Editor::AssetDependencySnapshot> m_assetDependencyFuture;
+		std::vector<Editor::AssetDependency> m_assetDependencies;
+		std::vector<Editor::AssetDependencyIssue> m_assetDependencyIssues;
+		std::string m_assetDependencyStatus;
+		bool m_showAssetDistribution = false;
+		bool m_assetDistributionRefreshPending = false;
+		bool m_hasAssetDistributionSnapshot = false;
+		Editor::AssetDistributionInventory m_assetDistribution;
+		std::string m_assetDistributionStatus;
 		StateMachineGraphEditor m_stateMachineGraphEditor;
 		ObjectGUID m_observedSceneGuid{};                                        //!< Editor状態を紐付けたSceneのGUID
 		ObjectGUID m_selectedObjectGuid{};                                       //!< Inspectorで選択中のGameObject GUID

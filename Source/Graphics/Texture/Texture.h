@@ -32,6 +32,14 @@ namespace Engine
 		GE_DISABLE_COPY_AND_MOVE(Texture);
 
 		/**
+		 * @brief Decodes a texture file and checks the supported CPU-side image format.
+		 * @param path Texture file to validate.
+		 * @return True when decoding and format validation succeed.
+		 * @thread_safety Thread-safe for independent calls.
+		 */
+		static bool validateFile(const std::filesystem::path& path);
+
+		/**
 		 * @brief テクスチャを初期化する（テクスチャデータを GPU に転送）
 		 * @param device DirectX 12 デバイス
 		 * @param descriptorHeap SRV 割り当て先の Descriptor Heap
@@ -148,7 +156,7 @@ namespace Engine
 		 * @param path ファイルパス
 		 * @return 成功時は DirectXTex::ScratchImage、失敗時は empty
 		 */
-		DirectX::ScratchImage loadImageFromFile(const std::filesystem::path& path);
+		static DirectX::ScratchImage loadImageFromFile(const std::filesystem::path& path);
 
 		/**
 		 * @brief GPU リソースを作成して Upload する

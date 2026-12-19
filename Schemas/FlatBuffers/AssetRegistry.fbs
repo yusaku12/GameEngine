@@ -1,0 +1,16 @@
+include "Common.fbs";
+
+namespace Engine.Serialization;
+
+table RegisteredAsset {
+    guid:AssetGuid;
+    path:string (required);
+}
+
+table AssetRegistryFile {
+    version:uint;
+    assets:[RegisteredAsset] (required);
+}
+
+root_type AssetRegistryFile;
+file_identifier "AREG";

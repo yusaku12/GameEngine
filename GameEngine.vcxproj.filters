@@ -58,6 +58,9 @@
     <Filter Include="Source\Assets\Material">
       <UniqueIdentifier>{FC3F7A64-813F-487A-AE46-DEF0B7A5DB29}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source\Editor\Assets">
+      <UniqueIdentifier>{A633F321-C980-4DD6-A1DF-1A1BB22DAA29}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source\Assets\Material\Serialization">
       <UniqueIdentifier>{1119730D-1301-47DC-B917-3491168B5FBF}</UniqueIdentifier>
     </Filter>
@@ -494,6 +497,24 @@
     </ClCompile>
     <ClCompile Include="Source\Components\UI\RuntimeUIComponents.cpp">
       <Filter>Source\Components\UI</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Assets\AssetRegistry.cpp">
+      <Filter>Source\Assets</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Assets\ManagedAssetImport.cpp">
+      <Filter>Source\Assets</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Assets\AssetSourceTracker.cpp">
+      <Filter>Source\Assets</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Editor\Assets\AssetActions.cpp">
+      <Filter>Source\Editor\Assets</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Editor\Assets\AssetDependencies.cpp">
+      <Filter>Source\Editor\Assets</Filter>
+    </ClCompile>
+    <ClCompile Include="Source\Editor\Assets\AssetPrefabDependencies.cpp">
+      <Filter>Source\Editor\Assets</Filter>
     </ClCompile>
     <ClCompile Include="Source\Core\Containers\String.cpp">
       <Filter>Source\Core\Containers</Filter>
@@ -985,6 +1006,33 @@
     </ClInclude>
     <ClInclude Include="Source\Assets\Material\MaterialAsset.h">
       <Filter>Source\Assets\Material</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Assets\AssetImport.h">
+      <Filter>Source\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Assets\ManagedAssetImport.h">
+      <Filter>Source\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Assets\AssetRegistry.h">
+      <Filter>Source\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Assets\AssetSourceTracker.h">
+      <Filter>Source\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Assets\AssetActions.h">
+      <Filter>Source\Editor\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Assets\AssetDependencies.h">
+      <Filter>Source\Editor\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Assets\AssetDependencyReader.h">
+      <Filter>Source\Editor\Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Generated\FlatBuffers\AssetRegistry_generated.h">
+      <Filter>Generated\FlatBuffers</Filter>
+    </ClInclude>
+    <ClInclude Include="Generated\FlatBuffers\AssetSource_generated.h">
+      <Filter>Generated\FlatBuffers</Filter>
     </ClInclude>
     <ClInclude Include="Source\Assets\Material\MaterialInstance.h">
       <Filter>Source\Assets\Material</Filter>
@@ -1746,6 +1794,12 @@
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\RuntimeUI.fbs">
+      <Filter>Schemas\FlatBuffers</Filter>
+    </None>
+    <None Include="Schemas\FlatBuffers\AssetRegistry.fbs">
+      <Filter>Schemas\FlatBuffers</Filter>
+    </None>
+    <None Include="Schemas\FlatBuffers\AssetSource.fbs">
       <Filter>Schemas\FlatBuffers</Filter>
     </None>
     <None Include="Schemas\FlatBuffers\Scene.fbs">

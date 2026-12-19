@@ -5,6 +5,8 @@
 #include "Components\Animation\FootIKComponent.h"
 #include "Components\Animation\LookAtComponent.h"
 #include "Assets\Animation\AnimationAssetManager.h"
+#include "Assets\Animation\Serialization\AnimationClipSerializer.h"
+#include "Assets\AssetRegistry.h"
 #include "Assets\Model\ModelManager.h"
 #include "Components\Rendering\ModelRendererComponent.h"
 #include "Components\Physics\Character\CharacterControllerComponent.h"
@@ -13,8 +15,10 @@
 #include "Core\GameObject\GameObject.h"
 #include "Core\Scene\SceneManager.h"
 #include "Core\System\Dialog.h"
+#include "Core\System\GameSession.h"
 #include "Core\Threading\MainThreadDispatcher.h"
 #include "Core\Serialization\SerializationVersions.h"
+#include "Editor\Assets\AssetActions.h"
 #include <imgui.h>
 #include "Core\CoreDefines.h"
 #include "Core\Logging\Logger.h"
@@ -604,7 +608,7 @@ namespace Engine
 		m_pendingNormalizedTime = std::clamp(source->normalized_time(), 0.0f, 1.0f);
 		m_skeleton = !m_skeletonPath.empty() ? assets.loadSkeleton(m_skeletonPath)
 			: assets.findSkeletonByGuid(m_skeletonGuid);
-		m_clip = !m_clipPath.empty() ? assets.loadClip(m_clipPath) : assets.findClipByGuid(m_clipGuid);
+		m_clip = assets.loadClip(m_clipGuid, m_clipPath);
 		m_availableClips.clear();
 		const std::shared_ptr<const SkeletonAsset> skeleton = assets.getSkeleton(m_skeleton);
 		const std::shared_ptr<const AnimationClipAsset> clip = assets.getClip(m_clip);
@@ -624,8 +628,7 @@ namespace Engine
 			registerClip(m_clip);
 		for (const ClipConfiguration& configuration : m_clipConfigurations)
 		{
-			const AnimationClipHandle handle = configuration.path.empty()
-				? assets.findClipByGuid(configuration.guid) : assets.loadClip(configuration.path);
+			const AnimationClipHandle handle = assets.loadClip(configuration.guid, configuration.path);
 			const auto asset = assets.getClip(handle);
 			if (!configuration.path.empty() && (asset == nullptr || asset->guid != configuration.guid))
 			{
@@ -923,9 +926,13 @@ namespace Engine
 		{
 			const auto found = std::find(assignedModel->animationClipGuids.begin(),
 				assignedModel->animationClipGuids.end(), assignedClip->guid);
-			clipStoredInModel = found != assignedModel->animationClipGuids.end()
-				&& static_cast<std::size_t>(found - assignedModel->animationClipGuids.begin())
-				< assignedModel->animations.size();
+			if (found != assignedModel->animationClipGuids.end())
+			{
+				const auto index = static_cast<std::size_t>(found - assignedModel->animationClipGuids.begin());
+				clipStoredInModel = index < assignedModel->animations.size()
+					&& (index >= assignedModel->animationClipPaths.size()
+						|| assignedModel->animationClipPaths[index].empty());
+			}
 		}
 		if (clipStoredInModel)
 		{
@@ -933,7 +940,10 @@ namespace Engine
 		}
 		else
 		{
-			ImGui::BeginDisabled(!m_clip.isValid() || gameObject == nullptr);
+			const AssetGUID clipGuid = assignedClip != nullptr ? assignedClip->guid : AssetGUID{};
+			std::filesystem::path registeredPath;
+			const bool registered = clipGuid.isValid() && AssetRegistry::instance().find(clipGuid, registeredPath);
+			ImGui::BeginDisabled(!m_clip.isValid() || gameObject == nullptr || registered);
 			if (ImGui::Button("Save Clip As..."))
 			{
 				const ObjectGUID objectGuid = gameObject->getGUID();
@@ -979,6 +989,40 @@ namespace Engine
 					});
 			}
 			ImGui::EndDisabled();
+			if (assignedClip != nullptr)
+			{
+				ImGui::BeginDisabled(registered || GameSession::instance().isPlaying());
+				if (ImGui::Button("Register Clip"))
+				{
+					const AnimationClipHandle clip = m_clip;
+					MainThreadDispatcher::instance().post([clip, clipGuid]
+						{
+							if (GameSession::instance().isPlaying())
+							{
+								LOG_ERROR("[Animator] Cannot register a Clip while playing.");
+								return;
+							}
+							AnimationAssetManager& assets = AnimationAssetManager::instance();
+							const auto current = assets.getClip(clip);
+							const auto path = assets.getClipPath(clip);
+							AnimationClipAsset saved;
+							if (!current || current->guid != clipGuid || path.empty()
+								|| !Serialization::AnimationClipSerializer{}.load(path, saved)
+								|| saved.guid != clipGuid || saved.skeletonGuid != current->skeletonGuid
+								|| saved.skeletonSignature != current->skeletonSignature
+								|| !AssetRegistry::instance().registerExistingGuid(path, clipGuid))
+								LOG_ERROR("[Animator] Clip registration failed; save it inside Assets and inspect the log.");
+						});
+				}
+				ImGui::EndDisabled();
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+					ImGui::SetTooltip("Register a saved Clip inside Assets before moving it.");
+				if (registered)
+				{
+					ImGui::SameLine();
+					Editor::AssetActions::drawMoveButton(clipGuid);
+				}
+			}
 		}
 		ImGui::Text("Playing: %s", isPlaying() ? "Yes" : "No");
 		ImGui::Text("Normalized Time: %.3f", getNormalizedTime());

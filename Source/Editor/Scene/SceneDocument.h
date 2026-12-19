@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "Core\Object\ObjectGUID.h"
 
 namespace Engine
 {
@@ -53,6 +54,9 @@ namespace Engine::Editor
 		 */
 		const std::filesystem::path& path() const noexcept { return m_path; }
 
+		/** @brief Returns whether this document belongs to the given scene. */
+		bool represents(const Scene& scene) const noexcept;
+
 		/**
 		 * @brief 直近のファイル操作結果を表示する文字列を取得する。
 		 */
@@ -61,6 +65,7 @@ namespace Engine::Editor
 	private:
 
 		std::filesystem::path m_path; //!< 現在のSceneの保存先。
+		ObjectGUID m_sceneGuid;
 		std::string m_status;         //!< 直近のファイル操作結果。
 	};
 } // namespace Engine::Editor

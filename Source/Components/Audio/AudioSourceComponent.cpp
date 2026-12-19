@@ -1,4 +1,6 @@
 #include "Pch.h"
+#include "Assets\AssetImport.h"
+#include "Assets\AssetRegistry.h"
 #include "Components\Audio\AudioSourceComponent.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
@@ -6,6 +8,7 @@
 #include "Core\System\Dialog.h"
 #include "Core\System\GameSession.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Assets\AssetActions.h"
 #include "Generated\FlatBuffers\AudioComponent_generated.h"
 #include <imgui.h>
 #include "Core\Logging\Logger.h"
@@ -19,11 +22,27 @@ namespace Engine
 	{
 		const auto sourceType = ComponentRegistry::instance().registerType<AudioSourceComponent>("Audio Source", false, false, true);
 		const auto listenerType = ComponentRegistry::instance().registerType<AudioListenerComponent>("Audio Listener", false, false, false);
+		bool validSourceSettings(const AudioSourceSettings& value)
+		{
+			const auto& path = value.path.native();
+			if (path.size() > 32767 || path.find(L'\0') != std::wstring::npos
+				|| (!path.empty() && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+					path.data(), static_cast<int>(path.size()), nullptr, 0, nullptr, nullptr) == 0)
+				|| !std::isfinite(value.volume) || value.volume < 0 || value.volume > 4
+				|| !std::isfinite(value.pitch) || value.pitch < 0.25f || value.pitch > 4
+				|| !std::isfinite(value.minDistance) || !std::isfinite(value.maxDistance)
+				|| value.minDistance <= 0 || value.maxDistance <= value.minDistance || value.maxDistance > 100000)
+			{
+				LOG_ERROR("[Audio] Invalid playback configuration.");
+				return false;
+			}
+			return true;
+		}
 		const Serialization::AudioComponentPayload* readAudio(const std::uint32_t version,
 			const std::span<const std::uint8_t> payload)
 		{
 			flatbuffers::Verifier verifier(payload.data(), payload.size());
-			if (version != Serialization::CURRENT_AUDIO_COMPONENT_VERSION || payload.size() < 8
+			if (version < 1 || version > Serialization::CURRENT_AUDIO_COMPONENT_VERSION || payload.size() < 8
 				|| !Serialization::VerifyAudioComponentPayloadBuffer(verifier))
 			{
 				LOG_ERROR("[Audio] Invalid component payload.");
@@ -31,26 +50,70 @@ namespace Engine
 			}
 			return Serialization::GetAudioComponentPayload(payload.data());
 		}
+
+		void importAudio(const ObjectGUID objectGuid, const std::filesystem::path& source)
+		{
+			SceneManager& scenes = SceneManager::instance();
+			GameObject* target = nullptr;
+			if (Scene* scene = scenes.getActiveScene())
+				target = scene->find(objectGuid);
+			if (target == nullptr)
+				target = scenes.getPersistentScene()->find(objectGuid);
+			auto* component = target != nullptr ? target->getComponent<AudioSourceComponent>() : nullptr;
+			if (component == nullptr)
+			{
+				LOG_WARNING("[Audio] WAV selection discarded because the target component no longer exists.");
+				return;
+			}
+			auto settings = component->settings();
+			std::error_code error;
+			const auto size = std::filesystem::file_size(source, error);
+			if (error || size < 12 || size > AudioSystem::MAX_WAV_BYTES)
+			{
+				LOG_ERROR("[Audio] WAV is unreadable or exceeds the 512 MiB limit.");
+				return;
+			}
+			bool copied = false;
+			if (!AssetImport::importFile(L".", source, L"Audio", settings.path, copied, error))
+			{
+				LOG_ERROR("[Audio] WAV import failed: {}", error.message());
+				return;
+			}
+			const AudioClipHandle clip = AudioSystem::instance().load(settings.path);
+			if (clip.isValid())
+				settings.assetGuid = AssetRegistry::instance().registerPath(settings.path);
+			if (!clip.isValid() || !settings.assetGuid.isValid())
+			{
+				if (copied)
+				{
+					std::filesystem::remove(settings.path, error);
+					if (error) LOG_ERROR("[Audio] Cannot remove unregistered WAV: {}", error.message());
+				}
+				LOG_ERROR("[Audio] WAV could not be imported; the current setting was retained.");
+				return;
+			}
+			if (copied && !AssetRegistry::instance().recordSource(settings.assetGuid, source))
+				LOG_ERROR("[Audio] WAV was imported, but its local reimport source could not be recorded.");
+			if (component->setClip(clip))
+				component->setSettings(settings);
+		}
 	}
 
 	AudioSourceComponent::~AudioSourceComponent() { stop(); }
 	bool AudioSourceComponent::setSettings(const AudioSourceSettings& value)
 	{
-		const auto& path = value.path.native();
-		if (path.size() > 32767 || path.find(L'\0') != std::wstring::npos
-			|| (!path.empty() && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-				path.data(), static_cast<int>(path.size()), nullptr, 0, nullptr, nullptr) == 0)
-			|| !std::isfinite(value.volume) || value.volume < 0 || value.volume > 4
-			|| !std::isfinite(value.pitch) || value.pitch < 0.25f || value.pitch > 4
-			|| !std::isfinite(value.minDistance) || !std::isfinite(value.maxDistance)
-			|| value.minDistance <= 0 || value.maxDistance <= value.minDistance || value.maxDistance > 100000)
-		{
-			LOG_ERROR("[Audio] Invalid playback configuration.");
-			return false;
-		}
-		if (value.path != m_settings.path || value.loop != m_settings.loop || value.spatial != m_settings.spatial)
+		auto adjusted = value;
+		if (adjusted.path != m_settings.path && adjusted.assetGuid == m_settings.assetGuid)
+			adjusted.assetGuid = {};
+		return assignSettings(adjusted);
+	}
+	bool AudioSourceComponent::assignSettings(const AudioSourceSettings& value)
+	{
+		if (!validSourceSettings(value)) return false;
+		if (value.path != m_settings.path || value.assetGuid != m_settings.assetGuid
+			|| value.loop != m_settings.loop || value.spatial != m_settings.spatial)
 			stop();
-		if (value.path != m_settings.path)
+		if (value.path != m_settings.path || value.assetGuid != m_settings.assetGuid)
 			m_clip = {};
 		m_settings = value;
 		return true;
@@ -65,6 +128,7 @@ namespace Engine
 		}
 		stop();
 		m_settings.path = path;
+		m_settings.assetGuid = {};
 		m_clip = clip;
 		return true;
 	}
@@ -76,14 +140,21 @@ namespace Engine
 			LOG_ERROR("[Audio] Playback requires an enabled source in a running game session.");
 			return false;
 		}
-		if (!AudioSystem::instance().isClipValid(m_clip))
+		if (m_settings.assetGuid.isValid())
+		{
+			std::filesystem::path path;
+			if (!AssetRegistry::instance().resolve(m_settings.assetGuid, path))
+				return false;
+			m_clip = AudioSystem::instance().load(path);
+		}
+		else if (!AudioSystem::instance().isClipValid(m_clip))
 			m_clip = AudioSystem::instance().load(m_settings.path);
 		return m_clip.isValid() && AudioSystem::instance().play(*this);
 	}
 	void AudioSourceComponent::pause(const bool paused) noexcept { AudioSystem::instance().pause(*this, paused); }
 	void AudioSourceComponent::stop() noexcept { AudioSystem::instance().stop(*this); }
 	bool AudioSourceComponent::isPlaying() const noexcept { return AudioSystem::instance().isPlaying(*this); }
-	void AudioSourceComponent::onEnable() { if (m_settings.playOnAwake && !m_settings.path.empty()) play(); }
+	void AudioSourceComponent::onEnable() { if (m_settings.playOnAwake && (!m_settings.path.empty() || m_settings.assetGuid.isValid())) play(); }
 	void AudioSourceComponent::onDisable() { stop(); }
 	void AudioSourceComponent::onDestroy() { stop(); }
 
@@ -91,14 +162,22 @@ namespace Engine
 	{
 		flatbuffers::FlatBufferBuilder builder;
 		const auto path = String::fromWide(m_settings.path.c_str());
+		const Serialization::AssetGuid guid(m_settings.assetGuid.high, m_settings.assetGuid.low);
 		const auto root = Serialization::CreateAudioComponentPayload(builder, builder.CreateString(path.view()),
 			m_settings.volume, m_settings.pitch, m_settings.loop, m_settings.playOnAwake, m_settings.spatial,
-			m_settings.minDistance, m_settings.maxDistance, false);
+			m_settings.minDistance, m_settings.maxDistance, false, m_settings.assetGuid.isValid() ? &guid : nullptr);
 		Serialization::FinishAudioComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
 	}
 	bool AudioSourceComponent::deserializePayload(const std::uint32_t version, const std::span<const std::uint8_t> payload)
+	{
+		AudioSourceSettings value;
+		return decodeSettings(version, payload, value) && assignSettings(value);
+	}
+
+	bool AudioSourceComponent::decodeSettings(const std::uint32_t version,
+		const std::span<const std::uint8_t> payload, AudioSourceSettings& destination)
 	{
 		const auto* data = readAudio(version, payload);
 		if (!data) return false;
@@ -127,7 +206,18 @@ namespace Engine
 		value.spatial = data->spatial();
 		value.minDistance = data->min_distance();
 		value.maxDistance = data->max_distance();
-		return setSettings(value);
+		if (version >= 2 && data->asset_guid())
+		{
+			value.assetGuid = { data->asset_guid()->high(), data->asset_guid()->low() };
+			if (!value.assetGuid.isValid())
+			{
+				LOG_ERROR("[Audio] Invalid managed WAV GUID.");
+				return false;
+			}
+		}
+		if (!validSourceSettings(value)) return false;
+		destination = std::move(value);
+		return true;
 	}
 	bool AudioSourceComponent::copyConfigurationTo(Component& destination) const
 	{
@@ -145,17 +235,22 @@ namespace Engine
 	void AudioSourceComponent::onImGui()
 	{
 		AudioSourceSettings value = m_settings;
-		const auto path = String::fromWide(value.path.c_str());
+		const auto displayPath = Editor::AssetActions::displayPath(value.assetGuid, value.path);
+		const auto path = String::fromWide(displayPath.c_str());
 		std::array<char, 2048> buffer{};
 		std::copy_n(path.data(), std::min(path.size(), buffer.size() - 1), buffer.data());
 		bool changed = ImGui::InputText("WAV Path", buffer.data(), buffer.size());
-		if (changed) value.path = String(buffer.data()).toWide();
+		if (changed)
+		{
+			value.path = String(buffer.data()).toWide();
+			value.assetGuid = {};
+		}
 		const GameObject* const object = getGameObject();
 		ImGui::BeginDisabled(object == nullptr);
 		if (ImGui::Button("Browse...") && object != nullptr)
 		{
 			const ObjectGUID objectGuid = object->getGUID();
-			const std::filesystem::path initialPath = value.path.empty() ? std::filesystem::path(L"Assets") : value.path;
+			const std::filesystem::path initialPath = displayPath.empty() ? std::filesystem::path(L"Assets") : displayPath;
 			const HWND ownerWindow = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
 			MainThreadDispatcher::instance().post([objectGuid, initialPath, ownerWindow]
 				{
@@ -173,32 +268,32 @@ namespace Engine
 						return;
 					}
 
-					SceneManager& scenes = SceneManager::instance();
-					GameObject* target = nullptr;
-					if (Scene* scene = scenes.getActiveScene())
-						target = scene->find(objectGuid);
-					if (target == nullptr)
-						target = scenes.getPersistentScene()->find(objectGuid);
-					AudioSourceComponent* component = target != nullptr ? target->getComponent<AudioSourceComponent>() : nullptr;
-					if (component == nullptr)
-					{
-						LOG_WARNING("[Audio] WAV selection discarded because the target component no longer exists.");
-						return;
-					}
-					const AudioClipHandle clip = AudioSystem::instance().load(paths.front());
-					if (clip.isValid())
-						component->setClip(clip);
+					importAudio(objectGuid, paths.front());
 				});
 		}
 		ImGui::EndDisabled();
 		ImGui::SameLine();
-		ImGui::BeginDisabled(value.path.empty());
+		ImGui::BeginDisabled(object == nullptr || value.path.empty() || value.assetGuid.isValid());
+		if (ImGui::Button("Import current") && object != nullptr)
+		{
+			const ObjectGUID objectGuid = object->getGUID();
+			const auto source = value.path;
+			MainThreadDispatcher::instance().post([objectGuid, source] { importAudio(objectGuid, source); });
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(value.path.empty() && !value.assetGuid.isValid());
 		if (ImGui::Button("Clear"))
 		{
 			value.path.clear();
+			value.assetGuid = {};
 			changed = true;
 		}
 		ImGui::EndDisabled();
+		ImGui::SameLine();
+		Editor::AssetActions::drawMoveButton(value.assetGuid);
+		ImGui::SameLine();
+		Editor::AssetActions::drawLinkSourceButton(value.assetGuid);
 		changed |= ImGui::SliderFloat("Volume", &value.volume, 0, 4);
 		changed |= ImGui::SliderFloat("Pitch", &value.pitch, 0.25f, 4);
 		changed |= ImGui::Checkbox("Loop", &value.loop);

@@ -76,6 +76,24 @@ namespace Engine
 		AnimationClipHandle loadClip(const std::filesystem::path& path);
 
 		/**
+		 * @brief 登録済みGUIDを優先し、未登録の場合は従来のパスからClipをロードする。
+		 * @param guid ClipのGUID。無効な場合はpathのみを使用する。
+		 * @param path 従来の参照パス。
+		 * @return ClipHandle。GUID不一致や読み込み失敗時は無効。
+		 */
+		AnimationClipHandle loadClip(const AssetGUID& guid, const std::filesystem::path& path);
+
+		/**
+		 * @brief 登録済みClipの現在のパスを取得し、未登録なら従来のパスを使用する。
+		 * @param guid ClipのGUID。
+		 * @param fallback 未登録時に使用するパス。
+		 * @param path 解決されたパス。参照先がメモリ内のみの場合は空。
+		 * @return 台帳の検証に成功した場合はtrue。
+		 */
+		bool resolveClipPath(const AssetGUID& guid, const std::filesystem::path& fallback,
+			std::filesystem::path& path) const;
+
+		/**
 		 * @brief 既存Skeletonに適合する外部ファイルのアニメーションをClipとして登録する。
 		 * @param path アニメーションを含むFBX等のファイルパス
 		 * @param skeleton 適用先SkeletonのHandle

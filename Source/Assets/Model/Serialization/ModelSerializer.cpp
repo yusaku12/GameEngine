@@ -70,6 +70,9 @@ namespace Engine::Serialization
 			const AssetGuid metallicRoughnessTexture = toFlat(material.textures.metallicRoughness);
 			const AssetGuid ambientOcclusionTexture = toFlat(material.textures.ambientOcclusion);
 			const AssetGuid emissiveTexture = toFlat(material.textures.emissive);
+			std::array<std::string, 5> texturePaths;
+			if (!encodeTexturePaths(material.textures, texturePaths))
+				return {};
 			const Vec4 baseColor = toFlat(material.baseColor);
 			const Vec3 emissiveColor = toFlat(material.emissiveColor);
 			const auto renderState = CreateMaterialRenderState(builder,
@@ -80,11 +83,9 @@ namespace Engine::Serialization
 				material.renderState.depthWrite, material.renderState.renderQueueOffset);
 			const auto textures = CreateMaterialTextureReferences(builder, &baseColorTexture, &normalTexture,
 				&metallicRoughnessTexture, &ambientOcclusionTexture, &emissiveTexture,
-				builder.CreateString(material.textures.baseColorPath.generic_string()),
-				builder.CreateString(material.textures.normalPath.generic_string()),
-				builder.CreateString(material.textures.metallicRoughnessPath.generic_string()),
-				builder.CreateString(material.textures.ambientOcclusionPath.generic_string()),
-				builder.CreateString(material.textures.emissivePath.generic_string()));
+				builder.CreateString(texturePaths[0]), builder.CreateString(texturePaths[1]),
+				builder.CreateString(texturePaths[2]), builder.CreateString(texturePaths[3]),
+				builder.CreateString(texturePaths[4]));
 			return CreateMaterialAssetData(builder, &guid, builder.CreateString(material.name), &shaderGuid,
 				renderState, &baseColor, material.metallic, material.roughness, &emissiveColor,
 				material.emissiveIntensity, material.normalScale, material.occlusionStrength,
@@ -93,7 +94,7 @@ namespace Engine::Serialization
 		}
 
 		bool readEmbeddedMaterial(const MaterialAssetData* source, Engine::MaterialAsset& material,
-			const std::filesystem::path& owner)
+			const std::filesystem::path& owner, const bool utf8TexturePaths)
 		{
 			if (source == nullptr || source->guid() == nullptr)
 				return false;
@@ -146,13 +147,14 @@ namespace Engine::Serialization
 			material.textures.metallicRoughness = toEngine(textures->metallic_roughness());
 			material.textures.ambientOcclusion = toEngine(textures->ambient_occlusion());
 			material.textures.emissive = toEngine(textures->emissive());
-			material.textures.baseColorPath = textures->base_color_path() != nullptr ? textures->base_color_path()->str() : "";
-			material.textures.normalPath = textures->normal_path() != nullptr ? textures->normal_path()->str() : "";
-			material.textures.metallicRoughnessPath = textures->metallic_roughness_path() != nullptr
-				? textures->metallic_roughness_path()->str() : "";
-			material.textures.ambientOcclusionPath = textures->ambient_occlusion_path() != nullptr
-				? textures->ambient_occlusion_path()->str() : "";
-			material.textures.emissivePath = textures->emissive_path() != nullptr ? textures->emissive_path()->str() : "";
+			const std::array<std::string_view, 5> texturePaths = {
+				textures->base_color_path() ? textures->base_color_path()->string_view() : std::string_view{},
+				textures->normal_path() ? textures->normal_path()->string_view() : std::string_view{},
+				textures->metallic_roughness_path() ? textures->metallic_roughness_path()->string_view() : std::string_view{},
+				textures->ambient_occlusion_path() ? textures->ambient_occlusion_path()->string_view() : std::string_view{},
+				textures->emissive_path() ? textures->emissive_path()->string_view() : std::string_view{},
+			};
+			if (!decodeTexturePaths(texturePaths, material.textures, utf8TexturePaths)) return false;
 			material.shaderKeywords = source->keyword_mask();
 			if (source->terrain())
 			{
@@ -973,7 +975,8 @@ namespace Engine::Serialization
 			for (const MaterialAssetData* embeddedMaterial : *embeddedMaterials)
 			{
 				model.embeddedMaterials.emplace_back();
-				if (!readEmbeddedMaterial(embeddedMaterial, model.embeddedMaterials.back(), path))
+				if (!readEmbeddedMaterial(embeddedMaterial, model.embeddedMaterials.back(), path,
+					source->header()->asset_version() >= 6))
 					return false;
 			}
 		}

@@ -1,0 +1,10 @@
+namespace Engine.Serialization;
+
+table AssetSourceFile {
+    version:uint;
+    source:string (required);
+    digest:[ubyte] (required);
+}
+
+root_type AssetSourceFile;
+file_identifier "ASRC";

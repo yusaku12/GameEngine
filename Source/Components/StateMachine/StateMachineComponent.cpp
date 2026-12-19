@@ -489,7 +489,8 @@ namespace Engine
 			{
 				GameObject* const object = getGameObject();
 				AnimatorComponent* const animator = object != nullptr ? object->getComponent<AnimatorComponent>() : nullptr;
-				const AnimationClipHandle clip = AnimationAssetManager::instance().loadClip(action.animationClipPath);
+				const AnimationClipHandle clip = AnimationAssetManager::instance().loadClip(
+					action.animationClipGuid, action.animationClipPath);
 				const auto clipAsset = AnimationAssetManager::instance().getClip(clip);
 				if (animator == nullptr || !clipAsset || clipAsset->guid != action.animationClipGuid
 					|| !animator->setAnimation(animator->getSkeleton(), clip) || !animator->play())

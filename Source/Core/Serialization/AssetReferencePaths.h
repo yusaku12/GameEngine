@@ -2,10 +2,66 @@
 
 #include <filesystem>
 #include <cwchar>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include "Core\Containers\String.h"
 #include "Core\Logging\Logging.h"
 
 namespace Engine::Serialization
 {
+	/**
+	 * @brief Encode a filesystem path as UTF-8 for serialization.
+	 * @param path Path to encode.
+	 * @param encoded Receives the UTF-8 bytes.
+	 * @return False when the path contains a null character or cannot be encoded.
+	 */
+	inline bool encodeSerializedPath(const std::filesystem::path& path, std::string& encoded)
+	{
+		const std::wstring text = path.generic_wstring();
+		if (text.find(L'\0') != std::wstring::npos)
+		{
+			LOG_ERROR("Asset path contains a null character.");
+			return false;
+		}
+		const String utf8 = String::fromWide(text.c_str());
+		if (!text.empty() && utf8.size() == 0) return false;
+		encoded = std::string(utf8.view());
+		return true;
+	}
+
+	/**
+	 * @brief Decode a serialized asset path using UTF-8 or the legacy native narrow encoding.
+	 * @param text Serialized bytes.
+	 * @param utf8 True for UTF-8; false for the legacy encoding.
+	 * @param path Receives the decoded path.
+	 * @return False when the input is invalid or cannot be decoded.
+	 */
+	inline bool decodeSerializedPath(const std::string_view text, const bool utf8, std::filesystem::path& path)
+	{
+		if (text.find('\0') != std::string_view::npos
+			|| text.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+		{
+			LOG_ERROR("Asset path contains a null character or is too long.");
+			return false;
+		}
+		if (!utf8)
+		{
+			try { path = std::filesystem::path(std::string(text)); }
+			catch (const std::system_error& error)
+			{
+				LOG_ERROR("Legacy asset path conversion failed: {}", error.what());
+				return false;
+			}
+			return true;
+		}
+		const std::wstring decoded = String(text).toWide();
+		if (!text.empty() && decoded.empty()) return false;
+		path = decoded;
+		return true;
+	}
+
 	/**
 	 * @brief Resolve a reference relative to its owning asset, or the working directory if no owner is given.
 	 * @param reference Absolute or owner-relative reference. Empty references remain empty.

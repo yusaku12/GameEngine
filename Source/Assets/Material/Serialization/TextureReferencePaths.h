@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <string>
+#include <string_view>
 #include "Assets\Material\MaterialAsset.h"
 #include "Core\Serialization\AssetReferencePaths.h"
 
@@ -13,6 +15,37 @@ namespace Engine::Serialization
 		&Engine::MaterialTextureReferences::ambientOcclusionPath,
 		&Engine::MaterialTextureReferences::emissivePath,
 	};
+
+	/**
+	 * @brief Encodes material texture paths as UTF-8 for serialization.
+	 * @param references Texture paths to encode.
+	 * @param paths Receives the encoded paths in slot order.
+	 * @return False if a path cannot be encoded.
+	 */
+	inline bool encodeTexturePaths(const Engine::MaterialTextureReferences& references,
+		std::array<std::string, 5>& paths)
+	{
+		for (std::size_t i = 0; i < paths.size(); ++i)
+			if (!encodeSerializedPath(references.*MATERIAL_TEXTURE_PATH_MEMBERS[i], paths[i]))
+				return false;
+		return true;
+	}
+
+	/**
+	 * @brief Decodes serialized material texture paths.
+	 * @param paths Paths in slot order.
+	 * @param utf8 True for the UTF-8 format; false for the legacy native narrow encoding.
+	 * @param references Receives decoded texture paths.
+	 * @return False if a path is invalid UTF-8 or contains a null character.
+	 */
+	inline bool decodeTexturePaths(const std::array<std::string_view, 5>& paths,
+		Engine::MaterialTextureReferences& references, const bool utf8)
+	{
+		for (std::size_t i = 0; i < paths.size(); ++i)
+			if (!decodeSerializedPath(paths[i], utf8, references.*MATERIAL_TEXTURE_PATH_MEMBERS[i]))
+				return false;
+		return true;
+	}
 
 	/**
 	 * @brief Resolve all material texture hints relative to their owning asset file.

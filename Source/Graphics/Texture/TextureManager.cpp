@@ -1,4 +1,6 @@
 ﻿#include "Pch.h"
+#include "Assets\AssetImport.h"
+#include "Assets\AssetRegistry.h"
 #include "Graphics\Texture\TextureManager.h"
 #include "Graphics\Texture\Texture.h"
 #include "Graphics\DirectX12\Device\Device.h"
@@ -255,6 +257,62 @@ namespace Engine
 			LOG_ERROR("[TextureManager] Texture asset path registry reached its maximum capacity.");
 			return {};
 		}
+	}
+
+	AssetGUID TextureManager::importAssetPath(const std::filesystem::path& source, std::filesystem::path& importedPath)
+	{
+		std::filesystem::path path;
+		std::error_code error;
+		bool copied = false;
+		if (!AssetImport::importFile(L".", source, L"Textures", path, copied, error))
+		{
+			importedPath.clear();
+			LOG_ERROR("[TextureManager] Texture import failed: {}", error.message());
+			return {};
+		}
+		if (!Texture::validateFile(path))
+		{
+			importedPath.clear();
+			if (copied)
+				LOG_ERROR("[TextureManager] Invalid copied texture was retained for inspection: {}",
+					String::fromWide(path.c_str()).c_str());
+			return {};
+		}
+		const auto normalizedPath = std::filesystem::weakly_canonical(path, error);
+		if (error)
+		{
+			importedPath.clear();
+			LOG_ERROR("[TextureManager] Cannot resolve imported texture path: {}", error.message());
+			return {};
+		}
+		AssetGUID guid;
+		{
+			const std::scoped_lock lock(m_assetPathMutex);
+			const auto found = m_pathToGuid.find(normalizedPath);
+			if (found != m_pathToGuid.end())
+				guid = found->second;
+		}
+		if (guid.isValid())
+		{
+			if (!AssetRegistry::instance().registerExistingGuid(path, guid))
+				guid = {};
+		}
+		else
+			guid = AssetRegistry::instance().registerPath(path);
+		if (!guid.isValid() || !registerAssetPath(guid, path))
+		{
+			importedPath.clear();
+			if (copied)
+				LOG_ERROR("[TextureManager] Texture registration failed or conflicted; the copied file was retained: {}",
+					String::fromWide(path.c_str()).c_str());
+			else
+				LOG_ERROR("[TextureManager] Texture registration failed or conflicted: {}", String::fromWide(path.c_str()).c_str());
+			return {};
+		}
+		if (copied && !AssetRegistry::instance().recordSource(guid, source))
+			LOG_ERROR("[TextureManager] Texture imported, but its source was not recorded.");
+		importedPath = std::move(path);
+		return guid;
 	}
 
 	std::filesystem::path TextureManager::getAssetPath(const AssetGUID& guid) const

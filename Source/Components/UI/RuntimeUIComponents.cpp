@@ -1,10 +1,13 @@
 #include "Pch.h"
+#include "Assets\AssetImport.h"
+#include "Assets\AssetRegistry.h"
 #include "Components\UI\RuntimeUIComponents.h"
 #include "Core\GameObject\ComponentRegistry.h"
 #include "Core\GameObject\GameObject.h"
 #include "Core\Scene\SceneManager.h"
 #include "Core\System\Dialog.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Assets\AssetActions.h"
 #include "Generated\FlatBuffers\RuntimeUI_generated.h"
 #include <imgui.h>
 #include "Core\Logging\Logger.h"
@@ -32,6 +35,13 @@ namespace Engine
 			return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z) && std::isfinite(c.w)
 				&& c.x >= 0 && c.x <= 1 && c.y >= 0 && c.y <= 1 && c.z >= 0 && c.z <= 1 && c.w >= 0 && c.w <= 1;
 		}
+		bool validImageSettings(const UIImageSettings& value)
+		{
+			const auto& path = value.path.native();
+			return validColor(value.color) && path.size() <= 32767 && path.find(L'\0') == std::wstring::npos
+				&& (path.empty() || WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+					path.data(), static_cast<int>(path.size()), nullptr, 0, nullptr, nullptr) != 0);
+		}
 		bool utf8(const std::string& value)
 		{
 			return value.size() <= 65535 && value.find('\0') == std::string::npos
@@ -51,7 +61,7 @@ namespace Engine
 		const Serialization::RuntimeUIPayload* read(const std::uint32_t version, std::span<const std::uint8_t> payload)
 		{
 			flatbuffers::Verifier verifier(payload.data(), payload.size());
-			if (version != Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION || payload.size() < 8
+			if (version < 1 || version > Serialization::CURRENT_RUNTIME_UI_COMPONENT_VERSION || payload.size() < 8
 				|| !Serialization::VerifyRuntimeUIPayloadBuffer(verifier))
 			{
 				LOG_ERROR("[UI] Invalid component payload.");
@@ -67,6 +77,44 @@ namespace Engine
 			if (!ImGui::InputText(label, buffer.data(), buffer.size())) return false;
 			value = buffer.data();
 			return true;
+		}
+
+		void importImage(const ObjectGUID objectGuid, const std::filesystem::path& source)
+		{
+			SceneManager& scenes = SceneManager::instance();
+			GameObject* target = nullptr;
+			if (Scene* scene = scenes.getActiveScene())
+				target = scene->find(objectGuid);
+			if (target == nullptr)
+				target = scenes.getPersistentScene()->find(objectGuid);
+			auto* component = target != nullptr ? target->getComponent<UIImageComponent>() : nullptr;
+			if (component == nullptr)
+			{
+				LOG_WARNING("[UI] Image selection discarded because the target component no longer exists.");
+				return;
+			}
+			auto settings = component->settings();
+			std::error_code error;
+			bool copied = false;
+			if (!AssetImport::importFile(L".", source, L"UI", settings.path, copied, error))
+			{
+				LOG_ERROR("[UI] Image import failed: {}", error.message());
+				return;
+			}
+			settings.assetGuid = AssetRegistry::instance().registerPath(settings.path);
+			if (!settings.assetGuid.isValid())
+			{
+				if (copied)
+				{
+					std::filesystem::remove(settings.path, error);
+					if (error) LOG_ERROR("[UI] Cannot remove unregistered image: {}", error.message());
+				}
+				LOG_ERROR("[UI] Image could not be registered; the current setting was retained.");
+				return;
+			}
+			if (copied && !AssetRegistry::instance().recordSource(settings.assetGuid, source))
+				LOG_ERROR("[UI] Image was imported, but its local reimport source could not be recorded.");
+			component->setSettings(settings);
 		}
 	}
 	bool CanvasComponent::setSettings(const CanvasSettings& value) noexcept
@@ -86,11 +134,33 @@ namespace Engine
 	}
 	bool UIImageComponent::setSettings(const UIImageSettings& value)
 	{
-		const auto& path = value.path.native();
-		if (!validColor(value.color) || path.size() > 32767 || path.find(L'\0') != std::wstring::npos
-			|| (!path.empty() && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-				path.data(), static_cast<int>(path.size()), nullptr, 0, nullptr, nullptr) == 0)) return invalid();
+		auto adjusted = value;
+		if (adjusted.path != m_settings.path && adjusted.assetGuid == m_settings.assetGuid)
+			adjusted.assetGuid = {};
+		return assignSettings(adjusted);
+	}
+	bool UIImageComponent::assignSettings(const UIImageSettings& value)
+	{
+		if (!validImageSettings(value)) return invalid();
 		m_settings = value; return true;
+	}
+	bool UIImageComponent::resolveImagePath(std::filesystem::path& path) const
+	{
+		if (!m_settings.assetGuid.isValid())
+		{
+			path = m_settings.path;
+			return true;
+		}
+		AssetRegistry& registry = AssetRegistry::instance();
+		const auto revision = registry.revision();
+		if (m_resolvedGuid != m_settings.assetGuid || m_resolvedRevision != revision)
+		{
+			m_resolvedGuid = m_settings.assetGuid;
+			m_resolved = registry.resolve(m_resolvedGuid, m_resolvedPath);
+			m_resolvedRevision = revision;
+		}
+		path = m_resolvedPath;
+		return m_resolved;
 	}
 	bool UITextComponent::setSettings(const UITextSettings& value)
 	{
@@ -124,7 +194,9 @@ namespace Engine
 		flatbuffers::FlatBufferBuilder builder;
 		const auto color = pack(m_settings.color);
 		const auto path = String::fromWide(m_settings.path.c_str());
-		const auto value = Serialization::CreateImageSettings(builder, builder.CreateString(path.view()), &color);
+		const Serialization::AssetGuid guid(m_settings.assetGuid.high, m_settings.assetGuid.low);
+		const auto value = Serialization::CreateImageSettings(builder, builder.CreateString(path.view()), &color,
+			m_settings.assetGuid.isValid() ? &guid : nullptr);
 		finish(builder, Serialization::CreateRuntimeUIPayload(builder, {}, {}, value), payload); return true;
 	}
 	bool UITextComponent::serializePayload(std::vector<std::uint8_t>& payload) const
@@ -163,13 +235,29 @@ namespace Engine
 	}
 	bool UIImageComponent::deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload)
 	{
+		UIImageSettings settings;
+		return decodeSettings(version, payload, settings) && assignSettings(settings);
+	}
+	bool UIImageComponent::decodeSettings(std::uint32_t version, std::span<const std::uint8_t> payload,
+		UIImageSettings& destination)
+	{
 		const auto* root = read(version, payload);
 		if (!root) return false;
 		const auto* value = root->image();
 		if (!value || !value->color()) return invalid();
 		if (value->path() && !utf8(value->path()->str())) return invalid();
-		return setSettings({ value->path() ? std::filesystem::path(String(value->path()->string_view()).toWide())
-			: std::filesystem::path{}, unpack(*value->color()) });
+		UIImageSettings settings;
+		settings.path = value->path() ? std::filesystem::path(String(value->path()->string_view()).toWide())
+			: std::filesystem::path{};
+		settings.color = unpack(*value->color());
+		if (version >= 2 && value->asset_guid())
+		{
+			settings.assetGuid = { value->asset_guid()->high(), value->asset_guid()->low() };
+			if (!settings.assetGuid.isValid()) return invalid();
+		}
+		if (!validImageSettings(settings)) return invalid();
+		destination = std::move(settings);
+		return true;
 	}
 	bool UITextComponent::deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload)
 	{
@@ -207,15 +295,20 @@ namespace Engine
 	void UIImageComponent::onImGui()
 	{
 		auto value = m_settings;
-		std::string path(String::fromWide(value.path.c_str()).view());
+		const auto displayPath = Editor::AssetActions::displayPath(value.assetGuid, value.path);
+		std::string path(String::fromWide(displayPath.c_str()).view());
 		bool changed = editString("Image Path", path);
-		if (changed) value.path = String(path).toWide();
+		if (changed)
+		{
+			value.path = String(path).toWide();
+			value.assetGuid = {};
+		}
 		const GameObject* const object = getGameObject();
 		ImGui::BeginDisabled(object == nullptr);
 		if (ImGui::Button("Browse...") && object != nullptr)
 		{
 			const ObjectGUID objectGuid = object->getGUID();
-			const std::filesystem::path initialPath = value.path.empty() ? std::filesystem::path(L"Assets") : value.path;
+			const std::filesystem::path initialPath = displayPath.empty() ? std::filesystem::path(L"Assets") : displayPath;
 			const HWND ownerWindow = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
 			MainThreadDispatcher::instance().post([objectGuid, initialPath, ownerWindow]
 				{
@@ -234,32 +327,32 @@ namespace Engine
 						return;
 					}
 
-					SceneManager& scenes = SceneManager::instance();
-					GameObject* target = nullptr;
-					if (Scene* scene = scenes.getActiveScene())
-						target = scene->find(objectGuid);
-					if (target == nullptr)
-						target = scenes.getPersistentScene()->find(objectGuid);
-					UIImageComponent* component = target != nullptr ? target->getComponent<UIImageComponent>() : nullptr;
-					if (component == nullptr)
-					{
-						LOG_WARNING("[UI] Image selection discarded because the target component no longer exists.");
-						return;
-					}
-					auto settings = component->settings();
-					settings.path = paths.front().lexically_normal();
-					component->setSettings(settings);
+					importImage(objectGuid, paths.front());
 				});
 		}
 		ImGui::EndDisabled();
 		ImGui::SameLine();
-		ImGui::BeginDisabled(value.path.empty());
+		ImGui::BeginDisabled(object == nullptr || value.path.empty() || value.assetGuid.isValid());
+		if (ImGui::Button("Import current") && object != nullptr)
+		{
+			const ObjectGUID objectGuid = object->getGUID();
+			const auto source = value.path;
+			MainThreadDispatcher::instance().post([objectGuid, source] { importImage(objectGuid, source); });
+		}
+		ImGui::EndDisabled();
+		ImGui::SameLine();
+		ImGui::BeginDisabled(value.path.empty() && !value.assetGuid.isValid());
 		if (ImGui::Button("Clear"))
 		{
 			value.path.clear();
+			value.assetGuid = {};
 			changed = true;
 		}
 		ImGui::EndDisabled();
+		ImGui::SameLine();
+		Editor::AssetActions::drawMoveButton(value.assetGuid);
+		ImGui::SameLine();
+		Editor::AssetActions::drawLinkSourceButton(value.assetGuid);
 		changed |= ImGui::ColorEdit4("Tint", &value.color.x);
 		if (changed) setSettings(value);
 	}

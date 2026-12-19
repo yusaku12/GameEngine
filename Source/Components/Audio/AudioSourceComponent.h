@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#include "Assets\Material\MaterialTypes.h"
 #include "Audio\AudioSystem.h"
 #include "Core\GameObject\Component.h"
 #include "Core\Serialization\SerializationVersions.h"
@@ -18,6 +19,7 @@ namespace Engine
 		bool spatial = false;
 		float minDistance = 1;
 		float maxDistance = 50;
+		AssetGUID assetGuid;
 	};
 	/**
 	 * @brief A GameObject-owned sound emitter; Stop never modifies editing voices.
@@ -29,7 +31,7 @@ namespace Engine
 		~AudioSourceComponent() override;
 		/** @brief Returns current playback configuration. */
 		const AudioSourceSettings& settings() const noexcept { return m_settings; }
-		/** @brief Validates settings, stopping a voice if its clip/loop/spatial mode changes. */
+		/** @brief Assigns settings; editing a managed path clears its unchanged GUID. */
 		bool setSettings(const AudioSourceSettings& settings);
 		/** @brief Assigns a valid in-memory cached WAV clip. */
 		bool setClip(AudioClipHandle clip);
@@ -49,6 +51,16 @@ namespace Engine
 		bool serializePayload(std::vector<std::uint8_t>& payload) const override;
 		/** @brief Restores validated configuration without starting playback. */
 		bool deserializePayload(std::uint32_t version, std::span<const std::uint8_t> payload) override;
+		/**
+		 * @brief Decodes source settings without accessing the audio system.
+		 * @param version Serialized component version.
+		 * @param payload Serialized component bytes.
+		 * @param destination Receives validated settings.
+		 * @return True on success; destination is unchanged on failure.
+		 * @thread_safety Thread-safe for independent inputs and destination.
+		 */
+		static bool decodeSettings(std::uint32_t version, std::span<const std::uint8_t> payload,
+			AudioSourceSettings& destination);
 		/** @brief Shares only the immutable clip handle, not the playback voice. */
 		bool copyConfigurationTo(Component& destination) const override;
 	protected:
@@ -57,6 +69,7 @@ namespace Engine
 		void onDestroy() override;
 		void onImGui() override;
 	private:
+		bool assignSettings(const AudioSourceSettings& settings);
 		AudioSourceSettings m_settings;
 		AudioClipHandle m_clip;
 	};

@@ -17,6 +17,14 @@ namespace Engine::Serialization
 		bool open(const std::filesystem::path& path);
 
 		/**
+		* @brief 指定した上限を超えるファイルを確保前に拒否して読み込む。
+		* @param path 読み込み元のパス。
+		* @param maxBytes 読み込める最大バイト数。
+		* @return 読み込みが成功した場合はtrue。
+		*/
+		bool open(const std::filesystem::path& path, std::uintmax_t maxBytes);
+
+		/**
 		* @brief FlatBuffers形式のデータが有効かどうかを検証する。
 		* @return データが有効な場合はtrue、無効な場合はfalseを返す。
 		*/

@@ -89,9 +89,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Tools\Textures\ConvertText
 
 ### Portable texture references
 
-Current Material asset version 4 and Model asset version 3 store texture hints
+Material asset version 5 and Model asset version 6 store UTF-8 texture hints
 relative to the file that owns them: a standalone `.mat` or an enclosing
-`.model`/`.mdl`. Only these versions are accepted. Loading resolves references
+`.model`/`.mdl`. Material version 4 and Model versions 3–5 are also accepted,
+using the legacy native narrow encoding for texture paths. Loading resolves references
 from the owning file's directory, not the process working directory. Runtime
 paths and texture-cache keys may still be absolute; these are not serialized.
 Save As rebases references to keep the same texture target. Move the owning
@@ -99,8 +100,8 @@ assets and textures together, preserving their directory layout.
 Parent-directory references are supported; cross-volume references fail saving
 instead of silently embedding a machine-specific absolute path.
 
-Older asset versions, including their legacy absolute and working-directory
-hints, are rejected; automatic conversion is not provided. Raw
+Other asset versions are rejected; automatic conversion is not provided.
+Files saved in the new versions cannot be read by older engine versions. Raw
 `TextureManager::load(path)` calls still interpret relative input against the
 working directory; persistent material references are resolved before reaching
 the texture manager.

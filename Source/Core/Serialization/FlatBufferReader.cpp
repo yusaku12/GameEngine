@@ -2,31 +2,41 @@
 #include <flatbuffers/flatbuffers.h>
 #include "Core\Logging\Logging.h"
 #include "Core\Serialization\FlatBufferReader.h"
+#include "Core\Containers\String.h"
 #include "Core\Logging\Logger.h"
 
 namespace Engine::Serialization
 {
 	bool FlatBufferReader::open(const std::filesystem::path& path)
 	{
+		return open(path, std::numeric_limits<std::uintmax_t>::max());
+	}
+
+	bool FlatBufferReader::open(const std::filesystem::path& path, const std::uintmax_t maxBytes)
+	{
 		m_data.clear();
 		std::ifstream file(path, std::ios::binary | std::ios::ate);
 		if (!file) {
-			LOG_ERROR("Failed to open FlatBuffers asset: {}", path.string());
+			LOG_ERROR("Failed to open FlatBuffers asset: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 
 		const std::streamsize fileSize = file.tellg();
 		if (fileSize < 0) {
-			LOG_ERROR("Failed to determine FlatBuffers asset size: {}", path.string());
+			LOG_ERROR("Failed to determine FlatBuffers asset size: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 		if (fileSize == 0) {
-			LOG_ERROR("FlatBuffers asset is empty: {}", path.string());
+			LOG_ERROR("FlatBuffers asset is empty: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 
+		if (static_cast<std::uintmax_t>(fileSize) > maxBytes) {
+			LOG_ERROR("FlatBuffers asset exceeds the allowed size: {}", String::fromWide(path.c_str()).c_str());
+			return false;
+		}
 		if (static_cast<std::uintmax_t>(fileSize) > static_cast<std::uintmax_t>(m_data.max_size())) {
-			LOG_ERROR("FlatBuffers asset is too large to load: {}", path.string());
+			LOG_ERROR("FlatBuffers asset is too large to load: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 		try
@@ -35,18 +45,18 @@ namespace Engine::Serialization
 		}
 		catch (const std::bad_alloc&)
 		{
-			LOG_ERROR("Failed to allocate memory for FlatBuffers asset: {}", path.string());
+			LOG_ERROR("Failed to allocate memory for FlatBuffers asset: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 		catch (const std::length_error&)
 		{
-			LOG_ERROR("FlatBuffers asset exceeds the supported size: {}", path.string());
+			LOG_ERROR("FlatBuffers asset exceeds the supported size: {}", String::fromWide(path.c_str()).c_str());
 			return false;
 		}
 
 		file.seekg(0, std::ios::beg);
 		if (!file.read(reinterpret_cast<char*>(m_data.data()), fileSize)) {
-			LOG_ERROR("Failed to read FlatBuffers asset: {}", path.string());
+			LOG_ERROR("Failed to read FlatBuffers asset: {}", String::fromWide(path.c_str()).c_str());
 			m_data.clear();
 			return false;
 		}

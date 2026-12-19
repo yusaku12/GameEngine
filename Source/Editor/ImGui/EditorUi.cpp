@@ -1,5 +1,6 @@
 ﻿#include "Pch.h"
 #include "Editor\ImGui\EditorUi.h"
+#include "Assets\AssetRegistry.h"
 #include "Assets\Model\ModelManager.h"
 #include "Components\Animation\AnimatorComponent.h"
 #include "Components\Rendering\CameraComponent.h"
@@ -24,6 +25,7 @@
 #include <imgui.h>
 #include <ImGuizmo.h>
 #include "Core\Logging\Logger.h"
+#include "Core\Containers\String.h"
 #include "Core\Math\MathTypes.h"
 #include "Core\Math\Transform.h"
 #include "Core\GameObject\Component.h"
@@ -183,6 +185,7 @@ namespace Engine
 	void EditorUi::draw(ShaderManager* shaderManager, const std::uint64_t gameTextureId,
 		std::uint32_t& gameWidth, std::uint32_t& gameHeight)
 	{
+		updateAssetDependencyRefresh();
 		const ImGuiViewport* viewport = ImGui::GetMainViewport();
 		ImGui::SetNextWindowPos(viewport->WorkPos);
 		ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -232,6 +235,8 @@ namespace Engine
 				ImGui::MenuItem("Performance Profiler", nullptr, &m_showPerformanceProfiler);
 				ImGui::MenuItem("Physics Debug", nullptr, &m_showPhysicsDebug);
 				ImGui::MenuItem("State Machine", nullptr, &m_showStateMachineGraph);
+				ImGui::MenuItem("Asset References", nullptr, &m_showAssetDependencies);
+				ImGui::MenuItem("Asset Distribution", nullptr, &m_showAssetDistribution);
 				ImGui::EndMenu();
 			}
 			if (ImGui::Button(playing ? "Stop" : "Play"))
@@ -260,6 +265,20 @@ namespace Engine
 				ImGui::SameLine();
 				ImGui::TextUnformatted(GameSession::instance().status().c_str());
 			}
+			ImGui::SameLine();
+			if (!m_hasAssetDependencySnapshot)
+			{
+				if (ImGui::Button(m_assetDependencyRefreshPending ? "Assets: checking..." : "Assets: check unavailable"))
+					m_showAssetDependencies = true;
+			}
+			else
+			{
+				const char* suffix = m_assetDependencyRefreshFailed ? " (check failed)"
+					: m_assetDependencyRefreshPending ? " (checking)" : "";
+				if (ImGui::Button(String::format("Assets: {} missing/unresolved, {} scan issues{}",
+					m_missingAssetDependencyCount, m_assetDependencyIssues.size(), suffix).c_str()))
+					m_showAssetDependencies = true;
+			}
 			ImGui::EndMainMenuBar();
 		}
 
@@ -272,9 +291,270 @@ namespace Engine
 		drawThreadDebug();
 		drawPerformanceProfiler();
 		drawPhysicsDebug();
+		drawAssetDependencies();
+		drawAssetDistribution();
 		ImGui::BeginDisabled(GameSession::instance().isPlaying());
 		m_stateMachineGraphEditor.draw(m_showStateMachineGraph);
 		ImGui::EndDisabled();
+	}
+
+	void EditorUi::requestAssetDependencyRefresh()
+	{
+		if (m_assetDependencyRefreshPending) return;
+		m_assetDependencyRefreshPending = true;
+		m_assetDependencyStatus = "Checking; previous results may be stale.";
+		MainThreadDispatcher::instance().post([this]
+			{
+				try
+				{
+					std::vector<Editor::AssetDependency> captured;
+					SceneManager::instance().forEachScene([&captured](const Scene& scene)
+						{
+							Editor::captureSceneDependencies(scene, captured);
+						});
+					const Scene* const active = SceneManager::instance().getActiveScene();
+					const auto openPath = !GameSession::instance().isPlaying()
+						&& active && m_sceneDocument.represents(*active)
+						? m_sceneDocument.path() : std::filesystem::path{};
+					const auto projectRoot = std::filesystem::current_path();
+					m_assetDependencyFuture = std::async(std::launch::async,
+						[projectRoot, openPath, captured = std::move(captured)]() mutable
+						{
+							return Editor::scanAssetDependencies(projectRoot, openPath, std::move(captured));
+						});
+				}
+				catch (const std::bad_alloc&)
+				{
+					m_assetDependencyStatus = "Refresh failed: insufficient memory.";
+					m_assetDependencyRefreshFailed = true;
+					m_assetDependencyRefreshPending = false;
+					m_nextAssetDependencyRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+					LOG_ERROR("[Asset References] {}", m_assetDependencyStatus);
+				}
+				catch (const std::length_error&)
+				{
+					m_assetDependencyStatus = "Refresh failed: too many references.";
+					m_assetDependencyRefreshFailed = true;
+					m_assetDependencyRefreshPending = false;
+					m_nextAssetDependencyRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+					LOG_ERROR("[Asset References] {}", m_assetDependencyStatus);
+				}
+				catch (const std::system_error& error)
+				{
+					m_assetDependencyStatus = "Refresh failed: could not start scan.";
+					m_assetDependencyRefreshFailed = true;
+					m_assetDependencyRefreshPending = false;
+					m_nextAssetDependencyRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+					LOG_ERROR("[Asset References] {} {}", m_assetDependencyStatus, error.what());
+				}
+			});
+	}
+
+	void EditorUi::updateAssetDependencyRefresh()
+	{
+		if (m_assetDependencyFuture.valid()
+			&& m_assetDependencyFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		{
+			try
+			{
+				auto snapshot = m_assetDependencyFuture.get();
+				const auto missing = static_cast<std::size_t>(std::count_if(
+					snapshot.entries.begin(), snapshot.entries.end(),
+					[](const auto& entry) { return entry.status != Editor::AssetDependencyStatus::Available; }));
+				std::string status = snapshot.issues.empty()
+					? "Snapshot updated; changes after capture may not be reflected."
+					: "Snapshot incomplete: see scan errors below.";
+				m_missingAssetDependencyCount = missing;
+				m_assetDependencies = std::move(snapshot.entries);
+				m_assetDependencyIssues = std::move(snapshot.issues);
+				m_assetDependencyStatus = std::move(status);
+				m_hasAssetDependencySnapshot = true;
+				m_assetDependencyRefreshFailed = false;
+			}
+			catch (const std::bad_alloc&)
+			{
+				m_assetDependencyStatus = "Refresh failed: insufficient memory; previous results may be stale.";
+				m_assetDependencyRefreshFailed = true;
+				LOG_ERROR("[Asset References] {}", m_assetDependencyStatus);
+			}
+			catch (const std::length_error&)
+			{
+				m_assetDependencyStatus = "Refresh failed: too many references; previous results may be stale.";
+				m_assetDependencyRefreshFailed = true;
+				LOG_ERROR("[Asset References] {}", m_assetDependencyStatus);
+			}
+			catch (const std::filesystem::filesystem_error& error)
+			{
+				m_assetDependencyStatus = "Refresh failed: filesystem error; previous results may be stale.";
+				m_assetDependencyRefreshFailed = true;
+				LOG_ERROR("[Asset References] {} {}", m_assetDependencyStatus, error.what());
+			}
+			catch (const std::system_error& error)
+			{
+				m_assetDependencyStatus = "Refresh failed: system error; previous results may be stale.";
+				m_assetDependencyRefreshFailed = true;
+				LOG_ERROR("[Asset References] {} {}", m_assetDependencyStatus, error.what());
+			}
+			m_assetDependencyRefreshPending = false;
+			m_nextAssetDependencyRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+		}
+		if (!m_assetDependencyRefreshPending && std::chrono::steady_clock::now() >= m_nextAssetDependencyRefresh)
+			requestAssetDependencyRefresh();
+	}
+
+	void EditorUi::drawAssetDependencies()
+	{
+		if (!m_showAssetDependencies) return;
+		if (!ImGui::Begin("Asset References", &m_showAssetDependencies))
+		{
+			ImGui::End();
+			return;
+		}
+		ImGui::TextWrapped("Known Scene/Prefab references and saved Model/Material texture, material and animation paths under Assets. Automatically checked every 15 seconds after the previous scan.");
+		ImGui::BeginDisabled(m_assetDependencyRefreshPending);
+		if (ImGui::Button("Refresh"))
+			requestAssetDependencyRefresh();
+		ImGui::EndDisabled();
+		if (!m_assetDependencyStatus.empty())
+			ImGui::TextUnformatted(m_assetDependencyStatus.c_str());
+		for (const auto& issue : m_assetDependencyIssues)
+		{
+			const auto path = String::fromWide(issue.path.c_str());
+			ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s", path.c_str());
+			ImGui::TextWrapped("%s", issue.message.c_str());
+		}
+		for (const auto& entry : m_assetDependencies)
+		{
+			ImGui::Separator();
+			ImGui::Text("%s / %s (%s)", entry.scene.c_str(), entry.object.c_str(), entry.component.c_str());
+			if (entry.objectGuid.isValid())
+				ImGui::TextDisabled("Object ID: %016llX%016llX",
+					static_cast<unsigned long long>(entry.objectGuid.high),
+					static_cast<unsigned long long>(entry.objectGuid.low));
+			const auto path = String::fromWide(entry.path.c_str());
+			ImGui::TextWrapped("%s", path.c_str());
+			if (entry.status == Editor::AssetDependencyStatus::MissingGuid)
+				ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Missing asset ID or unavailable registry.");
+			else if (entry.status == Editor::AssetDependencyStatus::MissingFile)
+				ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "Missing or unreadable file.");
+			else if (entry.status == Editor::AssetDependencyStatus::Unresolved)
+			{
+				ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "GUID-only reference cannot be verified without a path.");
+				ImGui::TextDisabled("Asset ID: %016llX%016llX",
+					static_cast<unsigned long long>(entry.guid.high),
+					static_cast<unsigned long long>(entry.guid.low));
+			}
+		}
+		ImGui::End();
+	}
+
+	void EditorUi::drawAssetDistribution()
+	{
+		if (!m_showAssetDistribution) return;
+		if (!ImGui::Begin("Asset Distribution", &m_showAssetDistribution))
+		{
+			ImGui::End();
+			return;
+		}
+		ImGui::TextWrapped("Conservative Assets inventory; unused or sensitive files may be included. Review before sharing.");
+		ImGui::TextWrapped("Checks known Scene/Prefab and Model/Material paths. Executables, DLLs and dynamic references are not covered. Refresh after changes. This is not a complete package.");
+		ImGui::BeginDisabled(m_assetDistributionRefreshPending);
+		if (ImGui::Button("Refresh"))
+		{
+			m_assetDistributionRefreshPending = true;
+			MainThreadDispatcher::instance().post([this]
+				{
+					struct ResetPending
+					{
+						bool& pending;
+						~ResetPending() { pending = false; }
+					} reset{ m_assetDistributionRefreshPending };
+					try
+					{
+						auto inventory = Editor::collectAssetDistributionInventory(L".");
+						m_assetDistribution = std::move(inventory);
+						m_hasAssetDistributionSnapshot = true;
+						m_assetDistributionStatus = m_assetDistribution.issues.empty()
+							? "Inventory updated; completeness is not guaranteed."
+							: "Inventory incomplete: review the issues below.";
+					}
+					catch (const std::bad_alloc&)
+					{
+						m_assetDistributionStatus = "Refresh failed: insufficient memory; previous inventory retained.";
+						LOG_ERROR("[Asset Distribution] {}", m_assetDistributionStatus);
+					}
+					catch (const std::length_error&)
+					{
+						m_assetDistributionStatus = "Refresh failed: too many files; previous inventory retained.";
+						LOG_ERROR("[Asset Distribution] {}", m_assetDistributionStatus);
+					}
+					catch (const std::filesystem::filesystem_error& error)
+					{
+						m_assetDistributionStatus = "Refresh failed: filesystem error; previous inventory retained.";
+						LOG_ERROR("[Asset Distribution] {} {}", m_assetDistributionStatus, error.what());
+					}
+				});
+		}
+		ImGui::EndDisabled();
+		if (!m_assetDistributionStatus.empty())
+			ImGui::TextUnformatted(m_assetDistributionStatus.c_str());
+		if (m_hasAssetDistributionSnapshot)
+		{
+			for (const auto& issue : m_assetDistribution.issues)
+			{
+				const auto path = String::fromWide(issue.path.c_str());
+				ImGui::TextColored(ImVec4(1, 0.4f, 0.3f, 1), "%s", path.c_str());
+				ImGui::TextWrapped("%s", issue.message.c_str());
+			}
+			ImGui::BeginDisabled(m_assetDistribution.candidates.empty() || m_assetDistributionRefreshPending);
+			if (ImGui::Button("Copy candidate paths"))
+			{
+				try
+				{
+					std::string paths;
+					for (const auto& path : m_assetDistribution.candidates)
+					{
+						paths += String::fromWide(path.c_str()).view();
+						paths += "\r\n";
+					}
+					ImGui::SetClipboardText(paths.c_str());
+				}
+				catch (const std::bad_alloc&)
+				{
+					m_assetDistributionStatus = "Copy failed: insufficient memory.";
+					LOG_ERROR("[Asset Distribution] {}", m_assetDistributionStatus);
+				}
+				catch (const std::length_error&)
+				{
+					m_assetDistributionStatus = "Copy failed: path list is too large.";
+					LOG_ERROR("[Asset Distribution] {}", m_assetDistributionStatus);
+				}
+			}
+			ImGui::EndDisabled();
+			const auto showFiles = [](const char* title, const std::vector<std::filesystem::path>& files)
+				{
+					ImGui::Text("%s: %zu", title, files.size());
+					// ImGui reserves INT_MAX for an unknown item count.
+					const auto maxDisplayed = static_cast<std::size_t>((std::numeric_limits<int>::max)() - 1);
+					if (files.size() > maxDisplayed)
+						ImGui::TextUnformatted("Display is truncated; the count above includes all files.");
+					if (ImGui::BeginChild(title, ImVec2(0, 180), true))
+					{
+						ImGuiListClipper clipper;
+						clipper.Begin(static_cast<int>((std::min)(files.size(), maxDisplayed)));
+						while (clipper.Step())
+							for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index)
+							{
+								const auto path = String::fromWide(files[static_cast<std::size_t>(index)].c_str());
+								ImGui::TextUnformatted(path.c_str());
+							}
+					}
+					ImGui::EndChild();
+				};
+			showFiles("Candidate files", m_assetDistribution.candidates);
+			showFiles("Known temporary files", m_assetDistribution.temporary);
+		}
+		ImGui::End();
 	}
 
 	void EditorUi::drawGameView(const std::uint64_t textureId, std::uint32_t& width, std::uint32_t& height)

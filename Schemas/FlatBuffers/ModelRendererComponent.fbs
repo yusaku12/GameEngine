@@ -7,6 +7,7 @@ table ModelMaterialOverride {
     slot_index:uint;
     material_guid:AssetGuid;
     material_path:string;
+    managed:bool = false;
 }
 
 table ModelRendererComponentPayload {
@@ -15,6 +16,7 @@ table ModelRendererComponentPayload {
     default_material_paths:[string];
     cast_shadows:bool = true;
     receive_sssr:bool = false;
+    model_asset_guid:AssetGuid;
 }
 
 root_type ModelRendererComponentPayload;

@@ -33,6 +33,7 @@ namespace Engine::Editor
 		}
 
 		m_path = std::move(normalizedPath);
+		m_sceneGuid = scene.getGUID();
 		m_status = "Saved: " + m_path.string();
 		return true;
 	}
@@ -46,6 +47,7 @@ namespace Engine::Editor
 		}
 
 		m_path = path;
+		m_sceneGuid = scene.getGUID();
 		m_status = "Loaded: " + m_path.string();
 		return true;
 	}
@@ -53,6 +55,12 @@ namespace Engine::Editor
 	void SceneDocument::reset() noexcept
 	{
 		m_path.clear();
+		m_sceneGuid = {};
 		m_status = "New scene created.";
+	}
+
+	bool SceneDocument::represents(const Scene& scene) const noexcept
+	{
+		return hasPath() && m_sceneGuid.isValid() && m_sceneGuid == scene.getGUID();
 	}
 } // namespace Engine::Editor

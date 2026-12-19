@@ -23,6 +23,8 @@ namespace Engine
 	class AudioSystem final
 	{
 	public:
+		/** @brief Maximum size of a WAV file accepted by the audio loader. */
+		static constexpr std::uintmax_t MAX_WAV_BYTES = 512u * 1024u * 1024u;
 		/** @brief Returns the process-wide audio service. */
 		static AudioSystem& instance() noexcept;
 		~AudioSystem();

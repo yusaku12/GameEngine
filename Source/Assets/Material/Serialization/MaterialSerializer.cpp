@@ -65,6 +65,9 @@ namespace Engine::Serialization
 		Engine::MaterialTextureReferences relativeTextures = material.textures;
 		if (!relativizeTextureReferences(relativeTextures, {}, path))
 			return false;
+		std::array<std::string, 5> texturePaths;
+		if (!encodeTexturePaths(relativeTextures, texturePaths))
+			return false;
 
 		flatbuffers::FlatBufferBuilder builder(512);
 		flatbuffers::Offset<TerrainMaterialData> terrain;
@@ -96,11 +99,9 @@ namespace Engine::Serialization
 			material.renderState.depthWrite, material.renderState.renderQueueOffset);
 		const auto textures = CreateMaterialTextureReferences(builder, &baseColorTexture, &normalTexture,
 			&metallicRoughnessTexture, &ambientOcclusionTexture, &emissiveTexture,
-			builder.CreateString(relativeTextures.baseColorPath.generic_string()),
-			builder.CreateString(relativeTextures.normalPath.generic_string()),
-			builder.CreateString(relativeTextures.metallicRoughnessPath.generic_string()),
-			builder.CreateString(relativeTextures.ambientOcclusionPath.generic_string()),
-			builder.CreateString(relativeTextures.emissivePath.generic_string()));
+			builder.CreateString(texturePaths[0]), builder.CreateString(texturePaths[1]),
+			builder.CreateString(texturePaths[2]), builder.CreateString(texturePaths[3]),
+			builder.CreateString(texturePaths[4]));
 
 		const auto data = CreateMaterialAssetData(builder, &guid, builder.CreateString(material.name), &shaderGuid,
 			renderState, &baseColor, material.metallic, material.roughness, &emissiveColor,
@@ -134,7 +135,7 @@ namespace Engine::Serialization
 			source->name() == nullptr || source->render_state() == nullptr || source->base_color() == nullptr ||
 			source->emissive_color() == nullptr || source->textures() == nullptr ||
 			file->header()->schema_version() != CURRENT_SCHEMA_VERSION ||
-			file->header()->asset_version() != CURRENT_MATERIAL_VERSION) {
+			(file->header()->asset_version() != 4 && file->header()->asset_version() != CURRENT_MATERIAL_VERSION)) {
 			LOG_ERROR("Unsupported or invalid material version: {}", path.string());
 			return false;
 		}
@@ -178,11 +179,14 @@ namespace Engine::Serialization
 		loaded.textures.metallicRoughness = toEngine(textures->metallic_roughness());
 		loaded.textures.ambientOcclusion = toEngine(textures->ambient_occlusion());
 		loaded.textures.emissive = toEngine(textures->emissive());
-		loaded.textures.baseColorPath = textures->base_color_path() ? textures->base_color_path()->str() : "";
-		loaded.textures.normalPath = textures->normal_path() ? textures->normal_path()->str() : "";
-		loaded.textures.metallicRoughnessPath = textures->metallic_roughness_path() ? textures->metallic_roughness_path()->str() : "";
-		loaded.textures.ambientOcclusionPath = textures->ambient_occlusion_path() ? textures->ambient_occlusion_path()->str() : "";
-		loaded.textures.emissivePath = textures->emissive_path() ? textures->emissive_path()->str() : "";
+		const std::array<std::string_view, 5> texturePaths = {
+			textures->base_color_path() ? textures->base_color_path()->string_view() : std::string_view{},
+			textures->normal_path() ? textures->normal_path()->string_view() : std::string_view{},
+			textures->metallic_roughness_path() ? textures->metallic_roughness_path()->string_view() : std::string_view{},
+			textures->ambient_occlusion_path() ? textures->ambient_occlusion_path()->string_view() : std::string_view{},
+			textures->emissive_path() ? textures->emissive_path()->string_view() : std::string_view{},
+		};
+		if (!decodeTexturePaths(texturePaths, loaded.textures, file->header()->asset_version() >= 5)) return false;
 		if ((source->keyword_mask() & ~VALID_MATERIAL_KEYWORDS) != 0)
 			LOG_WARNING("Material contains unsupported shader keyword bits: {}", path.string());
 		loaded.shaderKeywords = source->keyword_mask() & VALID_MATERIAL_KEYWORDS;

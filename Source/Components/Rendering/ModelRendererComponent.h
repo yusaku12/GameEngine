@@ -31,10 +31,20 @@ namespace Engine
 		void setModel(ModelHandle model) noexcept;
 
 		/**
+		 * @brief Sets a model whose persistent ID resolves to the same file.
+		 * @param model Loaded model.
+		 * @param guid Registered asset identifier.
+		 * @return True when the model and registered file match.
+		 */
+		bool setManagedModel(ModelHandle model, const AssetGUID& guid);
+
+		/**
 		 * @brief 表示するモデルHandleを取得する。
 		 * @return 表示するモデルHandle。
 		 */
 		const ModelHandle& getModel() const noexcept { return m_model; }
+		/** @brief Returns the managed model ID, or an invalid ID for a path reference. */
+		const AssetGUID& getModelAssetGuid() const noexcept { return m_managedModelGuid; }
 
 		/**
 		 * @brief 指定Material SlotのOverrideを設定する。
@@ -43,6 +53,14 @@ namespace Engine
 		 * @return Slotが存在する場合はtrue
 		 */
 		bool setMaterialOverride(std::size_t slotIndex, MaterialHandle material) noexcept;
+
+		/**
+		 * @brief Sets a registered material override using its persistent asset ID.
+		 * @param slotIndex Model material slot.
+		 * @param material Loaded material whose GUID and registered path match.
+		 * @return True when the override was set.
+		 */
+		bool setManagedMaterialOverride(std::size_t slotIndex, MaterialHandle material);
 
 		/**
 		 * @brief 指定Material SlotのOverrideを解除する。
@@ -55,6 +73,11 @@ namespace Engine
 		 * @return Material OverrideのSnapshot元配列。
 		 */
 		std::span<const MaterialHandle> getMaterialOverrides() const noexcept { return m_materialOverrides; }
+		/** @brief Returns the override's registry ID, or an invalid ID for a path reference. */
+		AssetGUID getManagedMaterialOverrideGuid(std::size_t slotIndex) const noexcept
+		{
+			return slotIndex < m_managedMaterialOverrides.size() ? m_managedMaterialOverrides[slotIndex] : AssetGUID{};
+		}
 
 		/**
 		 * @brief Renderer単位の一時Parameter Overrideを取得する。
@@ -109,7 +132,9 @@ namespace Engine
 		void submitPendingRender();
 
 		ModelHandle m_model;                                             //!< 表示するモデルHandle。
+		AssetGUID m_managedModelGuid;                                    //!< 登録済みモデルの永続ID。
 		std::vector<MaterialHandle> m_materialOverrides;                 //!< Model Material Slotと同じIndexのOverride。
+		std::vector<AssetGUID> m_managedMaterialOverrides;               //!< 台帳で解決するMaterial OverrideのID。
 		std::vector<PendingMaterialOverride> m_pendingMaterialOverrides; //!< 他Assetのロード待ちMaterial参照。
 		MaterialPropertyBlock m_propertyBlock;                           //!< Draw単位の数値Parameter Override。
 		MaterialHandle m_inspectedMaterial;                              //!< Inspectorで表示中の共有Material。

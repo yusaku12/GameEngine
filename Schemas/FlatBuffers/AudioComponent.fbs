@@ -1,3 +1,4 @@
+include "Common.fbs";
 namespace Engine.Serialization;
 table AudioComponentPayload {
     path:string;
@@ -9,6 +10,7 @@ table AudioComponentPayload {
     min_distance:float = 1;
     max_distance:float = 50;
     listener:bool;
+    asset_guid:AssetGuid;
 }
 root_type AudioComponentPayload;
 file_identifier "AUDC";

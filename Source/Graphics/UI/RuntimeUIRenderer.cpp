@@ -25,6 +25,32 @@ namespace Engine
 			LOG_ERROR("[UI] {} failed: 0x{:08X}", operation, static_cast<std::uint32_t>(hr));
 			return false;
 		}
+		bool imageUnavailable(const HRESULT hr)
+		{
+			switch (hr)
+			{
+			case HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND):
+			case HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND):
+			case HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED):
+			case HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION):
+			case WINCODEC_ERR_UNKNOWNIMAGEFORMAT:
+			case WINCODEC_ERR_UNSUPPORTEDVERSION:
+			case WINCODEC_ERR_COMPONENTNOTFOUND:
+			case WINCODEC_ERR_IMAGESIZEOUTOFRANGE:
+			case WINCODEC_ERR_TOOMUCHMETADATA:
+			case WINCODEC_ERR_BADIMAGE:
+			case WINCODEC_ERR_BADHEADER:
+			case WINCODEC_ERR_FRAMEMISSING:
+			case WINCODEC_ERR_BADMETADATAHEADER:
+			case WINCODEC_ERR_BADSTREAMDATA:
+			case WINCODEC_ERR_STREAMREAD:
+			case WINCODEC_ERR_STREAMNOTAVAILABLE:
+			case WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT:
+				return true;
+			default:
+				return false;
+			}
+		}
 		D2D1_RECT_F rect(const UIRect& value) { return { value.min.x, value.min.y, value.max.x, value.max.y }; }
 		struct ComApartment
 		{
@@ -56,6 +82,8 @@ namespace Engine
 			ComPtr<ID2D1Bitmap1> bitmap;
 			ComPtr<ID2D1Effect> tint;
 			std::uint64_t lastUsed = 0;
+			std::uint64_t retryFrame = 0;
+			bool warned = false;
 		};
 		struct Text
 		{
@@ -89,29 +117,64 @@ namespace Engine
 			target = &resource;
 			return true;
 		}
-		Image* image(const std::filesystem::path& path)
+		Image* image(const std::filesystem::path& path, bool& fatal)
 		{
-			const auto found = images.find(path);
-			if (found != images.end()) { found->second.lastUsed = frame; return &found->second; }
+			fatal = false;
+			auto& value = images[path];
+			value.lastUsed = frame;
+			if (value.bitmap && value.tint) return &value;
+			if (frame < value.retryFrame) return nullptr;
 			ComPtr<IWICBitmapDecoder> decoder;
 			ComPtr<IWICImagingFactory> wic;
 			ComPtr<IWICBitmapFrameDecode> source;
 			ComPtr<IWICFormatConverter> converter;
-			Image value;
+			const auto unavailable = [&](const HRESULT hr, const char* operation)
+				{
+					if (!imageUnavailable(hr))
+					{
+						result(hr, operation);
+						fatal = true;
+					}
+					else
+					{
+						if (!value.warned)
+							LOG_ERROR("[UI] {} failed for '{}': 0x{:08X}", operation,
+								String::fromWide(path.c_str()).c_str(), static_cast<std::uint32_t>(hr));
+						value.warned = true;
+						value.retryFrame = frame + 120;
+					}
+					return static_cast<Image*>(nullptr);
+				};
 			if (!result(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-				IID_PPV_ARGS(wic.GetAddressOf())), "Create WIC factory")
-				|| !result(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
-					decoder.GetAddressOf()), "Decode UI image")
-				|| !result(decoder->GetFrame(0, source.GetAddressOf()), "Get image frame")
-				|| !result(wic->CreateFormatConverter(converter.GetAddressOf()), "Create image converter")
-				|| !result(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA,
-					WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom), "Convert image")
-				|| !result(draw->CreateBitmapFromWicBitmap(converter.Get(), nullptr, value.bitmap.GetAddressOf()), "Upload UI image")
-				|| !result(draw->CreateEffect(CLSID_D2D1ColorMatrix, value.tint.GetAddressOf()), "Create tint effect"))
+				IID_PPV_ARGS(wic.GetAddressOf())), "Create WIC factory"))
+			{
+				fatal = true;
 				return nullptr;
+			}
+			HRESULT hr = wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+				WICDecodeMetadataCacheOnLoad, decoder.GetAddressOf());
+			if (FAILED(hr)) return unavailable(hr, "Decode UI image");
+			hr = decoder->GetFrame(0, source.GetAddressOf());
+			if (FAILED(hr)) return unavailable(hr, "Get image frame");
+			if (!result(wic->CreateFormatConverter(converter.GetAddressOf()), "Create image converter"))
+			{
+				fatal = true;
+				return nullptr;
+			}
+			hr = converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA,
+				WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+			if (FAILED(hr)) return unavailable(hr, "Convert image");
+			hr = draw->CreateBitmapFromWicBitmap(converter.Get(), nullptr, value.bitmap.GetAddressOf());
+			if (FAILED(hr)) return unavailable(hr, "Upload UI image");
+			if (!result(draw->CreateEffect(CLSID_D2D1ColorMatrix, value.tint.GetAddressOf()), "Create tint effect"))
+			{
+				fatal = true;
+				return nullptr;
+			}
 			value.tint->SetInput(0, value.bitmap.Get());
-			value.lastUsed = frame;
-			return &images.emplace(path, std::move(value)).first->second;
+			value.warned = false;
+			value.retryFrame = 0;
+			return &value;
 		}
 		IDWriteTextLayout* text(const UIDraw& item)
 		{
@@ -224,9 +287,9 @@ namespace Engine
 					state.draw->FillRectangle(rect(item.rect), state.brush.Get());
 				else
 				{
-					auto* image = state.image(item.image);
-					if (!image) succeeded = false;
-					else
+					bool fatal = false;
+					auto* image = state.image(item.image, fatal);
+					if (image)
 					{
 						const auto size = image->bitmap->GetSize();
 						const D2D1_MATRIX_5X4_F tint = {
@@ -240,6 +303,7 @@ namespace Engine
 							* D2D1::Matrix3x2F::Translation(item.rect.min.x, item.rect.min.y));
 						state.draw->DrawImage(image->tint.Get());
 					}
+					else if (fatal) succeeded = false;
 				}
 				if (!succeeded) break;
 			}

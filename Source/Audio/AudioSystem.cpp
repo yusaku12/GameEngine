@@ -149,7 +149,7 @@ namespace Engine
 				return { static_cast<std::uint32_t>(index), m_impl->clips[index]->generation };
 		std::ifstream file(normalized, std::ios::binary | std::ios::ate);
 		const auto size = file ? file.tellg() : std::streampos(-1);
-		if (size < 12 || size > 512 * 1024 * 1024)
+		if (size < 12 || size > static_cast<std::streamoff>(MAX_WAV_BYTES))
 		{
 			LOG_ERROR("[Audio] WAV is unreadable or exceeds the 512 MiB limit.");
 			return {};

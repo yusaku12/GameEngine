@@ -93,6 +93,18 @@ namespace Engine
 		AssetGUID registerAssetPath(const std::filesystem::path& path);
 
 		/**
+		 * @brief Imports a texture file into Assets and registers its persistent GUID.
+		 * @details Existing Assets files are not copied. Invalid copies are retained for inspection.
+		 * Material path hints and runtime caches do not yet follow moves. Conflicting runtime
+		 * GUIDs are rejected. Failures can leave a registry entry or copied file.
+		 * @param source Existing texture file.
+		 * @param importedPath Receives the project-relative path on success.
+		 * @return Persistent GUID on success, otherwise an invalid GUID with an error logged.
+		 * @thread_safety Thread-safe for independent calls.
+		 */
+		AssetGUID importAssetPath(const std::filesystem::path& source, std::filesystem::path& importedPath);
+
+		/**
 		 * @brief GUIDに対応するTexture Asset Pathを取得する。
 		 * @param guid Texture Asset GUID
 		 */

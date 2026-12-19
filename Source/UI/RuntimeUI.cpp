@@ -140,6 +140,8 @@ namespace Engine
 			const auto* image = object.getComponent<UIImageComponent>();
 			const bool hasButton = button && button->isEnabled();
 			const bool hasImage = image && image->isEnabled();
+			std::filesystem::path imagePath;
+			const bool imageResolved = !hasImage || image->resolveImagePath(imagePath);
 			if (hasButton)
 			{
 				auto& draw = append();
@@ -151,21 +153,21 @@ namespace Engine
 				draw.color = m_pressed == object.getGUID() && m_hovered == object.getGUID() ? button->settings().pressed
 					: (m_hovered == object.getGUID() ? button->settings().hovered : button->settings().normal);
 				if (!draw.interactable) draw.color.w *= 0.5f;
-				if (hasImage)
+				if (hasImage && imageResolved)
 				{
 					const auto& tint = image->settings().color;
 					draw.color = Color(draw.color.x * tint.x, draw.color.y * tint.y,
 						draw.color.z * tint.z, draw.color.w * tint.w);
-					draw.image = image->settings().path;
+					draw.image = imagePath;
 				}
 				else draw.image.clear();
 				draw.text.clear(); draw.font.clear();
 			}
-			if (hasImage && !hasButton)
+			if (hasImage && imageResolved && !hasButton)
 			{
 				auto& draw = append();
 				draw.kind = UIDraw::Kind::Image; draw.object = object.getGUID(); draw.rect = pixels; draw.clip = clip;
-				draw.color = image->settings().color; draw.image = image->settings().path;
+				draw.color = image->settings().color; draw.image = imagePath;
 				draw.text.clear(); draw.font.clear(); draw.interactable = false;
 			}
 			if (const auto* text = object.getComponent<UITextComponent>(); text && text->isEnabled())

@@ -49,6 +49,15 @@
     <ClInclude Include="Source\Audio\AudioSystem.h" />
     <ClInclude Include="Source\UI\RuntimeUI.h" />
     <ClInclude Include="Source\Components\UI\RuntimeUIComponents.h" />
+    <ClInclude Include="Source\Assets\AssetImport.h" />
+    <ClInclude Include="Source\Assets\ManagedAssetImport.h" />
+    <ClInclude Include="Source\Assets\AssetRegistry.h" />
+    <ClInclude Include="Source\Assets\AssetSourceTracker.h" />
+    <ClInclude Include="Source\Editor\Assets\AssetActions.h" />
+    <ClInclude Include="Source\Editor\Assets\AssetDependencies.h" />
+    <ClInclude Include="Source\Editor\Assets\AssetDependencyReader.h" />
+    <ClInclude Include="Generated\FlatBuffers\AssetRegistry_generated.h" />
+    <ClInclude Include="Generated\FlatBuffers\AssetSource_generated.h" />
     <ClInclude Include="Source\Graphics\UI\RuntimeUIRenderer.h" />
     <ClInclude Include="Source\Components\Audio\AudioSourceComponent.h" />
     <ClInclude Include="Generated\FlatBuffers\LightComponent_generated.h" />
@@ -309,6 +318,12 @@
     <ClCompile Include="Source\Audio\AudioSystem.cpp" />
     <ClCompile Include="Source\UI\RuntimeUI.cpp" />
     <ClCompile Include="Source\Components\UI\RuntimeUIComponents.cpp" />
+    <ClCompile Include="Source\Assets\AssetRegistry.cpp" />
+    <ClCompile Include="Source\Assets\ManagedAssetImport.cpp" />
+    <ClCompile Include="Source\Assets\AssetSourceTracker.cpp" />
+    <ClCompile Include="Source\Editor\Assets\AssetActions.cpp" />
+    <ClCompile Include="Source\Editor\Assets\AssetDependencies.cpp" />
+    <ClCompile Include="Source\Editor\Assets\AssetPrefabDependencies.cpp" />
     <ClCompile Include="Source\Graphics\UI\RuntimeUIRenderer.cpp" />
     <ClCompile Include="Source\Components\Audio\AudioSourceComponent.cpp" />
     <ClCompile Include="Source\Core\System\StartupOptions.cpp" />
@@ -510,6 +525,8 @@
     <None Include="Schemas\FlatBuffers\TerrainComponent.fbs" />
     <None Include="Schemas\FlatBuffers\TerrainMaterial.fbs" />
     <None Include="Schemas\FlatBuffers\RuntimeUI.fbs" />
+    <None Include="Schemas\FlatBuffers\AssetRegistry.fbs" />
+    <None Include="Schemas\FlatBuffers\AssetSource.fbs" />
     <None Include="Schemas\FlatBuffers\AudioComponent.fbs" />
     <None Include="Schemas\FlatBuffers\Material.fbs" />
     <None Include="Schemas\FlatBuffers\Model.fbs" />

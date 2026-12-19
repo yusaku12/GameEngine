@@ -1,6 +1,7 @@
 ﻿#include "Pch.h"
 #include "Assets\Animation\AnimationAssetBuilder.h"
 #include "Assets\Animation\AnimationAssetManager.h"
+#include "Assets\AssetRegistry.h"
 #include "Assets\Animation\Serialization\AnimationClipSerializer.h"
 #include "Assets\Animation\Serialization\AnimatorControllerSerializer.h"
 #include "Assets\Animation\Serialization\SkeletonSerializer.h"
@@ -209,13 +210,83 @@ namespace Engine
 	{
 		const auto normalized = normalizePath(path);
 		if (normalized.empty()) return AnimationClipHandle::Invalid();
+		AnimationClipHandle cached = AnimationClipHandle::Invalid();
 		{
 			const std::scoped_lock lock(m_mutex);
-			if (const auto found = m_clipPaths.find(normalized); found != m_clipPaths.end()) return found->second;
+			if (const auto found = m_clipPaths.find(normalized); found != m_clipPaths.end()) cached = found->second;
+		}
+		if (cached.isValid())
+		{
+			const auto clip = getClip(cached);
+			std::filesystem::path currentPath;
+			if (!clip || !resolveClipPath(clip->guid, normalized, currentPath))
+				return AnimationClipHandle::Invalid();
+			if (_wcsicmp(normalizePath(currentPath).c_str(), normalized.c_str()) == 0)
+				return cached;
+			const std::scoped_lock lock(m_mutex);
+			const auto found = m_clipPaths.find(normalized);
+			if (found != m_clipPaths.end() && found->second == cached)
+			{
+				m_clipPaths.erase(found);
+				if (cached.index < m_clips.size())
+				{
+					auto& entry = m_clips[cached.index];
+					if (entry.generation == cached.generation && entry.path == normalized)
+						entry.path.clear();
+				}
+			}
 		}
 		AnimationClipAsset asset;
 		if (!Serialization::AnimationClipSerializer{}.load(normalized, asset)) return AnimationClipHandle::Invalid();
 		return createClip(std::move(asset), normalized);
+	}
+
+	bool AnimationAssetManager::resolveClipPath(const AssetGUID& guid, const std::filesystem::path& fallback,
+		std::filesystem::path& path) const
+	{
+		path = fallback;
+		if (!guid.isValid()) return true;
+		AssetRegistry& registry = AssetRegistry::instance();
+		if (!registry.validate()) return false;
+		std::filesystem::path registered;
+		if (registry.find(guid, registered))
+		{
+			std::error_code error;
+			path = std::filesystem::absolute(registered, error).lexically_normal();
+			if (error)
+			{
+				LOG_ERROR("[AnimationAssetManager] Cannot resolve registered Clip path: {}", error.message());
+				return false;
+			}
+		}
+		return true;
+	}
+
+	AnimationClipHandle AnimationAssetManager::loadClip(const AssetGUID& guid, const std::filesystem::path& path)
+	{
+		if (!guid.isValid() && path.empty()) return AnimationClipHandle::Invalid();
+		std::filesystem::path resolved;
+		if (!resolveClipPath(guid, path, resolved)) return AnimationClipHandle::Invalid();
+		std::filesystem::path registered;
+		if (guid.isValid() && AssetRegistry::instance().find(guid, registered))
+		{
+			std::error_code error;
+			if (!std::filesystem::is_regular_file(resolved, error))
+			{
+				LOG_ERROR("[AnimationAssetManager] Registered Animation Clip is missing or unreadable: {}",
+					error ? error.message() : "file not found");
+				return AnimationClipHandle::Invalid();
+			}
+		}
+		if (resolved.empty()) return findClipByGuid(guid);
+		const AnimationClipHandle handle = loadClip(resolved);
+		const auto clip = getClip(handle);
+		if (clip == nullptr || (guid.isValid() && clip->guid != guid))
+		{
+			LOG_ERROR("[AnimationAssetManager] Animation Clip is missing or its GUID does not match.");
+			return AnimationClipHandle::Invalid();
+		}
+		return handle;
 	}
 
 	std::vector<AnimationClipHandle> AnimationAssetManager::importClips(const std::filesystem::path& path, const SkeletonHandle skeleton)
@@ -395,12 +466,18 @@ namespace Engine
 
 	std::filesystem::path AnimationAssetManager::getClipPath(const AnimationClipHandle handle) const
 	{
-		const std::scoped_lock lock(m_mutex);
-		if (!handle.isValid() || handle.index >= m_clips.size())
-			return {};
-		const Entry<AnimationClipAsset>& entry = m_clips[handle.index];
-		return entry.generation == handle.generation && entry.resource != nullptr
-			? entry.path : std::filesystem::path{};
+		AssetGUID guid;
+		std::filesystem::path fallback;
+		{
+			const std::scoped_lock lock(m_mutex);
+			if (!handle.isValid() || handle.index >= m_clips.size()) return {};
+			const Entry<AnimationClipAsset>& entry = m_clips[handle.index];
+			if (entry.generation != handle.generation || entry.resource == nullptr) return {};
+			guid = entry.resource->guid;
+			fallback = entry.path;
+		}
+		std::filesystem::path path;
+		return resolveClipPath(guid, fallback, path) ? path : std::filesystem::path{};
 	}
 
 	AnimationClipHandle AnimationAssetManager::findClipByGuid(const AssetGUID& guid) const noexcept
