@@ -9,6 +9,7 @@
 #include "Core\Serialization\SerializationVersions.h"
 #include "Core\System\Dialog.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Assets\AssetActions.h"
 #include "Generated\FlatBuffers\TerrainComponent_generated.h"
 #include "Graphics\Renderer\ModelRenderSubmission.h"
 #include "Terrain\Serialization\TerrainMaterialSerialization.h"
@@ -29,6 +30,25 @@ namespace Engine
 	{
 		const auto terrainType = ComponentRegistry::instance().registerType<TerrainComponent>(
 			"Terrain", false, false, true);
+
+		bool isTerrainTexturePath(const std::filesystem::path& path)
+		{
+			std::wstring extension = path.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			static constexpr std::array<std::wstring_view, 8> extensions{
+				L".png", L".jpg", L".jpeg", L".tga", L".bmp", L".tif", L".tiff", L".dds"
+			};
+			return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+		}
+
+		bool isTerrainModelPath(const std::filesystem::path& path)
+		{
+			std::wstring extension = path.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			return extension == L".model" || extension == L".mdl";
+		}
 
 		struct PendingTerrainResources
 		{
@@ -1226,6 +1246,18 @@ namespace Engine
 				auto& layer = m_editVegetationSettings.layers[index];
 				ImGui::Checkbox("Enabled", &layer.enabled);
 				ImGui::TextWrapped("Model: %s", layer.modelPath.empty() ? "(none)" : layer.modelPath.string().c_str());
+				ImGui::Button("Drop .model/.mdl here", ImVec2(-1.0f, 0.0f));
+				std::filesystem::path droppedModelPath;
+				if (Editor::AssetActions::acceptAssetDrop(droppedModelPath))
+				{
+					if (!isTerrainModelPath(droppedModelPath))
+						m_status = "Only serialized .model and .mdl assets can be used for vegetation.";
+					else
+					{
+						layer.modelPath = std::move(droppedModelPath);
+						m_status = "Vegetation model selected. Apply Vegetation to scatter.";
+					}
+				}
 				if (ImGui::Button("Select Model..."))
 					requestVegetationModel(index);
 				ImGui::InputScalar("Vegetation Seed", ImGuiDataType_U32, &layer.seed);
@@ -1302,6 +1334,25 @@ namespace Engine
 				for (std::size_t texture = 0; texture < references.size(); ++texture)
 				{
 					ImGui::PushID(static_cast<int>(texture));
+					ImGui::Button("Drop texture asset here");
+					std::filesystem::path droppedTexturePath;
+					if (Editor::AssetActions::acceptAssetDrop(droppedTexturePath))
+					{
+						if (!isTerrainTexturePath(droppedTexturePath))
+							m_status = "Only supported image assets can be assigned to terrain layers.";
+						else
+						{
+							const AssetGUID guid = TextureManager::instance().registerAssetPath(droppedTexturePath);
+							if (!guid.isValid())
+								m_status = "Dropped terrain texture could not be registered; see the engine log.";
+							else
+							{
+								*references[texture].first = guid;
+								*references[texture].second = TextureManager::instance().getAssetPath(guid);
+								m_status = "Terrain texture selected. Apply Terrain Material to update the surface.";
+							}
+						}
+					}
 					if (ImGui::Button(textureNames[texture]))
 						requestLayerTexture(index, texture);
 					ImGui::SameLine();

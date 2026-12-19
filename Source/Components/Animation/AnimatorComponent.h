@@ -288,5 +288,6 @@ namespace Engine
 		bool m_visualIKRequested = false;
 		bool m_rootMotionErrorLogged = false;
 		std::vector<AnimationClipHandle> m_availableClips;              //!< 再生可能なAnimation Clip Handleのリスト。
+		std::string m_assetDropStatus;              //!< 再生可能なAnimation Clip Handleのリスト。
 	};
 }

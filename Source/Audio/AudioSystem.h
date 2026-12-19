@@ -34,6 +34,10 @@ namespace Engine
 		void shutdown() noexcept;
 		/** @brief Loads PCM/IEEE-float RIFF WAV data into the immutable resource cache. */
 		AudioClipHandle load(const std::filesystem::path& path);
+		/** @brief Validates a supported WAV without adding it to the resource cache. */
+		static bool validateWav(const std::filesystem::path& path);
+		/** @brief Reloads a cached WAV while preserving its existing clip handle. */
+		AudioClipHandle reload(const std::filesystem::path& path);
 		/** @brief Validates a clip handle against its cached generation. */
 		bool isClipValid(AudioClipHandle handle) const noexcept;
 		/** @brief Returns a valid clip's path, or an empty path for an invalid handle. */
@@ -48,6 +52,14 @@ namespace Engine
 		bool isPlaying(const AudioSourceComponent& source) const noexcept;
 		/** @brief Returns consumed sample time including loops; zero if no voice exists. */
 		double playbackSeconds(const AudioSourceComponent& source) const noexcept;
+		/** @brief Plays one non-spatial WAV audition in the editor, replacing the previous audition. */
+		bool playPreview(const std::filesystem::path& path, float volume = 1.0f);
+		/** @brief Stops the editor WAV audition, if any. */
+		void stopPreview() noexcept;
+		/** @brief True while the editor audition has queued audio. */
+		bool isPreviewPlaying() noexcept;
+		/** @brief Releases the editor audition after its buffer finishes. */
+		void updatePreview() noexcept;
 		/** @brief Freezes/resumes all mixing, preserving voice cursors. */
 		bool setPaused(bool paused) noexcept;
 		/** @brief Removes every gameplay voice, including individually paused voices. */
@@ -60,5 +72,6 @@ namespace Engine
 		AudioSystem& operator=(const AudioSystem&) = delete;
 		struct Impl;
 		std::unique_ptr<Impl> m_impl;
+		AudioClipHandle loadInternal(const std::filesystem::path& path, bool replaceCached);
 	};
 }

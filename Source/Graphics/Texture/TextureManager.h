@@ -75,6 +75,18 @@ namespace Engine
 		 */
 		TextureHandle load(const std::filesystem::path& path, const TextureLoadDesc& desc);
 		/**
+		 * @brief Recreates every cached variant of a registered texture path in place.
+		 * @details Existing handles remain valid; old GPU resources are retired through Texture's fence checks.
+		 * @param guid Registered texture asset identifier.
+		 * @return True when all loaded variants were refreshed or no variant was cached.
+		 * @thread_safety Call at the editor/render thread barrier.
+		 */
+		bool refreshAsset(const AssetGUID& guid);
+		/** @brief Reads saved per-asset import settings, returning false when no override exists. */
+		bool getImportSettings(const AssetGUID& guid, TextureLoadDesc& settings) const;
+		/** @brief Saves a versioned per-asset import override to local Library data. */
+		bool setImportSettings(const AssetGUID& guid, const TextureLoadDesc& settings);
+		/**
 		 * @brief Loads an uncached texture for temporary editor previews.
 		 * @details The caller must unload the returned handle when it is no longer displayed.
 		 * @param path Texture file to load.
@@ -232,6 +244,8 @@ namespace Engine
 		 * @return 成功時は true
 		 */
 		bool createDefaultTextures();
+		bool loadImportSettings();
+		bool saveImportSettings(const std::unordered_map<AssetGUID, TextureLoadDesc, ObjectGUIDHash>& settings) const;
 
 		/**
 		 * @brief テクスチャを実際にロードする（キャッシュ処理なし）
@@ -272,6 +286,7 @@ namespace Engine
 		std::unordered_multimap<std::filesystem::path, CachedTexture> m_pathToHandle;      //!< パス → ハンドルインデックスのマッピング
 		std::unordered_map<AssetGUID, std::filesystem::path, ObjectGUIDHash> m_guidToPath; //!< GUIDからAsset Pathへの対応
 		std::unordered_map<std::filesystem::path, AssetGUID> m_pathToGuid;                 //!< Asset PathからGUIDへの対応
+		std::unordered_map<AssetGUID, TextureLoadDesc, ObjectGUIDHash> m_importSettings;
 		mutable std::mutex m_assetPathMutex;                                               //!< GUIDとPathの対応を保護するMutex
 
 		// デフォルトテクスチャ

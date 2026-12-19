@@ -11,6 +11,7 @@
 #include "Core\Scene\SceneManager.h"
 #include "Core\System\Dialog.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Assets\AssetActions.h"
 #include "Core\Serialization\SerializationVersions.h"
 #include "Generated\FlatBuffers\StateMachineComponent_generated.h"
 #include "StateMachine\StateMachineActionRegistry.h"
@@ -641,6 +642,20 @@ namespace Engine
 	void StateMachineComponent::onImGui()
 	{
 		refreshAsset();
+		ImGui::Button("Drop .statemachine asset here", ImVec2(-1.0f, 0.0f));
+		std::filesystem::path droppedAssetPath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedAssetPath))
+		{
+			if (_wcsicmp(droppedAssetPath.extension().c_str(), L".statemachine") != 0)
+				LOG_ERROR("[StateMachine] Only .statemachine assets can be assigned here.");
+			else
+			{
+				const StateMachineAssetHandle droppedAsset =
+					StateMachineAssetManager::instance().load(droppedAssetPath);
+				if (!droppedAsset.isValid() || !setStateMachine(droppedAsset))
+					LOG_ERROR("[StateMachine] Dropped State Machine asset could not be loaded or assigned.");
+			}
+		}
 		if (m_asset != nullptr)
 		{
 			ImGui::Text("Asset: %s", m_asset->name.c_str());

@@ -762,4 +762,127 @@ namespace Engine
 			LOG_WARNING("[AssetRegistry] Move committed, but the original file could not be removed (Windows error: {}).", GetLastError());
 		return true;
 	}
+
+	bool AssetRegistry::relink(const AssetGUID& guid, const std::filesystem::path& path)
+	{
+		const std::scoped_lock lock(m_mutex);
+		if (!guid.isValid() || path.empty() || path.filename().empty())
+		{
+			LOG_ERROR("[AssetRegistry] Invalid asset relink request.");
+			return false;
+		}
+		std::error_code error;
+		const auto assets = std::filesystem::canonical(m_root / L"Assets", error);
+		if (error)
+		{
+			LOG_ERROR("[AssetRegistry] Cannot resolve Assets directory: {}", error.message());
+			return false;
+		}
+		const auto writeLock = acquireWriteLock(assets);
+		if (!writeLock) return false;
+		m_loaded = false;
+		m_loadFailed = false;
+		if (!load()) return false;
+		const auto candidate = (path.is_absolute() ? path : m_root / path).lexically_normal();
+		const auto resolved = std::filesystem::canonical(candidate, error);
+		if (error || !samePath(candidate, resolved)
+			|| !std::filesystem::is_regular_file(resolved, error) || error)
+		{
+			LOG_ERROR("[AssetRegistry] Relink target must be an existing regular file without links.");
+			return false;
+		}
+		const auto relative = resolved.lexically_relative(assets);
+		if (relative.empty() || *relative.begin() == L"..")
+		{
+			LOG_ERROR("[AssetRegistry] Relink target must be inside Assets.");
+			return false;
+		}
+		const auto newPath = (std::filesystem::path(L"Assets") / relative).lexically_normal();
+		if (!validRelativePath(newPath) || samePath(newPath, std::filesystem::path(L"Assets") / REGISTRY_NAME)
+			|| samePath(newPath, std::filesystem::path(L"Assets") / LOCK_NAME))
+		{
+			LOG_ERROR("[AssetRegistry] Invalid asset relink target.");
+			return false;
+		}
+		for (const auto& entry : m_entries)
+			if (entry.first != guid && samePath(entry.second, newPath))
+			{
+				LOG_ERROR("[AssetRegistry] Relink target already belongs to another GUID.");
+				return false;
+			}
+		HANDLE rawFile = CreateFileW(resolved.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+			OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+		if (rawFile == INVALID_HANDLE_VALUE)
+		{
+			LOG_ERROR("[AssetRegistry] Cannot lock relink target (Windows error: {}).", GetLastError());
+			return false;
+		}
+		FileHandle fileHandle(rawFile);
+		BY_HANDLE_FILE_INFORMATION fileInfo{};
+		if (!GetFileInformationByHandle(fileHandle.get(), &fileInfo)
+			|| (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+		{
+			LOG_ERROR("[AssetRegistry] Relink target is not a readable regular file.");
+			return false;
+		}
+		auto updated = m_entries;
+		updated.insert_or_assign(guid, newPath);
+		if (!save(updated))
+			return false;
+		m_entries = std::move(updated);
+		m_revision.fetch_add(1, std::memory_order_release);
+		return true;
+	}
+
+	bool AssetRegistry::commitReimport(const AssetGUID& guid, const std::filesystem::path& expectedPath,
+		const std::filesystem::path& source, const std::function<bool()>& replace,
+		const std::function<bool()>& rollback)
+	{
+		const std::scoped_lock lock(m_mutex);
+		if (!guid.isValid() || expectedPath.empty() || source.empty() || !replace || !rollback)
+		{
+			LOG_ERROR("[AssetRegistry] Invalid reimport transaction.");
+			return false;
+		}
+		std::error_code error;
+		const auto assets = std::filesystem::canonical(m_root / L"Assets", error);
+		if (error)
+		{
+			LOG_ERROR("[AssetRegistry] Cannot resolve Assets directory: {}", error.message());
+			return false;
+		}
+		const auto writeLock = acquireWriteLock(assets);
+		if (!writeLock) return false;
+		m_loaded = false;
+		m_loadFailed = false;
+		if (!load()) return false;
+		const auto found = m_entries.find(guid);
+		if (found == m_entries.end())
+		{
+			LOG_ERROR("[AssetRegistry] Cannot reimport an unregistered GUID.");
+			return false;
+		}
+		const auto registeredPath = std::filesystem::weakly_canonical(m_root / found->second, error);
+		if (error || !samePath(registeredPath, expectedPath))
+		{
+			LOG_ERROR("[AssetRegistry] Reimport destination changed before commit.");
+			return false;
+		}
+		AssetSourceStatus sourceStatus;
+		if (!Detail::inspectAssetSource(m_root, guid, found->second, sourceStatus)
+			|| !sourceStatus.hasRecord || !samePath(sourceStatus.sourcePath, source))
+		{
+			LOG_ERROR("[AssetRegistry] Reimport source record changed before commit.");
+			return false;
+		}
+		if (!replace())
+			return false;
+		if (!Detail::recordAssetSource(m_root, guid, found->second, source, true))
+		{
+			if (!rollback())
+				LOG_ERROR("[AssetRegistry] Reimport rollback failed after source-record update failure.");
+			return false;
+		}
+		return true;
+	}
 }

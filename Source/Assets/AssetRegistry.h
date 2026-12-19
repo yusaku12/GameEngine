@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <unordered_map>
@@ -82,6 +83,29 @@ namespace Engine
 		 * @return True when the registry refers to the new file.
 		 */
 		bool move(const AssetGUID& guid, const std::filesystem::path& destination);
+		/**
+		 * @brief Relinks a GUID to an explicitly selected existing file inside Assets.
+		 * @details The old file is not moved or deleted. Existing GUID/path conflicts are rejected.
+		 * @param guid Persistent asset identifier whose path is being repaired.
+		 * @param path Existing replacement file inside Assets.
+		 * @return True when the registry now maps the GUID to the replacement.
+		 */
+		bool relink(const AssetGUID& guid, const std::filesystem::path& path);
+		/**
+		 * @brief Commits a validated reimport while holding the registry write lock.
+		 * @details The replacement callback runs only if the GUID still maps to expectedPath.
+		 * If updating the local source record fails, rollback is called before releasing the lock.
+		 * Callbacks must not call back into this registry.
+		 * @param guid Managed asset identifier.
+		 * @param expectedPath Absolute current destination path.
+		 * @param source Canonical linked source path.
+		 * @param replace Atomically replaces the destination and retains a backup for rollback.
+		 * @param rollback Restores the prior destination after a failed source-record update.
+		 * @return True when both the file and source record were committed.
+		 */
+		bool commitReimport(const AssetGUID& guid, const std::filesystem::path& expectedPath,
+			const std::filesystem::path& source, const std::function<bool()>& replace,
+			const std::function<bool()>& rollback);
 		/**
 		 * @brief Records an identical source file for a managed asset in local configuration.
 		 * @details The registry is reloaded and locked against concurrent managed moves.

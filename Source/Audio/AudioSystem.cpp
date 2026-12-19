@@ -9,6 +9,8 @@
 #include <cstring>
 #include <atomic>
 #include <bit>
+#include <cmath>
+#include <optional>
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
 #include "Core\Math\Transform.h"
@@ -69,6 +71,7 @@ namespace Engine
 			bool missingListenerLogged = false;
 		};
 		std::unordered_map<const AudioSourceComponent*, Voice> voices;
+		std::optional<Voice> previewVoice;
 		ObjectGUID listenerGuid;
 		Vector3 previousListener = Vector3::Zero;
 		bool listenerErrorLogged = false;
@@ -76,7 +79,8 @@ namespace Engine
 
 		std::shared_ptr<const Clip> get(const AudioClipHandle handle) const noexcept
 		{
-			return handle.isValid() && handle.index < clips.size() && clips[handle.index]->generation == handle.generation
+			return handle.isValid() && handle.index < clips.size() && clips[handle.index]
+				&& clips[handle.index]->generation == handle.generation
 				? clips[handle.index] : nullptr;
 		}
 	};
@@ -132,6 +136,22 @@ namespace Engine
 
 	AudioClipHandle AudioSystem::load(const std::filesystem::path& path)
 	{
+		return loadInternal(path, false);
+	}
+
+	bool AudioSystem::validateWav(const std::filesystem::path& path)
+	{
+		AudioSystem validator;
+		return validator.load(path).isValid();
+	}
+
+	AudioClipHandle AudioSystem::reload(const std::filesystem::path& path)
+	{
+		return loadInternal(path, true);
+	}
+
+	AudioClipHandle AudioSystem::loadInternal(const std::filesystem::path& path, const bool replaceCached)
+	{
 		if (path.empty())
 		{
 			LOG_ERROR("[Audio] WAV path is empty.");
@@ -144,9 +164,17 @@ namespace Engine
 			LOG_ERROR("[Audio] Cannot resolve WAV path: {}", error.message());
 			return {};
 		}
+		std::optional<std::size_t> replacementIndex;
 		for (std::size_t index = 0; index < m_impl->clips.size(); ++index)
-			if (m_impl->clips[index]->path == normalized)
-				return { static_cast<std::uint32_t>(index), m_impl->clips[index]->generation };
+		{
+			if (m_impl->clips[index] && m_impl->clips[index]->path == normalized)
+			{
+				if (!replaceCached)
+					return { static_cast<std::uint32_t>(index), m_impl->clips[index]->generation };
+				replacementIndex = index;
+				break;
+			}
+		}
 		std::ifstream file(normalized, std::ios::binary | std::ios::ate);
 		const auto size = file ? file.tellg() : std::streampos(-1);
 		if (size < 12 || size > static_cast<std::streamoff>(MAX_WAV_BYTES))
@@ -241,14 +269,30 @@ namespace Engine
 			LOG_ERROR("[Audio] Unsupported or inconsistent WAV format; use mono/stereo PCM or float.");
 			return {};
 		}
-		if (m_impl->nextGeneration == 0 || m_impl->clips.size() >= UINT32_MAX)
+		if (!replacementIndex && (m_impl->nextGeneration == 0 || m_impl->clips.size() >= UINT32_MAX))
 		{
 			LOG_ERROR("[Audio] Clip handle capacity exhausted.");
 			return {};
 		}
 		clip->path = normalized;
-		clip->generation = m_impl->nextGeneration++;
-		const AudioClipHandle handle{ static_cast<std::uint32_t>(m_impl->clips.size()), clip->generation };
+		if (replacementIndex)
+			clip->generation = m_impl->clips[*replacementIndex]->generation;
+		else
+			clip->generation = m_impl->nextGeneration++;
+		const AudioClipHandle handle{
+			replacementIndex ? static_cast<std::uint32_t>(*replacementIndex)
+				: static_cast<std::uint32_t>(m_impl->clips.size()),
+			clip->generation
+		};
+		if (replacementIndex)
+		{
+			const auto previous = m_impl->clips[*replacementIndex];
+			std::erase_if(m_impl->voices, [&previous](const auto& entry) { return entry.second.clip == previous; });
+			if (m_impl->previewVoice && m_impl->previewVoice->clip == previous)
+				m_impl->previewVoice.reset();
+			m_impl->clips[*replacementIndex] = std::move(clip);
+			return handle;
+		}
 		m_impl->clips.push_back(std::move(clip));
 		return handle;
 	}
@@ -300,6 +344,7 @@ namespace Engine
 	void AudioSystem::stopAll() noexcept
 	{
 		m_impl->voices.clear();
+		stopPreview();
 		m_impl->listenerGuid = {};
 		m_impl->listenerErrorLogged = false;
 	}
@@ -320,6 +365,50 @@ namespace Engine
 		XAUDIO2_VOICE_STATE state{};
 		found->second.native->GetState(&state);
 		return static_cast<double>(state.SamplesPlayed) / found->second.clip->format.Format.nSamplesPerSec;
+	}
+	bool AudioSystem::playPreview(const std::filesystem::path& path, const float volume)
+	{
+		if (!std::isfinite(volume) || volume < 0.0f || volume > 1.0f)
+		{
+			LOG_ERROR("[Audio] Preview volume must be finite and between 0 and 1.");
+			return false;
+		}
+		const auto handle = load(path);
+		const auto clip = m_impl->get(handle);
+		if (!clip || !initialize())
+			return false;
+		IXAudio2SourceVoice* native = nullptr;
+		if (!audioResult(m_impl->engine->CreateSourceVoice(&native, &clip->format.Format), "Create preview voice"))
+			return false;
+		Impl::Voice voice;
+		voice.clip = clip;
+		voice.native.reset(native);
+		XAUDIO2_BUFFER buffer{};
+		buffer.AudioBytes = static_cast<UINT32>(clip->bytes.size());
+		buffer.pAudioData = clip->bytes.data();
+		buffer.Flags = XAUDIO2_END_OF_STREAM;
+		if (!audioResult(native->SetVolume(volume), "Set preview volume")
+			|| !audioResult(native->SubmitSourceBuffer(&buffer), "Submit preview buffer")
+			|| !audioResult(native->Start(), "Start preview voice"))
+			return false;
+		stopPreview();
+		m_impl->previewVoice = std::move(voice);
+		return true;
+	}
+	void AudioSystem::stopPreview() noexcept { m_impl->previewVoice.reset(); }
+	bool AudioSystem::isPreviewPlaying() noexcept
+	{
+		updatePreview();
+		return m_impl->previewVoice.has_value();
+	}
+	void AudioSystem::updatePreview() noexcept
+	{
+		if (!m_impl->previewVoice)
+			return;
+		XAUDIO2_VOICE_STATE state{};
+		m_impl->previewVoice->native->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+		if (state.BuffersQueued == 0)
+			stopPreview();
 	}
 	void AudioSystem::pause(AudioSourceComponent& source, const bool paused) noexcept
 	{

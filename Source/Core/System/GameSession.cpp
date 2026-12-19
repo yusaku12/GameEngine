@@ -338,6 +338,7 @@ namespace Engine
 		RuntimeUI::instance().capture(manager.getActiveScene(), *manager.getPersistentScene());
 		if (m_state == PlayState::Playing)
 			AudioSystem::instance().update(manager.getActiveScene(), *manager.getPersistentScene(), time.deltaTime());
+		AudioSystem::instance().updatePreview();
 		if (m_mode == ExecutionMode::Editor)
 			PhysicsSystem::instance().drawDebug();
 	}

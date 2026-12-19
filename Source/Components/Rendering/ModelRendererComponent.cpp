@@ -287,6 +287,27 @@ namespace Engine
 					ImGui::TextUnformatted(texture.name);
 					ImGui::SameLine(150.0f);
 					ImGui::TextDisabled("%s", texturePath.empty() ? "None" : texturePath.filename().string().c_str());
+					ImGui::Button("Drop compatible texture here", ImVec2(-1.0f, 0.0f));
+					std::filesystem::path droppedTexturePath;
+					if (Editor::AssetActions::acceptAssetDrop(droppedTexturePath))
+					{
+						std::filesystem::path importedPath;
+						const AssetGUID droppedGuid = textures.importAssetPath(droppedTexturePath, importedPath);
+						if (!droppedGuid.isValid())
+							LOG_ERROR("[MaterialEditor] Dropped texture could not be imported or registered.");
+						else
+						{
+							MaterialAsset withTexture = edited;
+							withTexture.textures.*texture.member = droppedGuid;
+							withTexture.textures.*texture.pathMember = importedPath;
+							if (texture.member == &MaterialTextureReferences::normal)
+								withTexture.shaderKeywords |= toMask(MaterialKeyword::UseNormalMap);
+							else if (texture.member == &MaterialTextureReferences::emissive)
+								withTexture.shaderKeywords |= toMask(MaterialKeyword::UseEmissiveMap);
+							if (!manager.update(handle, std::move(withTexture)))
+								LOG_ERROR("[MaterialEditor] Dropped texture could not be assigned.");
+						}
+					}
 					if (ImGui::Button("Select..."))
 						requestTextureSelection(handle, texture.member, texture.pathMember);
 					ImGui::SameLine();
@@ -993,7 +1014,30 @@ namespace Engine
 					}
 					ImGui::EndCombo();
 				}
-				ImGui::SameLine();
+				ImGui::Button("Drop .mat/.material here", ImVec2(-1.0f, 0.0f));
+				std::filesystem::path droppedMaterialPath;
+				if (Editor::AssetActions::acceptAssetDrop(droppedMaterialPath))
+				{
+					std::wstring extension = droppedMaterialPath.extension().wstring();
+					std::transform(extension.begin(), extension.end(), extension.begin(),
+						[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+					if (extension != L".mat" && extension != L".material")
+						m_loadStatus = "Only .mat and .material assets can be assigned to a material slot.";
+					else
+					{
+						const MaterialHandle droppedMaterial = materials.load(droppedMaterialPath);
+						const AssetGUID droppedGuid = droppedMaterial.isValid()
+							? AssetRegistry::instance().registerPath(droppedMaterialPath) : AssetGUID{};
+						if (!droppedGuid.isValid()
+							|| !setManagedMaterialOverride(slotIndex, droppedMaterial))
+							m_loadStatus = "Dropped material could not be loaded or registered; see the engine log.";
+						else
+						{
+							m_inspectedMaterial = droppedMaterial;
+							m_loadStatus = "Material assigned from Asset Browser.";
+						}
+					}
+				}
 				if (ImGui::Button("Open Material"))
 					m_inspectedMaterial = resolvedMaterial;
 				ImGui::SameLine();

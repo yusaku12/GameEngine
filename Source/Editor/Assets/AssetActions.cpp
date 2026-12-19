@@ -1,6 +1,7 @@
 #include "Pch.h"
 #include "Editor\Assets\AssetActions.h"
 #include "Assets\AssetRegistry.h"
+#include "Audio\AudioSystem.h"
 #include "Core\Containers\String.h"
 #include "Core\Logging\Logger.h"
 #include "Core\System\Dialog.h"
@@ -55,6 +56,11 @@ namespace Engine::Editor::AssetActions
 			return std::find(supported.begin(), supported.end(), extension) != supported.end();
 		}
 
+		bool isAudioExtension(const std::filesystem::path& path)
+		{
+			return _wcsicmp(path.extension().c_str(), L".wav") == 0;
+		}
+
 		std::filesystem::path temporarySibling(const std::filesystem::path& destination,
 			const wchar_t* suffix)
 		{
@@ -86,6 +92,151 @@ namespace Engine::Editor::AssetActions
 					removeTemporaryFile(path);
 			}
 		};
+
+		template<typename IsSupported, typename Validate>
+		bool reimportAssetSource(const AssetGUID& guid, const char* assetType,
+			IsSupported isSupported, Validate validate)
+		{
+			if (!guid.isValid())
+			{
+				LOG_ERROR("[AssetImport] Cannot reimport {} with an invalid asset ID.", assetType);
+				return false;
+			}
+			AssetRegistry& registry = AssetRegistry::instance();
+			AssetSourceStatus sourceStatus;
+			std::filesystem::path destination;
+			if (!registry.find(guid, destination) || !registry.inspectSource(guid, sourceStatus)
+				|| !sourceStatus.hasRecord || sourceStatus.sourcePath.empty())
+			{
+				LOG_ERROR("[AssetImport] A registered local source is required for {} reimport.", assetType);
+				return false;
+			}
+			if (!isSupported(destination) || !isSupported(sourceStatus.sourcePath)
+				|| _wcsicmp(destination.extension().c_str(), sourceStatus.sourcePath.extension().c_str()) != 0)
+			{
+				LOG_ERROR("[AssetImport] Reimport requires matching supported {} file extensions.", assetType);
+				return false;
+			}
+
+			std::error_code error;
+			const auto canonicalSource = std::filesystem::canonical(sourceStatus.sourcePath, error);
+			if (error)
+			{
+				LOG_ERROR("[AssetImport] Cannot resolve linked {} source: {}", assetType, error.message());
+				return false;
+			}
+			const auto canonicalDestination = std::filesystem::weakly_canonical(destination, error);
+			if (error || canonicalDestination.empty())
+			{
+				LOG_ERROR("[AssetImport] Cannot resolve managed {} destination: {}", assetType, error.message());
+				return false;
+			}
+			const auto canonicalAssets = std::filesystem::canonical(L"Assets", error);
+			if (error)
+			{
+				LOG_ERROR("[AssetImport] Cannot resolve Assets root: {}", error.message());
+				return false;
+			}
+			const auto relativeDestination = canonicalDestination.lexically_relative(canonicalAssets);
+			if (relativeDestination.empty() || *relativeDestination.begin() == L"..")
+			{
+				LOG_ERROR("[AssetImport] Reimport destination resolves outside Assets.");
+				return false;
+			}
+
+			WinHandle sourceHandle(CreateFileW(canonicalSource.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+				OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+			if (sourceHandle.get() == INVALID_HANDLE_VALUE)
+			{
+				LOG_ERROR("[AssetImport] Cannot lock {} source (Windows error {}).", assetType, GetLastError());
+				return false;
+			}
+			FILE_ATTRIBUTE_TAG_INFO sourceInfo{};
+			if (!GetFileInformationByHandleEx(sourceHandle.get(), FileAttributeTagInfo, &sourceInfo, sizeof(sourceInfo))
+				|| (sourceInfo.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+			{
+				LOG_ERROR("[AssetImport] Linked {} source is not a regular non-link file.", assetType);
+				return false;
+			}
+
+			const std::filesystem::path staged = temporarySibling(canonicalDestination, L".reimport-");
+			const std::filesystem::path backup = temporarySibling(canonicalDestination, L".backup-");
+			TemporaryFileCleanup stagedCleanup{ staged };
+			TemporaryFileCleanup backupCleanup{ backup };
+			if (!CopyFileW(canonicalSource.c_str(), staged.c_str(), TRUE))
+			{
+				LOG_ERROR("[AssetImport] Cannot stage {} source (Windows error {}).", assetType, GetLastError());
+				return false;
+			}
+			if (!validate(staged))
+			{
+				LOG_ERROR("[AssetImport] Reimport source is not a valid supported {}.", assetType);
+				return false;
+			}
+
+			bool destinationExists = false;
+			const auto replaceDestination = [&]
+				{
+					HANDLE destinationHandle = CreateFileW(canonicalDestination.c_str(), FILE_READ_ATTRIBUTES,
+						FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+						FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+					if (destinationHandle != INVALID_HANDLE_VALUE)
+					{
+						destinationExists = true;
+						BY_HANDLE_FILE_INFORMATION destinationInfo{};
+						FILE_ATTRIBUTE_TAG_INFO destinationAttributes{};
+						const bool inspected = GetFileInformationByHandle(destinationHandle, &destinationInfo)
+							&& GetFileInformationByHandleEx(destinationHandle, FileAttributeTagInfo,
+								&destinationAttributes, sizeof(destinationAttributes));
+						CloseHandle(destinationHandle);
+						if (!inspected
+							|| (destinationAttributes.FileAttributes
+								& (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+							|| destinationInfo.nNumberOfLinks != 1)
+						{
+							LOG_ERROR("[AssetImport] Reimport refused: destination is not an exclusive regular file.");
+							return false;
+						}
+					}
+					else
+					{
+						const DWORD error = GetLastError();
+						if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+						{
+							LOG_ERROR("[AssetImport] Cannot inspect managed destination (Windows error {}).", error);
+							return false;
+						}
+					}
+
+					const bool replaced = destinationExists
+						? ReplaceFileW(canonicalDestination.c_str(), staged.c_str(), backup.c_str(),
+							REPLACEFILE_WRITE_THROUGH, nullptr, nullptr) != FALSE
+						: MoveFileExW(staged.c_str(), canonicalDestination.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+					if (!replaced)
+						LOG_ERROR("[AssetImport] Cannot atomically replace managed {} (Windows error {}).",
+							assetType, GetLastError());
+					return replaced;
+				};
+			const auto restoreDestination = [&]
+			{
+				const bool restored = destinationExists
+					? MoveFileExW(backup.c_str(), canonicalDestination.c_str(),
+						MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE
+					: DeleteFileW(canonicalDestination.c_str()) != FALSE;
+				if (!restored)
+				{
+					backupCleanup.preserve = true;
+					LOG_ERROR("[AssetImport] Reimport rollback failed; inspect the asset and backup '{}'.",
+						String::fromWide(backup.c_str()).c_str());
+				}
+				return restored;
+			};
+			if (!registry.commitReimport(guid, canonicalDestination, canonicalSource,
+				replaceDestination, restoreDestination))
+				return false;
+			LOG_INFO("[AssetImport] {} reimported and validated.", assetType);
+			return true;
+		}
 	}
 
 	void drawAssetDragSource(const std::filesystem::path& path, const char* label)
@@ -159,146 +310,14 @@ namespace Engine::Editor::AssetActions
 
 	bool reimportTextureSource(const AssetGUID& guid)
 	{
-		if (!guid.isValid())
-		{
-			LOG_ERROR("[AssetImport] Cannot reimport a texture with an invalid asset ID.");
-			return false;
-		}
+		return reimportAssetSource(guid, "texture", isTextureExtension,
+			[](const std::filesystem::path& path) { return Texture::validateFile(path); });
+	}
 
-		AssetRegistry& registry = AssetRegistry::instance();
-		AssetSourceStatus sourceStatus;
-		std::filesystem::path destination;
-		if (!registry.find(guid, destination) || !registry.inspectSource(guid, sourceStatus)
-			|| !sourceStatus.hasRecord || sourceStatus.sourcePath.empty())
-		{
-			LOG_ERROR("[AssetImport] A registered local source is required for texture reimport.");
-			return false;
-		}
-		if (!isTextureExtension(destination) || !isTextureExtension(sourceStatus.sourcePath)
-			|| _wcsicmp(destination.extension().c_str(), sourceStatus.sourcePath.extension().c_str()) != 0)
-		{
-			LOG_ERROR("[AssetImport] Reimport is limited to matching supported image file extensions.");
-			return false;
-		}
-
-		std::error_code error;
-		const auto canonicalSource = std::filesystem::canonical(sourceStatus.sourcePath, error);
-		if (error)
-		{
-			LOG_ERROR("[AssetImport] Cannot resolve the linked texture source: {}", error.message());
-			return false;
-		}
-		const auto canonicalDestination = std::filesystem::weakly_canonical(destination, error);
-		if (error || canonicalDestination.empty())
-		{
-			LOG_ERROR("[AssetImport] Cannot resolve the managed texture destination: {}", error.message());
-			return false;
-		}
-		const auto canonicalAssets = std::filesystem::canonical(L"Assets", error);
-		if (error)
-		{
-			LOG_ERROR("[AssetImport] Cannot resolve the Assets root: {}", error.message());
-			return false;
-		}
-		const auto relativeDestination = canonicalDestination.lexically_relative(canonicalAssets);
-		if (relativeDestination.empty() || *relativeDestination.begin() == L"..")
-		{
-			LOG_ERROR("[AssetImport] Reimport destination resolves outside Assets.");
-			return false;
-		}
-
-		WinHandle sourceHandle(CreateFileW(canonicalSource.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-			OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-		if (sourceHandle.get() == INVALID_HANDLE_VALUE)
-		{
-			LOG_ERROR("[AssetImport] Cannot lock the source texture (Windows error {}).", GetLastError());
-			return false;
-		}
-		FILE_ATTRIBUTE_TAG_INFO sourceInfo{};
-		if (!GetFileInformationByHandleEx(sourceHandle.get(), FileAttributeTagInfo, &sourceInfo, sizeof(sourceInfo))
-			|| (sourceInfo.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
-		{
-			LOG_ERROR("[AssetImport] The linked source is not a regular non-link file.");
-			return false;
-		}
-
-		const std::filesystem::path staged = temporarySibling(canonicalDestination, L".reimport-");
-		const std::filesystem::path backup = temporarySibling(canonicalDestination, L".backup-");
-		TemporaryFileCleanup stagedCleanup{ staged };
-		TemporaryFileCleanup backupCleanup{ backup };
-		if (!CopyFileW(canonicalSource.c_str(), staged.c_str(), TRUE))
-		{
-			const DWORD code = GetLastError();
-			LOG_ERROR("[AssetImport] Cannot stage the source texture (Windows error {}).", code);
-			return false;
-		}
-		if (!Texture::validateFile(staged))
-		{
-			LOG_ERROR("[AssetImport] Reimport source is not a valid supported texture.");
-			return false;
-		}
-
-		bool destinationExists = false;
-		HANDLE destinationHandle = CreateFileW(canonicalDestination.c_str(), FILE_READ_ATTRIBUTES,
-			FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-			FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-		if (destinationHandle != INVALID_HANDLE_VALUE)
-		{
-			destinationExists = true;
-			BY_HANDLE_FILE_INFORMATION destinationInfo{};
-			FILE_ATTRIBUTE_TAG_INFO destinationAttributes{};
-			const bool inspected = GetFileInformationByHandle(destinationHandle, &destinationInfo)
-				&& GetFileInformationByHandleEx(destinationHandle, FileAttributeTagInfo,
-					&destinationAttributes, sizeof(destinationAttributes));
-			if (!inspected
-				|| (destinationAttributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
-				|| destinationInfo.nNumberOfLinks != 1)
-			{
-				CloseHandle(destinationHandle);
-				LOG_ERROR("[AssetImport] Reimport refused: destination is not an exclusive regular file.");
-				return false;
-			}
-			CloseHandle(destinationHandle);
-		}
-		else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
-		{
-			const DWORD code = GetLastError();
-			LOG_ERROR("[AssetImport] Cannot inspect the managed texture destination (Windows error {}).", code);
-			return false;
-		}
-
-		bool replaced = false;
-		if (destinationExists)
-			replaced = ReplaceFileW(canonicalDestination.c_str(), staged.c_str(), backup.c_str(),
-				REPLACEFILE_WRITE_THROUGH, nullptr, nullptr) != FALSE;
-		else
-			replaced = MoveFileExW(staged.c_str(), canonicalDestination.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
-		if (!replaced)
-		{
-			const DWORD code = GetLastError();
-			LOG_ERROR("[AssetImport] Cannot atomically replace the managed texture (Windows error {}).", code);
-			return false;
-		}
-
-		if (!registry.updateSource(guid, canonicalSource))
-		{
-			bool restored = false;
-			if (destinationExists)
-				restored = MoveFileExW(backup.c_str(), canonicalDestination.c_str(),
-					MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-			else
-				restored = DeleteFileW(canonicalDestination.c_str()) != FALSE;
-			if (!restored)
-			{
-				backupCleanup.preserve = true;
-				LOG_ERROR("[AssetImport] Source record update failed and the prior texture could not be restored; inspect the asset and backup '{}'.",
-					String::fromWide(backup.c_str()).c_str());
-			}
-			return false;
-		}
-
-		LOG_INFO("[AssetImport] Texture reimported with default runtime settings. Restart the application to refresh loaded textures.");
-		return true;
+	bool reimportAudioSource(const AssetGUID& guid)
+	{
+		return reimportAssetSource(guid, "WAV", isAudioExtension,
+			[](const std::filesystem::path& path) { return AudioSystem::validateWav(path); });
 	}
 
 	std::filesystem::path displayPath(const AssetGUID& guid, const std::filesystem::path& fallback)

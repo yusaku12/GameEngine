@@ -1,7 +1,12 @@
 ﻿#include "Pch.h"
 #include "Editor\ImGui\EditorUi.h"
 #include "Assets\AssetRegistry.h"
+#include "Assets\AssetImport.h"
+#include "Assets\ManagedAssetImport.h"
+#include "Assets\Material\Serialization\MaterialSerializer.h"
 #include "Assets\Model\ModelManager.h"
+#include "Assets\Model\Serialization\ModelSerializer.h"
+#include "Audio\AudioSystem.h"
 #include "Components\Animation\AnimatorComponent.h"
 #include "Components\Rendering\CameraComponent.h"
 #include "Components\Effects\ParticleEffectComponent.h"
@@ -26,6 +31,10 @@
 #include "UI\RuntimeUI.h"
 #include <imgui.h>
 #include <ImGuizmo.h>
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <optional>
 #include "Core\Logging\Logger.h"
 #include "Core\Containers\String.h"
 #include "Core\Math\MathTypes.h"
@@ -72,6 +81,7 @@ namespace Engine
 			Model,
 			Prefab,
 			Audio,
+			Material,
 			Other
 		};
 
@@ -94,6 +104,8 @@ namespace Engine
 				return BrowserAssetType::Prefab;
 			if (extension == L".wav")
 				return BrowserAssetType::Audio;
+			if (extension == L".mat" || extension == L".material")
+				return BrowserAssetType::Material;
 			return BrowserAssetType::Other;
 		}
 
@@ -105,9 +117,158 @@ namespace Engine
 			case BrowserAssetType::Model: return "Model";
 			case BrowserAssetType::Prefab: return "Prefab";
 			case BrowserAssetType::Audio: return "Audio";
+			case BrowserAssetType::Material: return "Material";
 			default: return "Other";
 			}
 		}
+
+		bool searchableTextAsset(const std::filesystem::path& path)
+			{
+				std::wstring extension = path.extension().wstring();
+				std::transform(extension.begin(), extension.end(), extension.begin(),
+					[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+				static constexpr std::array<std::wstring_view, 17> extensions{
+					L".txt", L".md", L".json", L".xml", L".yaml", L".yml", L".csv", L".ini",
+					L".cfg", L".cpp", L".h", L".hpp", L".inl", L".hlsl", L".glsl", L".shader", L".fx"
+				};
+				return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+			}
+
+			bool readSearchableText(const std::filesystem::path& path, const std::uintmax_t size,
+				std::string& content)
+			{
+				content.clear();
+				constexpr std::uintmax_t MAX_SEARCHABLE_TEXT_BYTES = 1024u * 1024u;
+				if (size > MAX_SEARCHABLE_TEXT_BYTES)
+					return true;
+				std::ifstream file(path, std::ios::binary);
+				content.resize(static_cast<std::size_t>(size));
+				if (!file || !file.read(content.data(), static_cast<std::streamsize>(content.size())))
+				{
+					content.clear();
+					return false;
+				}
+				if (content.find('\0') != std::string::npos)
+					content.clear();
+				return true;
+			}
+
+			bool validBrowserTags(const std::string_view tags) noexcept
+			{
+				if (tags.empty())
+					return true;
+				std::size_t count = 0;
+				std::size_t begin = 0;
+				while (begin < tags.size())
+				{
+					const std::size_t end = tags.find(',', begin);
+					const std::size_t length = (end == std::string_view::npos ? tags.size() : end) - begin;
+					if (length == 0 || length > 64 || ++count > 16
+						|| (end != std::string_view::npos && end + 1 == tags.size()))
+						return false;
+					const std::string_view tag = tags.substr(begin, length);
+					if (tag.front() == ' ' || tag.back() == ' '
+						|| !std::all_of(tag.begin(), tag.end(), [](const unsigned char value)
+							{
+								return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
+									|| (value >= '0' && value <= '9') || value == ' ' || value == '-' || value == '_' || value == '.';
+							}))
+						return false;
+					if (end == std::string_view::npos)
+						break;
+					begin = end + 1;
+				}
+				return true;
+			}
+
+			bool parseHexGuidPart(const std::string_view text, std::uint64_t& value) noexcept
+			{
+				if (text.size() != 16)
+					return false;
+				const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, 16);
+				return error == std::errc{} && end == text.data() + text.size();
+			}
+
+			AssetBrowserPreviewResult loadAssetBrowserPreview(const std::filesystem::path& path)
+			{
+				AssetBrowserPreviewResult preview;
+				auto extension = path.extension().wstring();
+				std::transform(extension.begin(), extension.end(), extension.begin(),
+					[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+				if (extension == L".model" || extension == L".mdl")
+				{
+					ModelResource model;
+					if (!Serialization::ModelSerializer{}.load(path, model))
+					{
+						preview.lines.emplace_back("Model data could not be loaded; inspect the engine log.");
+						return preview;
+					}
+					std::size_t vertexCount = 0;
+					std::size_t indexCount = 0;
+					for (const auto& mesh : model.meshes)
+					{
+						vertexCount += mesh.vertices.size();
+						indexCount += mesh.indices.size();
+					}
+					preview.lines.emplace_back("Meshes: " + std::to_string(model.meshes.size()));
+					preview.lines.emplace_back("Vertices: " + std::to_string(vertexCount));
+					preview.lines.emplace_back("Triangles: " + std::to_string(indexCount / 3));
+					preview.lines.emplace_back("Material slots: " + std::to_string(model.materialSlots.size()));
+					preview.lines.emplace_back("Nodes: " + std::to_string(model.nodes.size()));
+					preview.lines.emplace_back("Animations: " + std::to_string(model.animations.size()
+						+ model.animationClipGuids.size()));
+					preview.lines.emplace_back(std::string("Skeleton: ") + (model.skeleton ? "Yes" : "No"));
+				}
+				else if (extension == L".mat" || extension == L".material")
+				{
+					MaterialAsset material;
+					if (!Serialization::MaterialSerializer{}.load(path, material))
+					{
+						preview.lines.emplace_back("Material data could not be loaded; inspect the engine log.");
+						return preview;
+					}
+					preview.lines.emplace_back("Name: " + material.name);
+					preview.lines.emplace_back("Metallic: " + std::to_string(material.metallic));
+					preview.lines.emplace_back("Roughness: " + std::to_string(material.roughness));
+					preview.materialColor = { material.baseColor.x, material.baseColor.y,
+						material.baseColor.z, material.baseColor.w };
+					preview.hasMaterialColor = true;
+					preview.lines.emplace_back("Surface: " + std::string(material.renderState.surfaceType
+						== MaterialSurfaceType::Transparent ? "Transparent" : "Opaque"));
+					preview.lines.emplace_back("Texture references: "
+						+ std::to_string(static_cast<std::size_t>(material.textures.baseColor.isValid())
+							+ static_cast<std::size_t>(material.textures.normal.isValid())
+							+ static_cast<std::size_t>(material.textures.metallicRoughness.isValid())
+							+ static_cast<std::size_t>(material.textures.ambientOcclusion.isValid())
+							+ static_cast<std::size_t>(material.textures.emissive.isValid())));
+				}
+				else if (extension == L".prefab")
+				{
+					Prefab prefab;
+					if (!Serialization::PrefabSerializer{}.load(path, prefab))
+					{
+						preview.lines.emplace_back("Prefab data could not be loaded; inspect the engine log.");
+						return preview;
+					}
+					std::size_t nodeCount = 0;
+					std::size_t componentCount = 0;
+					const auto visit = [&](const auto& self, const PrefabNode& node, const std::size_t depth) -> void
+						{
+							++nodeCount;
+							componentCount += node.componentTypes.size();
+							if (preview.lines.size() < 24)
+								preview.lines.emplace_back(std::string(std::min(depth, std::size_t{ 8 }) * 2, ' ')
+									+ node.name + " (" + std::to_string(node.componentTypes.size()) + " components)");
+							for (const auto& child : node.children)
+								self(self, child, depth + 1);
+						};
+					visit(visit, prefab.getRoot(), 0);
+					preview.lines.insert(preview.lines.begin(), "Prefab hierarchy");
+					preview.lines.insert(preview.lines.begin() + 1, "Objects: " + std::to_string(nodeCount)
+						+ "; components: " + std::to_string(componentCount));
+				}
+				return preview;
+			}
 
 		const char* assetSourceStateName(const AssetSourceFileState state)
 		{
@@ -130,6 +291,11 @@ namespace Engine
 				L".ico", L".wdp", L".jxr", L".dds"
 			};
 			return std::find(supported.begin(), supported.end(), extension) != supported.end();
+		}
+
+		bool supportsSafeAudioReimport(const std::filesystem::path& path)
+		{
+			return _wcsicmp(path.extension().c_str(), L".wav") == 0;
 		}
 
 		/**
@@ -317,8 +483,10 @@ namespace Engine
 				ImGui::MenuItem("Asset Distribution", nullptr, &m_showAssetDistribution);
 				ImGui::EndMenu();
 			}
+			ImGui::BeginDisabled(!playing && m_assetBrowserReimportPending);
 			if (ImGui::Button(playing ? "Stop" : "Play"))
 				requestPlayTransition(!playing);
+			ImGui::EndDisabled();
 			ImGui::SameLine();
 			ImGui::BeginDisabled(!playing);
 			const bool paused = GameSession::instance().state() == PlayState::Paused;
@@ -523,6 +691,39 @@ namespace Engine
 					static_cast<unsigned long long>(entry.guid.high),
 					static_cast<unsigned long long>(entry.guid.low));
 			}
+			if (entry.status != Editor::AssetDependencyStatus::Available && entry.guid.isValid())
+			{
+				ImGui::PushID(static_cast<int>(entry.guid.high));
+				ImGui::PushID(static_cast<int>(entry.guid.low));
+				if (ImGui::Button("Relink GUID to existing asset..."))
+				{
+					static constexpr std::array filters{
+						FileDialogFilter{ L"Assets", L"*.*" },
+					};
+					std::vector<std::filesystem::path> paths;
+					const DialogResult result = Dialog::openFile(paths, L"Relink Asset",
+						std::filesystem::path(L"Assets"), filters, false,
+						static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw));
+					if (result == DialogResult::Ok && paths.size() == 1)
+					{
+						const bool extensionMatches = entry.path.empty()
+							|| _wcsicmp(entry.path.extension().c_str(), paths.front().extension().c_str()) == 0;
+						if (!extensionMatches)
+							m_assetDependencyStatus = "Relink rejected: the replacement extension must match the missing asset.";
+						else if (AssetRegistry::instance().relink(entry.guid, paths.front()))
+						{
+							m_assetDependencyStatus = "Asset reference relinked; refreshing the dependency scan.";
+							requestAssetDependencyRefresh();
+						}
+						else
+							m_assetDependencyStatus = "Relink failed; the registry was not changed.";
+					}
+					else if (result != DialogResult::Cancel)
+						m_assetDependencyStatus = "Relink dialog failed; the registry was not changed.";
+				}
+				ImGui::PopID();
+				ImGui::PopID();
+			}
 		}
 		ImGui::End();
 	}
@@ -583,7 +784,13 @@ namespace Engine
 								error.clear();
 							}
 							else
-								result.files.push_back({ path.lexically_relative(projectRoot), size });
+							{
+								AssetBrowserEntry asset{ path.lexically_relative(projectRoot), size };
+								if (searchableTextAsset(path)
+									&& !readSearchableText(path, size, asset.searchContent))
+									result.issues.push_back({ path, "Cannot read text content for search." });
+								result.files.push_back(std::move(asset));
+							}
 						}
 
 						iterator.increment(error);
@@ -621,6 +828,241 @@ namespace Engine
 		}
 	}
 
+	void EditorUi::importExternalAssets()
+	{
+		static constexpr std::array filters{
+			FileDialogFilter{ L"Supported Assets", L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.wdp;*.jxr;*.dds;*.tga;*.wav;*.model;*.mdl;*.mat;*.material" },
+		};
+		std::vector<std::filesystem::path> sources;
+		const DialogResult result = Dialog::openFile(sources, L"Import Assets", {}, filters, true,
+			static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw));
+		if (result == DialogResult::Cancel)
+			return;
+		if (result != DialogResult::Ok || sources.empty())
+		{
+			m_assetBrowserStatus = "External asset import dialog failed.";
+			LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
+			return;
+		}
+
+		std::size_t importedCount = 0;
+		std::size_t failedCount = 0;
+		for (const auto& source : sources)
+		{
+			std::wstring extension = source.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			bool succeeded = false;
+			try
+			{
+				if (browserAssetType(source) == BrowserAssetType::Image)
+				{
+					std::filesystem::path importedPath;
+					succeeded = TextureManager::instance().importAssetPath(source, importedPath).isValid();
+				}
+				else if (extension == L".wav" && AudioSystem::validateWav(source))
+				{
+					std::filesystem::path importedPath;
+					std::error_code error;
+					bool copied = false;
+					if (AssetImport::importFile(L".", source, L"Audio", importedPath, copied, error))
+					{
+						const AudioClipHandle clip = AudioSystem::instance().load(importedPath);
+						const AssetGUID guid = clip.isValid()
+							? AssetRegistry::instance().registerPath(importedPath) : AssetGUID{};
+						succeeded = guid.isValid();
+						if (succeeded && copied
+							&& !AssetRegistry::instance().recordSource(guid, source))
+							LOG_ERROR("[Asset Browser] WAV imported, but its source record could not be saved.");
+						if (!succeeded)
+							LOG_ERROR("[Asset Browser] WAV import failed after copying '{}'; copied file was retained.",
+								String::fromWide(importedPath.c_str()).c_str());
+					}
+					else
+						LOG_ERROR("[Asset Browser] WAV copy failed: {}", error.message());
+				}
+				else if (extension == L".model" || extension == L".mdl")
+				{
+					std::filesystem::path importedPath;
+					succeeded = ManagedAssetImport::model(source, importedPath).isValid();
+				}
+				else if (extension == L".mat" || extension == L".material")
+				{
+					std::filesystem::path importedPath;
+					succeeded = ManagedAssetImport::material(source, importedPath).isValid();
+				}
+				else
+					LOG_ERROR("[Asset Browser] Unsupported external asset type: {}",
+						String::fromWide(source.c_str()).c_str());
+			}
+			catch (const std::bad_alloc&)
+			{
+				LOG_ERROR("[Asset Browser] Import failed because memory allocation was unavailable.");
+			}
+			catch (const std::length_error&)
+			{
+				LOG_ERROR("[Asset Browser] Import failed because an asset exceeded supported limits.");
+			}
+			catch (const std::filesystem::filesystem_error& error)
+			{
+				LOG_ERROR("[Asset Browser] Import failed: {}", error.what());
+			}
+			catch (const std::system_error& error)
+			{
+				LOG_ERROR("[Asset Browser] Import failed: {}", error.what());
+			}
+			if (succeeded)
+				++importedCount;
+			else
+				++failedCount;
+		}
+		m_assetBrowserStatus = "Imported " + std::to_string(importedCount)
+			+ " asset(s); " + std::to_string(failedCount) + " failed.";
+		requestAssetBrowserRefresh();
+	}
+
+	bool EditorUi::loadAssetBrowserTags()
+	{
+		const std::filesystem::path path = L"Library\\AssetBrowserTags.txt";
+		std::error_code error;
+		if (!std::filesystem::exists(path, error))
+		{
+			if (error)
+			{
+				LOG_ERROR("[Asset Browser] Cannot inspect local tag metadata: {}", error.message());
+				return false;
+			}
+			m_assetBrowserTags.clear();
+			return true;
+		}
+		std::ifstream file(path);
+		std::string line;
+		if (!file || !std::getline(file, line) || line != "GE_ASSET_BROWSER_TAGS_V1")
+		{
+			LOG_ERROR("[Asset Browser] Local tag metadata has an invalid header.");
+			return false;
+		}
+		std::unordered_map<AssetGUID, std::string, ObjectGUIDHash> loaded;
+		try
+		{
+			while (std::getline(file, line))
+			{
+				const std::size_t separator = line.find('\t');
+				AssetGUID guid;
+				if (line.size() > 512 || separator != 32
+					|| !parseHexGuidPart(std::string_view(line).substr(0, 16), guid.high)
+					|| !parseHexGuidPart(std::string_view(line).substr(16, 16), guid.low)
+					|| !guid.isValid() || !validBrowserTags(std::string_view(line).substr(separator + 1))
+					|| !loaded.emplace(guid, line.substr(separator + 1)).second)
+				{
+					LOG_ERROR("[Asset Browser] Local tag metadata contains an invalid or duplicate record.");
+					return false;
+				}
+			}
+			if (file.bad())
+			{
+				LOG_ERROR("[Asset Browser] Failed reading local tag metadata.");
+				return false;
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[Asset Browser] Insufficient memory to load local tag metadata.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[Asset Browser] Local tag metadata exceeds supported capacity.");
+			return false;
+		}
+		m_assetBrowserTags = std::move(loaded);
+		return true;
+	}
+
+	bool EditorUi::saveAssetBrowserTags() const
+	{
+		std::error_code error;
+		std::filesystem::create_directories(L"Library", error);
+		if (error)
+		{
+			LOG_ERROR("[Asset Browser] Cannot create local tag directory: {}", error.message());
+			return false;
+		}
+		static std::atomic<std::uint64_t> sequence{ 0 };
+		const std::filesystem::path destination = L"Library\\AssetBrowserTags.txt";
+		const std::filesystem::path temporary = destination.wstring() + L".tmp-"
+			+ std::to_wstring(GetCurrentProcessId()) + L"-"
+			+ std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed));
+		struct TemporaryCleanup
+		{
+			std::filesystem::path path;
+			~TemporaryCleanup() { if (!path.empty()) DeleteFileW(path.c_str()); }
+		} cleanup{ temporary };
+		std::vector<std::pair<AssetGUID, std::string>> ordered;
+		try
+		{
+			ordered.reserve(m_assetBrowserTags.size());
+			for (const auto& entry : m_assetBrowserTags)
+			{
+				if (!entry.first.isValid() || !validBrowserTags(entry.second))
+				{
+					LOG_ERROR("[Asset Browser] Refusing to save invalid asset tags.");
+					return false;
+				}
+				if (!entry.second.empty())
+					ordered.push_back(entry);
+			}
+			std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right)
+				{
+					return left.first.high != right.first.high
+						? left.first.high < right.first.high : left.first.low < right.first.low;
+				});
+			std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+			if (!file)
+			{
+				LOG_ERROR("[Asset Browser] Cannot create local tag metadata.");
+				return false;
+			}
+			file << "GE_ASSET_BROWSER_TAGS_V1\n";
+			for (const auto& [guid, tags] : ordered)
+			{
+				file << std::hex << std::setfill('0') << std::setw(16) << guid.high
+					<< std::setw(16) << guid.low << std::dec << '\t' << tags << '\n';
+				if (!file)
+				{
+					LOG_ERROR("[Asset Browser] Failed writing local tag metadata.");
+					return false;
+				}
+			}
+			file.flush();
+			if (!file)
+			{
+				LOG_ERROR("[Asset Browser] Failed flushing local tag metadata.");
+				return false;
+			}
+			file.close();
+			if (!MoveFileExW(temporary.c_str(), destination.c_str(),
+				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				LOG_ERROR("[Asset Browser] Cannot atomically replace local tag metadata (Windows error {}).",
+					GetLastError());
+				return false;
+			}
+			cleanup.path.clear();
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[Asset Browser] Insufficient memory to save local tag metadata.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[Asset Browser] Local tag metadata exceeds supported capacity.");
+			return false;
+		}
+	}
+
 	void EditorUi::updateAssetBrowserTasks()
 	{
 		if (m_assetBrowserFuture.valid()
@@ -632,6 +1074,8 @@ namespace Engine
 				m_assetBrowserFiles = std::move(result.files);
 				m_assetBrowserIssues = std::move(result.issues);
 				m_hasAssetBrowserSnapshot = true;
+				m_assetBrowserPreviewRequested = false;
+				m_assetBrowserPreviewReady = false;
 				m_assetBrowserStatus = m_assetBrowserIssues.empty()
 					? "Asset list updated."
 					: "Asset list is incomplete; review scan issues below.";
@@ -734,44 +1178,148 @@ namespace Engine
 			{
 				const bool succeeded = m_assetBrowserReimportFuture.get();
 				m_assetBrowserReimportPending = false;
-				const auto selected = std::find_if(m_assetBrowserRegistryEntries.begin(),
-					m_assetBrowserRegistryEntries.end(), [this](const auto& entry)
-					{
-						return entry.second.lexically_normal()
-							== m_assetBrowserSelectedPath.lexically_normal();
-					});
-				if (selected != m_assetBrowserRegistryEntries.end()
-					&& selected->first == m_assetBrowserReimportGuid)
+				if (succeeded && m_assetBrowserReimportAudio)
 				{
-					m_assetBrowserSourceKnown = false;
-					m_assetBrowserStatus = succeeded
-						? "Texture reimported with default settings; restart the application to refresh cached textures."
-						: "Texture reimport failed; inspect the engine log and asset source status.";
+					std::filesystem::path audioPath;
+					const AudioClipHandle reloaded = AssetRegistry::instance().find(
+						m_assetBrowserReimportGuid, audioPath)
+						? AudioSystem::instance().reload(audioPath) : AudioClipHandle{};
+					m_assetBrowserStatus = reloaded.isValid()
+						? "WAV reimported and cached clip refreshed."
+						: "WAV was reimported, but cache refresh failed; inspect the log and retry.";
 				}
+				else if (succeeded)
+				{
+					std::filesystem::path texturePath;
+					const bool refreshed = AssetRegistry::instance().find(m_assetBrowserReimportGuid, texturePath)
+						&& TextureManager::instance().registerAssetPath(m_assetBrowserReimportGuid, texturePath)
+						&& TextureManager::instance().refreshAsset(m_assetBrowserReimportGuid);
+					m_assetBrowserStatus = refreshed
+						? "Texture reimported and all cached variants refreshed."
+						: "Texture was reimported, but cache refresh failed; inspect the log and retry or restart.";
+					if (m_assetBrowserPreviewTexture.isValid()
+						&& m_assetBrowserSelectedPath.lexically_normal() == texturePath.lexically_normal())
+					{
+						TextureManager::instance().unload(m_assetBrowserPreviewTexture);
+						m_assetBrowserPreviewTexture = TextureHandle::Invalid();
+						m_assetBrowserPreviewAttempted = false;
+					}
+				}
+				else
+					m_assetBrowserStatus = succeeded
+						? "WAV reimported; the cached clip is refreshed."
+						: "Asset reimport failed; inspect the engine log and source status.";
+				m_assetBrowserSourceKnown = false;
 			}
 			catch (const std::bad_alloc&)
 			{
 				m_assetBrowserReimportPending = false;
-				m_assetBrowserStatus = "Texture reimport failed: insufficient memory.";
+				m_assetBrowserStatus = "Asset reimport failed: insufficient memory.";
 				LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
 			}
 			catch (const std::length_error&)
 			{
 				m_assetBrowserReimportPending = false;
-				m_assetBrowserStatus = "Texture reimport failed: source data exceeds supported limits.";
+				m_assetBrowserStatus = "Asset reimport failed: source data exceeds supported limits.";
 				LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
 			}
 			catch (const std::filesystem::filesystem_error& error)
 			{
 				m_assetBrowserReimportPending = false;
-				m_assetBrowserStatus = "Texture reimport failed; inspect the engine log.";
+				m_assetBrowserStatus = "Asset reimport failed; inspect the engine log.";
 				LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserStatus, error.what());
 			}
 			catch (const std::system_error& error)
 			{
 				m_assetBrowserReimportPending = false;
-				m_assetBrowserStatus = "Texture reimport failed; inspect the engine log.";
+				m_assetBrowserStatus = "Asset reimport failed; inspect the engine log.";
 				LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserStatus, error.what());
+			}
+		}
+
+		if (m_assetBrowserPreviewFuture.valid()
+			&& m_assetBrowserPreviewFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+		{
+			try
+			{
+				auto [path, preview] = m_assetBrowserPreviewFuture.get();
+				if (path.lexically_normal() == m_assetBrowserSelectedPath.lexically_normal())
+				{
+					m_assetBrowserPreview = std::move(preview);
+					m_assetBrowserPreviewReady = true;
+				}
+			}
+			catch (const std::bad_alloc&)
+			{
+				m_assetBrowserPreviewReady = true;
+				m_assetBrowserPreview.lines = { "Asset preview failed: insufficient memory." };
+				LOG_ERROR("[Asset Browser] {}", m_assetBrowserPreview.lines.front());
+			}
+			catch (const std::length_error&)
+			{
+				m_assetBrowserPreviewReady = true;
+				m_assetBrowserPreview.lines = { "Asset preview failed: data exceeds supported limits." };
+				LOG_ERROR("[Asset Browser] {}", m_assetBrowserPreview.lines.front());
+			}
+			catch (const std::filesystem::filesystem_error& error)
+			{
+				m_assetBrowserPreviewReady = true;
+				m_assetBrowserPreview.lines = { "Asset preview failed; inspect the engine log." };
+				LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserPreview.lines.front(), error.what());
+			}
+			catch (const std::system_error& error)
+			{
+				m_assetBrowserPreviewReady = true;
+				m_assetBrowserPreview.lines = { "Asset preview failed; inspect the engine log." };
+				LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserPreview.lines.front(), error.what());
+			}
+		}
+		if (!m_assetBrowserPreviewFuture.valid() && !m_assetBrowserPreviewRequested
+			&& !m_assetBrowserSelectedPath.empty())
+		{
+			const BrowserAssetType type = browserAssetType(m_assetBrowserSelectedPath);
+			const auto extension = m_assetBrowserSelectedPath.extension().wstring();
+			if (type == BrowserAssetType::Prefab || type == BrowserAssetType::Material
+				|| (type == BrowserAssetType::Model && (extension == L".model" || extension == L".mdl")))
+			{
+				m_assetBrowserPreviewRequested = true;
+				if (type == BrowserAssetType::Prefab)
+				{
+					try
+					{
+						m_assetBrowserPreview = loadAssetBrowserPreview(m_assetBrowserSelectedPath);
+						m_assetBrowserPreviewReady = true;
+					}
+					catch (const std::bad_alloc&)
+					{
+						m_assetBrowserPreviewReady = true;
+						m_assetBrowserPreview.lines = { "Prefab preview failed: insufficient memory." };
+						LOG_ERROR("[Asset Browser] {}", m_assetBrowserPreview.lines.front());
+					}
+				}
+				else
+				{
+					try
+					{
+						const auto path = m_assetBrowserSelectedPath;
+						m_assetBrowserPreviewFuture = std::async(std::launch::async, [path]
+							{
+								return std::pair{ path, loadAssetBrowserPreview(path) };
+							});
+					}
+					catch (const std::bad_alloc&)
+					{
+						m_assetBrowserPreviewReady = true;
+						m_assetBrowserPreview.lines = { "Asset preview could not start: insufficient memory." };
+						LOG_ERROR("[Asset Browser] {}", m_assetBrowserPreview.lines.front());
+					}
+					catch (const std::system_error& error)
+					{
+						m_assetBrowserPreviewReady = true;
+						m_assetBrowserPreview.lines = { "Asset preview could not start; see log." };
+						LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserPreview.lines.front(), error.what());
+					}
+				}
 			}
 		}
 	}
@@ -780,10 +1328,17 @@ namespace Engine
 	{
 		if (m_assetBrowserSelectedPath == path)
 			return;
+		AudioSystem::instance().stopPreview();
 		if (m_assetBrowserPreviewTexture.isValid())
 			TextureManager::instance().unload(m_assetBrowserPreviewTexture);
 		m_assetBrowserPreviewTexture = TextureHandle::Invalid();
 		m_assetBrowserPreviewAttempted = false;
+		m_assetBrowserPreviewRequested = false;
+		m_assetBrowserPreviewReady = false;
+		m_assetBrowserPreview = {};
+		m_assetBrowserTextureSettingsGuid = {};
+		m_assetBrowserTagGuid = {};
+		m_assetBrowserTextureSettings = TextureLoadDesc{};
 		m_assetBrowserSourceKnown = false;
 		m_assetBrowserSourceStatus = {};
 		m_assetBrowserSelectedPath = path;
@@ -793,6 +1348,12 @@ namespace Engine
 	{
 		if (!m_showAssetBrowser)
 			return;
+		if (!m_assetBrowserTagsLoaded)
+		{
+			m_assetBrowserTagsLoaded = true;
+			if (!loadAssetBrowserTags())
+				m_assetBrowserStatus = "Local asset tags could not be loaded; saving tags will replace the invalid metadata file.";
+		}
 		if (!ImGui::Begin("Asset Browser", &m_showAssetBrowser))
 		{
 			ImGui::End();
@@ -804,11 +1365,17 @@ namespace Engine
 			requestAssetBrowserRefresh();
 		ImGui::EndDisabled();
 		ImGui::SameLine();
+		if (ImGui::Button("Import External..."))
+			importExternalAssets();
+		ImGui::SameLine();
 		ImGui::SetNextItemWidth(210.0f);
-		ImGui::InputTextWithHint("##AssetSearch", "Search assets", m_assetBrowserSearch.data(),
+		ImGui::InputTextWithHint("##AssetSearch", "Search names, metadata, or text content",
+			m_assetBrowserSearch.data(),
 			m_assetBrowserSearch.size());
 		ImGui::SameLine();
-		static constexpr const char* typeOptions[] = { "All types", "Images", "Models", "Prefabs", "Audio", "Other" };
+		static constexpr const char* typeOptions[] = {
+			"All types", "Images", "Models", "Prefabs", "Audio", "Materials", "Other"
+		};
 		ImGui::SetNextItemWidth(115.0f);
 		ImGui::Combo("##AssetType", &m_assetBrowserTypeFilter, typeOptions,
 			static_cast<int>(std::size(typeOptions)));
@@ -829,12 +1396,26 @@ namespace Engine
 			for (const AssetBrowserEntry& entry : m_assetBrowserFiles)
 			{
 				const BrowserAssetType type = browserAssetType(entry.path);
-				if (m_assetBrowserTypeFilter != 0
-					&& static_cast<int>(type) + 1 != m_assetBrowserTypeFilter
-					&& !(m_assetBrowserTypeFilter == 5 && type == BrowserAssetType::Other))
+				if (m_assetBrowserTypeFilter != 0 && static_cast<int>(type) + 1 != m_assetBrowserTypeFilter)
 					continue;
 				const std::string pathText(String::fromWide(entry.path.c_str()).view());
-				if (!containsCaseInsensitive(pathText, query))
+				std::string searchMetadata = pathText + " " + entry.path.extension().string()
+					+ " " + browserAssetTypeName(type) + " " + std::to_string(entry.size);
+				const auto registered = std::find_if(m_assetBrowserRegistryEntries.begin(),
+					m_assetBrowserRegistryEntries.end(), [&entry](const auto& registeredAsset)
+					{
+						return registeredAsset.second.lexically_normal() == entry.path.lexically_normal();
+					});
+				if (registered != m_assetBrowserRegistryEntries.end())
+				{
+					searchMetadata += " " + std::to_string(registered->first.high)
+						+ std::to_string(registered->first.low);
+					const auto tags = m_assetBrowserTags.find(registered->first);
+					if (tags != m_assetBrowserTags.end())
+						searchMetadata += " " + tags->second;
+				}
+				if (!containsCaseInsensitive(searchMetadata, query)
+					&& !containsCaseInsensitive(entry.searchContent, query))
 					continue;
 
 				ImGui::PushID(pathText.c_str());
@@ -880,8 +1461,17 @@ namespace Engine
 						if (!m_assetBrowserPreviewAttempted)
 						{
 							m_assetBrowserPreviewAttempted = true;
+							TextureLoadDesc previewSettings;
+							const auto registered = std::find_if(m_assetBrowserRegistryEntries.begin(),
+								m_assetBrowserRegistryEntries.end(), [&selected](const auto& entry)
+								{
+									return entry.second.lexically_normal()
+										== selected->path.lexically_normal();
+								});
+							if (registered != m_assetBrowserRegistryEntries.end())
+								TextureManager::instance().getImportSettings(registered->first, previewSettings);
 							m_assetBrowserPreviewTexture = TextureManager::instance().loadTransient(
-								selected->path, TextureLoadDesc{});
+								selected->path, previewSettings);
 						}
 						const Texture* texture = TextureManager::instance().get(m_assetBrowserPreviewTexture);
 						if (texture != nullptr)
@@ -905,6 +1495,42 @@ namespace Engine
 						else
 							ImGui::TextDisabled("Image preview is unavailable; see the engine log.");
 					}
+					else if (browserAssetType(selected->path) == BrowserAssetType::Audio)
+					{
+						if (AudioSystem::instance().isPreviewPlaying())
+						{
+							if (ImGui::Button("Stop Audio Preview"))
+								AudioSystem::instance().stopPreview();
+						}
+						else if (ImGui::Button("Play Audio Preview")
+							&& !AudioSystem::instance().playPreview(selected->path))
+							m_assetBrowserStatus = "Audio preview failed; inspect the engine log.";
+					}
+					else if (browserAssetType(selected->path) == BrowserAssetType::Model
+						|| browserAssetType(selected->path) == BrowserAssetType::Prefab
+						|| browserAssetType(selected->path) == BrowserAssetType::Material)
+					{
+						if (m_assetBrowserPreviewReady)
+						{
+							if (m_assetBrowserPreview.hasMaterialColor)
+							{
+								const auto& color = m_assetBrowserPreview.materialColor;
+								ImGui::ColorButton("##MaterialPreview",
+									ImVec4(color[0], color[1], color[2], color[3]),
+									ImGuiColorEditFlags_NoTooltip, ImVec2(96.0f, 48.0f));
+								ImGui::SameLine();
+								ImGui::TextUnformatted("Base color");
+							}
+							for (const auto& line : m_assetBrowserPreview.lines)
+								ImGui::TextWrapped("%s", line.c_str());
+						}
+						else if (m_assetBrowserPreviewRequested)
+							ImGui::TextDisabled("Loading asset preview...");
+						else if (browserAssetType(selected->path) == BrowserAssetType::Model)
+							ImGui::TextDisabled("Import this source file to preview its managed model data.");
+						else
+							ImGui::TextDisabled("Asset preview is unavailable.");
+					}
 					else
 						ImGui::TextDisabled("This file type has no visual preview. Drag it to a compatible editor target.");
 
@@ -922,6 +1548,58 @@ namespace Engine
 						ImGui::Text("GUID: %016llX%016llX",
 							static_cast<unsigned long long>(guid.high),
 							static_cast<unsigned long long>(guid.low));
+						if (m_assetBrowserTagGuid != guid)
+						{
+							m_assetBrowserTagInput.fill('\0');
+							const auto tags = m_assetBrowserTags.find(guid);
+							if (tags != m_assetBrowserTags.end())
+								std::copy_n(tags->second.data(),
+									std::min(tags->second.size(), m_assetBrowserTagInput.size() - 1),
+									m_assetBrowserTagInput.data());
+							m_assetBrowserTagGuid = guid;
+						}
+						ImGui::SetNextItemWidth(-1.0f);
+						ImGui::InputTextWithHint("##AssetTags", "Tags (comma-separated)",
+							m_assetBrowserTagInput.data(), m_assetBrowserTagInput.size());
+						if (ImGui::Button("Save Tags"))
+						{
+							const std::string tags(m_assetBrowserTagInput.data());
+							if (!validBrowserTags(tags))
+								m_assetBrowserStatus = "Tags must be up to 16 comma-separated labels using letters, numbers, spaces, '.', '_' or '-'.";
+							else
+							{
+								const auto previous = m_assetBrowserTags.find(guid);
+								const std::optional<std::string> previousTags = previous == m_assetBrowserTags.end()
+									? std::nullopt : std::optional<std::string>(previous->second);
+								try
+								{
+									if (tags.empty())
+										m_assetBrowserTags.erase(guid);
+									else
+										m_assetBrowserTags.insert_or_assign(guid, tags);
+									if (saveAssetBrowserTags())
+										m_assetBrowserStatus = "Asset tags saved locally.";
+									else
+									{
+										if (previousTags)
+											m_assetBrowserTags.insert_or_assign(guid, *previousTags);
+										else
+											m_assetBrowserTags.erase(guid);
+										m_assetBrowserStatus = "Asset tags were not saved; see the engine log.";
+									}
+								}
+								catch (const std::bad_alloc&)
+								{
+									m_assetBrowserStatus = "Asset tags could not be saved: insufficient memory.";
+									LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
+								}
+								catch (const std::length_error&)
+								{
+									m_assetBrowserStatus = "Asset tags could not be saved: metadata capacity exceeded.";
+									LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
+								}
+							}
+						}
 						Editor::AssetActions::drawMoveButton(guid);
 						ImGui::SameLine();
 						Editor::AssetActions::drawLinkSourceButton(guid);
@@ -944,10 +1622,49 @@ namespace Engine
 
 					ImGui::Separator();
 					ImGui::TextUnformatted("Import settings");
-					if (browserAssetType(selected->path) == BrowserAssetType::Image)
+					const BrowserAssetType selectedType = browserAssetType(selected->path);
+					if (selectedType == BrowserAssetType::Image || selectedType == BrowserAssetType::Audio)
 					{
-						ImGui::TextWrapped("Engine defaults: Auto color space, generate mipmaps, allow compression, no premultiplied alpha.");
-						ImGui::TextDisabled("Image files are stored unchanged; these defaults apply when loaded.");
+						if (selectedType == BrowserAssetType::Image)
+						{
+							ImGui::TextWrapped("Versioned per-asset settings are stored locally under Library and applied when this GUID is loaded.");
+							if (guid.isValid())
+							{
+								if (m_assetBrowserTextureSettingsGuid != guid)
+								{
+									TextureManager::instance().getImportSettings(guid, m_assetBrowserTextureSettings);
+									m_assetBrowserTextureSettingsGuid = guid;
+								}
+								int colorSpace = static_cast<int>(m_assetBrowserTextureSettings.colorSpace);
+								if (ImGui::Combo("Color Space", &colorSpace, "Auto\0Linear\0sRGB\0"))
+									m_assetBrowserTextureSettings.colorSpace = static_cast<TextureColorSpace>(colorSpace);
+								ImGui::Checkbox("Generate Mipmaps", &m_assetBrowserTextureSettings.generateMips);
+								ImGui::Checkbox("Allow Compression", &m_assetBrowserTextureSettings.allowCompression);
+								ImGui::Checkbox("Premultiplied Alpha", &m_assetBrowserTextureSettings.premultipliedAlpha);
+								if (ImGui::Button("Save and Apply Import Settings"))
+								{
+									if (TextureManager::instance().registerAssetPath(guid, selected->path)
+										&& TextureManager::instance().setImportSettings(
+											guid, m_assetBrowserTextureSettings)
+										&& TextureManager::instance().refreshAsset(guid))
+									{
+										m_assetBrowserStatus = "Import settings saved and cached textures refreshed.";
+										if (m_assetBrowserPreviewTexture.isValid())
+										{
+											TextureManager::instance().unload(m_assetBrowserPreviewTexture);
+											m_assetBrowserPreviewTexture = TextureHandle::Invalid();
+											m_assetBrowserPreviewAttempted = false;
+										}
+									}
+									else
+										m_assetBrowserStatus = "Import settings saved or applied incompletely; inspect the engine log.";
+								}
+							}
+							else
+								ImGui::TextDisabled("Register this asset before saving per-asset settings.");
+						}
+						else
+							ImGui::TextWrapped("WAV preview and playback accept validated mono/stereo PCM or float data.");
 						ImGui::BeginDisabled(!guid.isValid() || m_assetBrowserSourceCheckPending
 							|| m_assetBrowserReimportPending);
 						if (ImGui::Button("Check import source"))
@@ -993,39 +1710,48 @@ namespace Engine
 								ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1),
 									"Reimport is disabled because the asset has additional hard links.");
 							const bool canReimport = guid.isValid()
-								&& supportsSafeTextureReimport(selected->path)
+								&& (selectedType == BrowserAssetType::Image
+									? supportsSafeTextureReimport(selected->path)
+									: supportsSafeAudioReimport(selected->path))
 								&& !GameSession::instance().isPlaying()
 								&& !m_assetBrowserSourceStatus.destinationHasOtherLinks
 								&& m_assetBrowserSourceStatus.source != AssetSourceFileState::Missing;
 							ImGui::BeginDisabled(!canReimport || m_assetBrowserReimportPending);
-							if (ImGui::Button("Reimport source with defaults..."))
-								ImGui::OpenPopup("ConfirmTextureReimport");
+							if (ImGui::Button("Reimport source..."))
+								ImGui::OpenPopup("ConfirmAssetReimport");
 							ImGui::EndDisabled();
 							if (!canReimport && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 								ImGui::SetTooltip("Requires an available source and an idle editor.");
-							if (ImGui::BeginPopupModal("ConfirmTextureReimport", nullptr,
+							if (ImGui::BeginPopupModal("ConfirmAssetReimport", nullptr,
 								ImGuiWindowFlags_AlwaysAutoResize))
 							{
-								ImGui::TextWrapped("Replace this managed image file from the linked source after validation. The GUID is retained. Loaded textures require an application restart.");
+								ImGui::TextWrapped(selectedType == BrowserAssetType::Audio
+									? "Replace this managed WAV from the linked source after format validation. The GUID is retained and cached audio is refreshed."
+									: "Replace this managed image from the linked source after validation. The GUID is retained and cached texture variants are refreshed immediately.");
 								if (ImGui::Button("Reimport", ImVec2(120.0f, 0.0f)))
 								{
 									m_assetBrowserReimportPending = true;
 									m_assetBrowserReimportGuid = guid;
+									m_assetBrowserReimportAudio = selectedType == BrowserAssetType::Audio;
 									try
 									{
 										m_assetBrowserReimportFuture = std::async(std::launch::async,
-											[guid] { return Editor::AssetActions::reimportTextureSource(guid); });
+											[guid, isAudio = m_assetBrowserReimportAudio]
+											{
+												return isAudio ? Editor::AssetActions::reimportAudioSource(guid)
+													: Editor::AssetActions::reimportTextureSource(guid);
+											});
 									}
 									catch (const std::bad_alloc&)
 									{
 										m_assetBrowserReimportPending = false;
-										m_assetBrowserStatus = "Texture reimport could not start: insufficient memory.";
+										m_assetBrowserStatus = "Asset reimport could not start: insufficient memory.";
 										LOG_ERROR("[Asset Browser] {}", m_assetBrowserStatus);
 									}
 									catch (const std::system_error& error)
 									{
 										m_assetBrowserReimportPending = false;
-										m_assetBrowserStatus = "Texture reimport could not start; see log.";
+										m_assetBrowserStatus = "Asset reimport could not start; see log.";
 										LOG_ERROR("[Asset Browser] {} {}", m_assetBrowserStatus, error.what());
 									}
 									ImGui::CloseCurrentPopup();
@@ -1759,6 +2485,11 @@ namespace Engine
 			{
 				if (start)
 				{
+					if (m_assetBrowserReimportPending)
+					{
+						m_assetBrowserStatus = "Play Mode is unavailable while an asset reimport is in progress.";
+						return;
+					}
 					m_selectionBeforePlay = m_selectedObjectGuids;
 					if (!GameSession::instance().play())
 						return;

@@ -913,6 +913,28 @@ namespace Engine
 					});
 			}
 		}
+		ImGui::Button("Drop .anim clip here", ImVec2(-1.0f, 0.0f));
+		std::filesystem::path droppedClipPath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedClipPath))
+		{
+			if (_wcsicmp(droppedClipPath.extension().c_str(), L".anim") != 0)
+				m_assetDropStatus = "Only .anim assets can be assigned as Animation Clips.";
+			else
+			{
+				AnimationAssetManager& assets = AnimationAssetManager::instance();
+				const AnimationClipHandle clip = assets.loadClip(droppedClipPath);
+				const auto snapshot = assets.getClip(clip);
+				if (snapshot == nullptr || !AssetRegistry::instance().registerExistingGuid(
+					droppedClipPath, snapshot->guid))
+					m_assetDropStatus = "Dropped Animation Clip could not be loaded or registered; see the engine log.";
+				else if (!setAnimation(m_skeleton, clip))
+					m_assetDropStatus = "Dropped Animation Clip is incompatible with the current Skeleton.";
+				else
+					m_assetDropStatus = "Animation Clip assigned from Asset Browser.";
+			}
+		}
+		if (!m_assetDropStatus.empty())
+			ImGui::TextWrapped("%s", m_assetDropStatus.c_str());
 		const GameObject* const gameObject = getGameObject();
 		const ModelRendererComponent* const renderer = gameObject != nullptr
 			? gameObject->getComponent<ModelRendererComponent>() : nullptr;

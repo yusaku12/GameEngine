@@ -1,7 +1,12 @@
 ﻿#pragma once
 
+#include <array>
 #include <chrono>
+#include <filesystem>
 #include <future>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #include "Assets\AssetSourceTracker.h"
 #include "Editor\Scene\SceneDocument.h"
 #include "Editor\Assets\AssetDependencies.h"
@@ -16,6 +21,13 @@ namespace Engine
 	class GameObject;
 	class Scene;
 	class ShaderManager;
+
+	struct AssetBrowserPreviewResult
+	{
+		std::vector<std::string> lines;
+		std::array<float, 4> materialColor{};
+		bool hasMaterialColor = false;
+	};
 
 	/**
 	 * @brief Unity風のEditor DockSpaceと標準Panelを描画するクラス
@@ -198,6 +210,9 @@ namespace Engine
 		/** @brief Assets配下のファイルを検索・プレビュー・ドラッグできるブラウザー。 */
 		void drawAssetBrowser();
 		void requestAssetBrowserRefresh();
+		void importExternalAssets();
+		bool loadAssetBrowserTags();
+		bool saveAssetBrowserTags() const;
 		void updateAssetBrowserTasks();
 		void selectAssetBrowserPath(const std::filesystem::path& path);
 
@@ -205,6 +220,7 @@ namespace Engine
 		{
 			std::filesystem::path path;
 			std::uintmax_t size = 0;
+			std::string searchContent;
 		};
 		struct AssetBrowserScanResult
 		{
@@ -233,20 +249,31 @@ namespace Engine
 		bool m_assetBrowserSourceCheckPending = false;
 		bool m_assetBrowserSourceKnown = false;
 		bool m_assetBrowserReimportPending = false;
+		bool m_assetBrowserReimportAudio = false;
+		bool m_assetBrowserPreviewRequested = false;
+		bool m_assetBrowserPreviewReady = false;
+		bool m_assetBrowserTagsLoaded = false;
 		AssetGUID m_assetBrowserSourceCheckGuid;
 		AssetGUID m_assetBrowserReimportGuid;
 		bool m_assetBrowserPreviewAttempted = false;
 		std::future<AssetBrowserScanResult> m_assetBrowserFuture;
 		std::future<std::pair<bool, AssetSourceStatus>> m_assetBrowserSourceCheckFuture;
 		std::future<bool> m_assetBrowserReimportFuture;
+		std::future<std::pair<std::filesystem::path, AssetBrowserPreviewResult>> m_assetBrowserPreviewFuture;
 		std::vector<AssetBrowserEntry> m_assetBrowserFiles;
 		std::vector<Editor::AssetDependencyIssue> m_assetBrowserIssues;
 		std::vector<std::pair<AssetGUID, std::filesystem::path>> m_assetBrowserRegistryEntries;
 		std::filesystem::path m_assetBrowserSelectedPath;
+		AssetBrowserPreviewResult m_assetBrowserPreview;
+		std::unordered_map<AssetGUID, std::string, ObjectGUIDHash> m_assetBrowserTags;
+		std::array<char, 256> m_assetBrowserTagInput{};
 		std::array<char, 256> m_assetBrowserSearch{};
 		int m_assetBrowserTypeFilter = 0;
 		AssetSourceStatus m_assetBrowserSourceStatus;
 		TextureHandle m_assetBrowserPreviewTexture;
+		AssetGUID m_assetBrowserTextureSettingsGuid;
+		AssetGUID m_assetBrowserTagGuid;
+		TextureLoadDesc m_assetBrowserTextureSettings;
 		std::string m_assetBrowserStatus;
 		bool m_showAssetDistribution = false;
 		bool m_assetDistributionRefreshPending = false;

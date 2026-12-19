@@ -15,6 +15,7 @@
 #include "Core\System\Dialog.h"
 #include "Core\System\GameSession.h"
 #include "Core\Threading\MainThreadDispatcher.h"
+#include "Editor\Assets\AssetActions.h"
 #include "Editor\Effects\ParticleCurveEditor.h"
 #include "Generated\FlatBuffers\ParticleEffectComponent_generated.h"
 #include <flatbuffers/flatbuffers.h>
@@ -37,6 +38,25 @@ namespace Engine
 		constexpr std::size_t MAX_FLIPBOOK_FRAMES = 256;
 		using ParticleCurveEditor::addCurveKey;
 		using ParticleCurveEditor::editCurveTime;
+
+		bool isParticleTexturePath(const std::filesystem::path& path)
+		{
+			std::wstring extension = path.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			static constexpr std::array<std::wstring_view, 9> extensions{
+				L".dds", L".png", L".jpg", L".jpeg", L".tga", L".bmp", L".hdr", L".tif", L".tiff"
+			};
+			return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+		}
+
+		bool isParticleModelPath(const std::filesystem::path& path)
+		{
+			std::wstring extension = path.extension().wstring();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+			return extension == L".model" || extension == L".mdl";
+		}
 
 		const auto particleEffectType =
 			ComponentRegistry::instance().registerType<ParticleEffectComponent>(
@@ -2430,6 +2450,18 @@ namespace Engine
 		const auto textureLabel = value.texturePath.empty()
 			? String("<Procedural circle>") : String::fromWide(value.texturePath.c_str());
 		ImGui::TextWrapped("Texture: %s", textureLabel.c_str());
+		ImGui::Button("Drop texture asset here", ImVec2(-1.0f, 0.0f));
+		std::filesystem::path droppedTexturePath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedTexturePath))
+		{
+			if (!isParticleTexturePath(droppedTexturePath))
+				LOG_ERROR("[ParticleEffect] Dropped file is not a supported texture.");
+			else
+			{
+				value.texturePath = std::move(droppedTexturePath);
+				changed = true;
+			}
+		}
 		if (ImGui::Button("Select Texture..."))
 		{
 			const GameObject* const object = getGameObject();
@@ -2461,6 +2493,22 @@ namespace Engine
 				const auto& path = trailTexture ? value.trailAppearance.texturePath : value.*field;
 				const auto text = path.empty() ? String("<None>") : String::fromWide(path.c_str());
 				ImGui::TextWrapped("%s: %s", label, text.c_str());
+				ImGui::Button("Drop compatible asset here", ImVec2(-1.0f, 0.0f));
+				std::filesystem::path droppedPath;
+				if (Editor::AssetActions::acceptAssetDrop(droppedPath))
+				{
+					const bool valid = model ? isParticleModelPath(droppedPath) : isParticleTexturePath(droppedPath);
+					if (!valid)
+						LOG_ERROR("[ParticleEffect] Dropped asset type does not match the reference field '{}'.", label);
+					else
+					{
+						if (trailTexture)
+							value.trailAppearance.texturePath = std::move(droppedPath);
+						else
+							value.*field = std::move(droppedPath);
+						changed = true;
+					}
+				}
 				if (ImGui::Button("Select..."))
 				{
 					const GameObject* const object = getGameObject();

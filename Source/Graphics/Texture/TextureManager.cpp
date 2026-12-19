@@ -9,9 +9,38 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Containers\String.h"
 #include "Core\CoreDefines.h"
+#include <fstream>
 
 namespace Engine
 {
+	namespace
+	{
+		constexpr char TEXTURE_IMPORT_SETTINGS_MAGIC[] = "GEITEX01";
+		constexpr std::uint32_t TEXTURE_IMPORT_SETTINGS_VERSION = 1;
+		constexpr std::uint32_t MAX_TEXTURE_IMPORT_SETTINGS = 1000000;
+
+		template<typename T>
+		bool writeValue(std::ofstream& file, const T& value)
+		{
+			file.write(reinterpret_cast<const char*>(&value), sizeof(value));
+			return static_cast<bool>(file);
+		}
+
+		template<typename T>
+		bool readValue(std::ifstream& file, T& value)
+		{
+			file.read(reinterpret_cast<char*>(&value), sizeof(value));
+			return static_cast<bool>(file);
+		}
+
+		bool validImportSettings(const TextureLoadDesc& settings) noexcept
+		{
+			return settings.colorSpace == TextureColorSpace::Auto
+				|| settings.colorSpace == TextureColorSpace::Linear
+				|| settings.colorSpace == TextureColorSpace::SRGB;
+		}
+	}
+
 	bool TextureManager::initialize(
 		DX12Device& device,
 		DX12CommandQueue& directQueue,
@@ -34,6 +63,8 @@ namespace Engine
 		m_directQueue = &directQueue;
 		m_directFence = &directFence;
 		m_descriptorHeaps = &descriptorHeaps;
+		if (!loadImportSettings())
+			LOG_ERROR("[TextureManager] Per-asset import settings could not be loaded; defaults will be used.");
 		if (!descriptorHeaps.resourceHeap().isShaderVisible()
 			|| descriptorHeaps.resourceHeap().get() == nullptr
 			|| descriptorHeaps.resourceHeap().get()->GetDesc().Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
@@ -115,13 +146,24 @@ namespace Engine
 			LOG_ERROR("[TextureManager] パスの正規化に失敗しました: {} ({})", String::fromWide(path.c_str()).c_str(), error.message());
 			return TextureHandle::Invalid();
 		}
+		TextureLoadDesc effectiveDesc = desc;
+		{
+			const std::scoped_lock lock(m_assetPathMutex);
+			const auto registered = m_pathToGuid.find(normPath);
+			if (registered != m_pathToGuid.end())
+			{
+				const auto settings = m_importSettings.find(registered->second);
+				if (settings != m_importSettings.end())
+					effectiveDesc = settings->second;
+			}
+		}
 		const auto& normPathStr = normPath;
 
 		// キャッシュ確認
 		const auto [begin, end] = m_pathToHandle.equal_range(normPathStr);
 		for (auto it = begin; it != end;)
 		{
-			if (it->second.desc != desc)
+			if (it->second.desc != effectiveDesc)
 			{
 				++it;
 				continue;
@@ -135,7 +177,7 @@ namespace Engine
 		}
 
 		// 新規ロード
-		return loadInternal(normPath, desc);
+		return loadInternal(normPath, effectiveDesc);
 	}
 
 	TextureHandle TextureManager::loadTransient(const std::filesystem::path& path, const TextureLoadDesc& desc)
@@ -154,6 +196,299 @@ namespace Engine
 			return TextureHandle::Invalid();
 		}
 		return loadInternal(normalizedPath, desc, false);
+	}
+
+	bool TextureManager::refreshAsset(const AssetGUID& guid)
+	{
+		const std::filesystem::path assetPath = getAssetPath(guid);
+		if (!guid.isValid() || assetPath.empty())
+		{
+			LOG_ERROR("[TextureManager] Cannot refresh an asset without a registered texture path.");
+			return false;
+		}
+		std::error_code error;
+		const std::filesystem::path normalizedPath = std::filesystem::weakly_canonical(assetPath, error);
+		if (error)
+		{
+			LOG_ERROR("[TextureManager] Cannot resolve texture path for refresh: {}", error.message());
+			return false;
+		}
+		struct Replacement
+		{
+			TextureHandle handle;
+			TextureLoadDesc settings;
+			std::unique_ptr<Texture> texture;
+		};
+		std::vector<Replacement> replacements;
+		TextureLoadDesc savedSettings;
+		const bool hasSavedSettings = getImportSettings(guid, savedSettings);
+		const auto [begin, end] = m_pathToHandle.equal_range(normalizedPath);
+		try
+		{
+			for (auto iterator = begin; iterator != end; ++iterator)
+			{
+				const CachedTexture& cached = iterator->second;
+				if (get(cached.handle) == nullptr)
+					continue;
+				const TextureLoadDesc effectiveSettings = hasSavedSettings ? savedSettings : cached.desc;
+				auto texture = std::make_unique<Texture>();
+				if (m_device == nullptr || m_directQueue == nullptr || m_directFence == nullptr
+					|| m_descriptorHeaps == nullptr
+					|| !texture->initialize(*m_device->get(), m_descriptorHeaps->resourceHeap(),
+						*m_directQueue, *m_directFence, normalizedPath, effectiveSettings))
+				{
+					LOG_ERROR("[TextureManager] Failed to stage a cached texture variant for refresh: {}",
+						String::fromWide(normalizedPath.c_str()).c_str());
+					return false;
+				}
+				replacements.push_back({ cached.handle, effectiveSettings, std::move(texture) });
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TextureManager] Insufficient memory to refresh cached texture variants.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[TextureManager] Cached texture variant count exceeds supported limits.");
+			return false;
+		}
+		for (Replacement& replacement : replacements)
+		{
+			if (replacement.handle.index >= m_textures.size()
+				|| m_textures[replacement.handle.index].generation != replacement.handle.generation)
+			{
+				LOG_ERROR("[TextureManager] Cached texture changed while refreshing its asset.");
+				return false;
+			}
+		}
+		for (Replacement& replacement : replacements)
+		{
+			m_textures[replacement.handle.index].texture.swap(replacement.texture);
+			for (auto iterator = begin; iterator != end; ++iterator)
+				if (iterator->second.handle == replacement.handle)
+					iterator->second.desc = replacement.settings;
+		}
+		return true;
+	}
+
+	bool TextureManager::getImportSettings(const AssetGUID& guid, TextureLoadDesc& settings) const
+	{
+		settings = TextureLoadDesc{};
+		if (!guid.isValid())
+			return false;
+		const std::scoped_lock lock(m_assetPathMutex);
+		const auto found = m_importSettings.find(guid);
+		if (found == m_importSettings.end())
+			return false;
+		settings = found->second;
+		return true;
+	}
+
+	bool TextureManager::setImportSettings(const AssetGUID& guid, const TextureLoadDesc& settings)
+	{
+		if (!guid.isValid() || !validImportSettings(settings))
+		{
+			LOG_ERROR("[TextureManager] Invalid per-asset texture import settings.");
+			return false;
+		}
+		const std::scoped_lock lock(m_assetPathMutex);
+		try
+		{
+			auto updated = m_importSettings;
+			updated.insert_or_assign(guid, settings);
+			if (!saveImportSettings(updated))
+				return false;
+			m_importSettings = std::move(updated);
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TextureManager] Insufficient memory to save per-asset import settings.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[TextureManager] Per-asset import settings reached their capacity.");
+			return false;
+		}
+	}
+
+	bool TextureManager::loadImportSettings()
+	{
+		m_importSettings.clear();
+		const std::filesystem::path path = L"Library\\TextureImportSettings.bin";
+		std::error_code error;
+		if (!std::filesystem::exists(path, error))
+		{
+			if (error)
+			{
+				LOG_ERROR("[TextureManager] Cannot inspect local import settings: {}", error.message());
+				return false;
+			}
+			m_importSettings.clear();
+			return true;
+		}
+		const auto size = std::filesystem::file_size(path, error);
+		constexpr std::uintmax_t HEADER_SIZE = sizeof(TEXTURE_IMPORT_SETTINGS_MAGIC) - 1
+			+ sizeof(std::uint32_t) * 2;
+		constexpr std::uintmax_t RECORD_SIZE = sizeof(std::uint64_t) * 2 + sizeof(std::uint8_t) * 2;
+		if (error || size < HEADER_SIZE || (size - HEADER_SIZE) % RECORD_SIZE != 0
+			|| (size - HEADER_SIZE) / RECORD_SIZE > MAX_TEXTURE_IMPORT_SETTINGS)
+		{
+			LOG_ERROR("[TextureManager] Local import settings file has an invalid size.");
+			return false;
+		}
+		std::ifstream file(path, std::ios::binary);
+		std::array<char, sizeof(TEXTURE_IMPORT_SETTINGS_MAGIC) - 1> magic{};
+		std::uint32_t version = 0;
+		std::uint32_t count = 0;
+		file.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+		if (!file || std::memcmp(magic.data(), TEXTURE_IMPORT_SETTINGS_MAGIC, magic.size()) != 0
+			|| !readValue(file, version) || version != TEXTURE_IMPORT_SETTINGS_VERSION
+			|| !readValue(file, count)
+			|| size != HEADER_SIZE + static_cast<std::uintmax_t>(count) * RECORD_SIZE)
+		{
+			LOG_ERROR("[TextureManager] Local import settings header or version is invalid.");
+			return false;
+		}
+		std::unordered_map<AssetGUID, TextureLoadDesc, ObjectGUIDHash> loaded;
+		try
+		{
+			loaded.reserve(count);
+			for (std::uint32_t index = 0; index < count; ++index)
+			{
+				AssetGUID guid;
+				std::uint8_t colorSpace = 0;
+				std::uint8_t flags = 0;
+				if (!readValue(file, guid.high) || !readValue(file, guid.low)
+					|| !readValue(file, colorSpace) || !readValue(file, flags)
+					|| !guid.isValid() || colorSpace > static_cast<std::uint8_t>(TextureColorSpace::SRGB)
+					|| (flags & ~std::uint8_t{ 7 }) != 0)
+				{
+					LOG_ERROR("[TextureManager] Local import settings contain an invalid record.");
+					return false;
+				}
+				TextureLoadDesc settings;
+				settings.colorSpace = static_cast<TextureColorSpace>(colorSpace);
+				settings.generateMips = (flags & 1u) != 0;
+				settings.allowCompression = (flags & 2u) != 0;
+				settings.premultipliedAlpha = (flags & 4u) != 0;
+				if (!loaded.emplace(guid, settings).second)
+				{
+					LOG_ERROR("[TextureManager] Local import settings contain a duplicate asset GUID.");
+					return false;
+				}
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TextureManager] Insufficient memory to load local import settings.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[TextureManager] Local import settings exceed supported capacity.");
+			return false;
+		}
+		m_importSettings = std::move(loaded);
+		return true;
+	}
+
+	bool TextureManager::saveImportSettings(
+		const std::unordered_map<AssetGUID, TextureLoadDesc, ObjectGUIDHash>& settings) const
+	{
+		if (settings.size() > MAX_TEXTURE_IMPORT_SETTINGS)
+		{
+			LOG_ERROR("[TextureManager] Per-asset import settings exceed supported capacity.");
+			return false;
+		}
+		std::error_code error;
+		std::filesystem::create_directories(L"Library", error);
+		if (error)
+		{
+			LOG_ERROR("[TextureManager] Cannot create local settings directory: {}", error.message());
+			return false;
+		}
+		static std::atomic<std::uint64_t> sequence{ 0 };
+		const std::filesystem::path destination = L"Library\\TextureImportSettings.bin";
+		const std::filesystem::path temporary = destination.wstring() + L".tmp-"
+			+ std::to_wstring(GetCurrentProcessId()) + L"-"
+			+ std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed));
+		struct TemporaryCleanup
+		{
+			std::filesystem::path path;
+			~TemporaryCleanup() { DeleteFileW(path.c_str()); }
+		} cleanup{ temporary };
+
+		std::vector<std::pair<AssetGUID, TextureLoadDesc>> ordered;
+		try
+		{
+			ordered.reserve(settings.size());
+			for (const auto& entry : settings)
+			{
+				if (!entry.first.isValid() || !validImportSettings(entry.second))
+				{
+					LOG_ERROR("[TextureManager] Refusing to persist invalid import settings.");
+					return false;
+				}
+				ordered.push_back(entry);
+			}
+			std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right)
+				{
+					return left.first.high != right.first.high
+						? left.first.high < right.first.high : left.first.low < right.first.low;
+				});
+			std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+			if (!file)
+			{
+				LOG_ERROR("[TextureManager] Cannot create local import settings file.");
+				return false;
+			}
+			file.write(TEXTURE_IMPORT_SETTINGS_MAGIC, sizeof(TEXTURE_IMPORT_SETTINGS_MAGIC) - 1);
+			const auto count = static_cast<std::uint32_t>(ordered.size());
+			if (!file || !writeValue(file, TEXTURE_IMPORT_SETTINGS_VERSION) || !writeValue(file, count))
+				return false;
+			for (const auto& [guid, value] : ordered)
+			{
+				const auto colorSpace = static_cast<std::uint8_t>(value.colorSpace);
+				const std::uint8_t flags = static_cast<std::uint8_t>((value.generateMips ? 1u : 0u)
+					| (value.allowCompression ? 2u : 0u) | (value.premultipliedAlpha ? 4u : 0u));
+				if (!writeValue(file, guid.high) || !writeValue(file, guid.low)
+					|| !writeValue(file, colorSpace) || !writeValue(file, flags))
+				{
+					LOG_ERROR("[TextureManager] Failed writing local import settings.");
+					return false;
+				}
+			}
+			file.flush();
+			if (!file)
+			{
+				LOG_ERROR("[TextureManager] Failed flushing local import settings.");
+				return false;
+			}
+			file.close();
+			if (!MoveFileExW(temporary.c_str(), destination.c_str(),
+				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				LOG_ERROR("[TextureManager] Cannot atomically replace local import settings (Windows error {}).",
+					GetLastError());
+				return false;
+			}
+			cleanup.path.clear();
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[TextureManager] Insufficient memory to serialize local import settings.");
+			return false;
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[TextureManager] Local import settings exceed supported capacity.");
+			return false;
+		}
 	}
 
 	bool TextureManager::registerAssetPath(const AssetGUID& guid, const std::filesystem::path& path)
