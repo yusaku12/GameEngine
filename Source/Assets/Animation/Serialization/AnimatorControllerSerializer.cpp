@@ -53,6 +53,9 @@ namespace Engine::Serialization
 			for (const Engine::AnimatorState& state : controller.states)
 			{
 				if (state.id == 0 || state.name.empty() || !state.clipGuid.isValid() || !std::isfinite(state.speed)
+					|| state.editorX.has_value() != state.editorY.has_value()
+					|| (state.editorX && !std::isfinite(*state.editorX))
+					|| (state.editorY && !std::isfinite(*state.editorY))
 					|| state.wrapOverride > Engine::AnimatorWrapOverride::PingPong
 					|| !stateIds.emplace(state.id).second || !stateNames.emplace(state.name).second)
 					return false;
@@ -101,7 +104,9 @@ namespace Engine::Serialization
 		{
 			const AssetGuid clipGuid = toFlat(state.clipGuid);
 			states.push_back(CreateAnimatorStateData(builder, state.id, builder.CreateString(state.name), &clipGuid,
-				state.speed, static_cast<AnimatorWrapOverride>(state.wrapOverride)));
+				state.speed, static_cast<AnimatorWrapOverride>(state.wrapOverride),
+				state.editorX ? flatbuffers::Optional<float>(*state.editorX) : flatbuffers::nullopt,
+				state.editorY ? flatbuffers::Optional<float>(*state.editorY) : flatbuffers::nullopt));
 		}
 
 		std::vector<flatbuffers::Offset<AnimatorTransitionData>> transitions;
@@ -176,6 +181,10 @@ namespace Engine::Serialization
 			loaded.states.push_back({ state->id(), state->name()->str(),
 				{ state->clip_guid()->high(), state->clip_guid()->low() }, state->speed(),
 				static_cast<Engine::AnimatorWrapOverride>(state->wrap_override()) });
+			if (const auto x = state->editor_x())
+				loaded.states.back().editorX = *x;
+			if (const auto y = state->editor_y())
+				loaded.states.back().editorY = *y;
 		}
 		loaded.transitions.reserve(source->transitions()->size());
 		for (const AnimatorTransitionData* transition : *source->transitions())

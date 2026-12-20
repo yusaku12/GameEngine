@@ -11,6 +11,7 @@
 #include "Editor\Scene\SceneDocument.h"
 #include "Editor\Assets\AssetDependencies.h"
 #include "Editor\StateMachine\StateMachineGraphEditor.h"
+#include "Editor\Animation\AnimatorControllerEditor.h"
 #include "Core\Object\ObjectGUID.h"
 #include "Graphics\Texture\TextureTypes.h"
 
@@ -233,6 +234,7 @@ namespace Engine
 		bool m_showPerformanceProfiler = true;                                    //!< CPU/GPUプロファイラーパネルの表示フラグ
 		bool m_showPhysicsDebug = false;                                          //!< 物理デバッグパネルの表示フラグ
 		bool m_showStateMachineGraph = false;
+		bool m_showAnimatorController = false;
 		bool m_showAssetDependencies = false;
 		bool m_assetDependencyRefreshPending = false;
 		bool m_hasAssetDependencySnapshot = false;
@@ -281,6 +283,7 @@ namespace Engine
 		Editor::AssetDistributionInventory m_assetDistribution;
 		std::string m_assetDistributionStatus;
 		StateMachineGraphEditor m_stateMachineGraphEditor;
+		AnimatorControllerEditor m_animatorControllerEditor;
 		ObjectGUID m_observedSceneGuid{};                                        //!< Editor状態を紐付けたSceneのGUID
 		ObjectGUID m_selectedObjectGuid{};                                       //!< Inspectorで選択中のGameObject GUID
 		ObjectGUID m_sculptStrokeObjectGuid{};                                   //!< GUID of the Terrain owning the active viewport stroke.

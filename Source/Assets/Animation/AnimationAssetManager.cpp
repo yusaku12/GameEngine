@@ -3,6 +3,7 @@
 #include "Assets\Animation\AnimationAssetManager.h"
 #include "Assets\AssetRegistry.h"
 #include "Assets\Animation\Serialization\AnimationClipSerializer.h"
+#include "Assets\Animation\Serialization\OzzArchiveUtils.h"
 #include "Assets\Animation\Serialization\AnimatorControllerSerializer.h"
 #include "Assets\Animation\Serialization\SkeletonSerializer.h"
 #include "Assets\Model\Import\FbxModelImporter.h"
@@ -456,6 +457,60 @@ namespace Engine
 		return false;
 	}
 
+	bool AnimationAssetManager::updateClipEvents(const AnimationClipHandle handle,
+		const std::shared_ptr<const AnimationClipAsset>& expected, std::vector<AnimationEvent> events)
+	{
+		if (!expected)
+			return false;
+		try
+		{
+			const std::filesystem::path path = getClipPath(handle);
+			if (path.empty())
+				return false;
+			const std::scoped_lock lock(m_mutex);
+			if (!handle.isValid() || handle.index >= m_clips.size())
+				return false;
+			Entry<AnimationClipAsset>& entry = m_clips[handle.index];
+			if (entry.generation != handle.generation || entry.resource != expected)
+				return false;
+			AnimationClipAsset disk;
+			if (!Serialization::AnimationClipSerializer{}.load(path, disk)
+				|| disk.guid != expected->guid || disk.skeletonGuid != expected->skeletonGuid
+				|| disk.skeletonSignature != expected->skeletonSignature
+				|| disk.name != expected->name || disk.duration != expected->duration
+				|| disk.wrapMode != expected->wrapMode || disk.additive != expected->additive
+				|| disk.applyRootMotion != expected->applyRootMotion || disk.sourcePath != expected->sourcePath
+				|| disk.sourceClipName != expected->sourceClipName || disk.events.size() != expected->events.size())
+				return false;
+			for (std::size_t index = 0; index < disk.events.size(); ++index)
+				if (disk.events[index].eventId != expected->events[index].eventId
+					|| disk.events[index].normalizedTime != expected->events[index].normalizedTime)
+					return false;
+			std::vector<std::uint8_t> diskArchive;
+			std::vector<std::uint8_t> expectedArchive;
+			if (!Serialization::saveOzzArchive(disk.animation, diskArchive)
+				|| !Serialization::saveOzzArchive(expected->animation, expectedArchive)
+				|| diskArchive != expectedArchive)
+				return false;
+			disk.events = std::move(events);
+			auto replacement = std::make_shared<const AnimationClipAsset>(std::move(disk));
+			if (!Serialization::AnimationClipSerializer{}.save(path, *replacement))
+				return false;
+			entry.resource = std::move(replacement);
+			++m_clipEventsRevision;
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[AnimationAssetManager] Failed to allocate memory while updating Clip events.");
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[AnimationAssetManager] Clip event update exceeded capacity.");
+		}
+		return false;
+	}
+
 	std::shared_ptr<const AnimationClipAsset> AnimationAssetManager::getClip(const AnimationClipHandle handle) const noexcept
 	{
 		const std::scoped_lock lock(m_mutex);
@@ -641,6 +696,36 @@ namespace Engine
 		catch (const std::length_error&)
 		{
 			LOG_ERROR("[AnimationAssetManager] Animator Controller path cache capacity exceeded while saving.");
+		}
+		return false;
+	}
+
+	bool AnimationAssetManager::updateController(const AnimatorControllerHandle handle,
+		AnimatorControllerAsset asset)
+	{
+		try
+		{
+			const std::scoped_lock lock(m_mutex);
+			if (!handle.isValid() || handle.index >= m_controllers.size())
+				return false;
+			Entry<AnimatorControllerAsset>& entry = m_controllers[handle.index];
+			if (entry.generation != handle.generation || entry.resource == nullptr
+				|| asset.guid != entry.resource->guid || entry.path.empty())
+				return false;
+			asset.sourcePath = entry.path;
+			const auto replacement = std::make_shared<const AnimatorControllerAsset>(std::move(asset));
+			if (!Serialization::AnimatorControllerSerializer{}.save(entry.path, *replacement))
+				return false;
+			entry.resource = replacement;
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			LOG_ERROR("[AnimationAssetManager] Failed to allocate memory while updating Animator Controller.");
+		}
+		catch (const std::length_error&)
+		{
+			LOG_ERROR("[AnimationAssetManager] Animator Controller update exceeded cache capacity.");
 		}
 		return false;
 	}

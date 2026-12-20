@@ -12,7 +12,7 @@
 namespace Engine
 {
 	/**
-	 * @brief GameObjectごとのClip再生とClip別設定、Root Motionを管理するComponent。
+	 * @brief GameObjectごとのClip/Controller再生、Root Motion、Animation Eventを管理するComponent。
 	 * @thread_safety Lifecycle準備はGame update threadで行い、Animation評価はJobSystem workerで行う。
 	 * 同一Componentへ評価中にアクセスしてはならない。Render threadにはimmutable Snapshotを渡す。
 	 */
@@ -31,6 +31,51 @@ namespace Engine
 		 * @return 互換性がある場合はtrue、ない場合はfalse
 		 */
 		bool setAnimation(SkeletonHandle skeleton, AnimationClipHandle clip);
+
+		/**
+		 * @brief Skeleton互換のAnimator Controllerを割り当てる。
+		 * @return 割り当てと初期姿勢評価に成功した場合はtrue。
+		 */
+		bool setController(AnimatorControllerHandle controller);
+
+		/** @brief 割り当て中のAnimator Controller Handleを取得する。 */
+		AnimatorControllerHandle getController() const noexcept { return m_controller; }
+
+		/** @brief Controllerの現在state IDを取得する。未割り当て時は0。 */
+		AnimatorStateID getCurrentState() const noexcept { return m_instance.getCurrentState(); }
+
+		/** @brief Controller遷移の進捗を0から1で取得する。 */
+		float getTransitionProgress() const noexcept { return m_instance.getTransitionProgress(); }
+
+		/**
+		 * @brief Controllerのstateを即時再生する。エディターのプレビューにも使用する。
+		 * @return stateが存在し、姿勢評価に成功した場合はtrue。
+		 */
+		bool playState(AnimatorStateID stateId, float normalizedTime = 0.0f);
+
+		/** @brief ControllerのFloatパラメーターを設定する。 */
+		bool setFloat(AnimatorParameterID parameterId, float value) noexcept;
+		/** @brief ControllerのIntパラメーターを設定する。 */
+		bool setInt(AnimatorParameterID parameterId, std::int32_t value) noexcept;
+		/** @brief ControllerのBoolパラメーターを設定する。 */
+		bool setBool(AnimatorParameterID parameterId, bool value) noexcept;
+		/** @brief ControllerのTriggerパラメーターを発火する。 */
+		bool setTrigger(AnimatorParameterID parameterId) noexcept;
+		/** @brief ControllerのTriggerパラメーターを解除する。 */
+		bool resetTrigger(AnimatorParameterID parameterId) noexcept;
+		/** @brief ControllerのFloatパラメーターを取得する。 */
+		bool getFloat(AnimatorParameterID parameterId, float& value) const noexcept;
+		/** @brief ControllerのIntパラメーターを取得する。 */
+		bool getInt(AnimatorParameterID parameterId, std::int32_t& value) const noexcept;
+		/** @brief ControllerのBool/Triggerパラメーターを取得する。 */
+		bool getBool(AnimatorParameterID parameterId, bool& value) const noexcept;
+
+		/**
+		 * @brief 最後の評価で発火したAnimation Eventを1つ取得する。
+		 * @details 呼び出し側はeventIdに応じて攻撃判定などを同期できる。eventは取得時に消費される。
+		 * @thread_safety Animation評価と並行して呼び出してはならない。
+		 */
+		bool consumeAnimationEvent(std::uint32_t& eventId) noexcept;
 
 		/**
 		 * @brief 同一GameObjectのModelが参照する最初のClipを設定する。
@@ -243,6 +288,12 @@ namespace Engine
 			RootMotionAxes rootMotionAxes;
 		};
 
+		struct ControllerClipReference
+		{
+			AssetGUID guid{};
+			std::filesystem::path path;
+		};
+
 		ClipConfiguration* findClipConfiguration(const AssetGUID& guid) noexcept;
 		const ClipConfiguration* findClipConfiguration(const AssetGUID& guid) const noexcept;
 		void registerClip(AnimationClipHandle clip);
@@ -265,6 +316,14 @@ namespace Engine
 		void applyPendingVisualIK(float deltaTime);
 
 		AnimatorInstance m_instance;                                    //!< AnimatorInstanceはozz runtimeをラップし、Animation Clipの再生と評価を管理する。
+		AnimatorControllerHandle m_controller;
+		std::shared_ptr<const AnimatorControllerAsset> m_boundController;
+		std::uint64_t m_seenClipEventsRevision = 0;
+		AssetGUID m_controllerGuid;
+		std::filesystem::path m_controllerPath;
+		std::vector<ControllerClipReference> m_controllerClipReferences;
+		AnimatorStateID m_pendingControllerState = 0;
+		AnimatorStateID m_inspectorPreviewState = 0;
 		SkeletonHandle m_skeleton;                                      //!< Skeleton Handleは再生対象Skeleton Assetを識別するためのハンドル。
 		AnimationClipHandle m_clip;                                     //!< Animation Clip Handleは再生対象Animation Clip Assetを識別するためのハンドル。
 		AssetGUID m_skeletonGuid;                                       //!< 永続化対象SkeletonのGUID。

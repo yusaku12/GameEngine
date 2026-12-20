@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <optional>
 #include "Assets\Animation\AnimationTypes.h"
 
 namespace Engine
@@ -68,6 +69,8 @@ namespace Engine
 		AssetGUID clipGuid;                                                //!< 状態に関連付けられたアニメーションクリップのGUID
 		float speed = 1.0f;                                                //!< 状態の再生速度
 		AnimatorWrapOverride wrapOverride = AnimatorWrapOverride::UseClip; //!< 状態のラップモードのオーバーライド
+		std::optional<float> editorX;                                      //!< グラフ上のX座標
+		std::optional<float> editorY;                                      //!< グラフ上のY座標
 	};
 
 	/**

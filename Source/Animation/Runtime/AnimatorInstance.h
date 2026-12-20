@@ -42,6 +42,13 @@ namespace Engine
 			std::vector<std::shared_ptr<const AnimationClipAsset>> clips);
 
 		/**
+		 * @brief イベントだけが変更されたClip snapshotを再生状態を維持して差し替える。
+		 * @param clip AnimationAssetManagerから取得した新しいsnapshot。
+		 * @thread_safety 評価と並行して呼び出してはならない。
+		 */
+		void refreshClipEvents(const std::shared_ptr<const AnimationClipAsset>& clip) noexcept;
+
+		/**
 		 * @brief Assetと再生状態、評価Bufferを解放する。
 		 */
 		void clear() noexcept;
@@ -121,6 +128,9 @@ namespace Engine
 
 		/** @brief Bool型またはTrigger型parameterの現在値を取得する。型不一致ではfalse。 */
 		bool getBool(AnimatorParameterID parameterId, bool& value) const noexcept;
+
+		/** @brief Pops one animation event ID emitted by the most recent successful update. */
+		bool consumeAnimationEvent(std::uint32_t& eventId) noexcept;
 
 		/**
 		 * @brief 現在stateのstable IDを返す。
@@ -404,6 +414,8 @@ namespace Engine
 		std::vector<RuntimeState> m_states;                                          //!< 再生中のstateのozz runtime評価に必要な情報を保持する。
 		std::vector<RuntimeParameter> m_parameters;                                  //!< 再生中のparameterのozz runtime評価に必要な情報を保持する。
 		std::vector<RuntimeTransition> m_transitions;                                //!< 再生中のstate間の遷移を表す。条件判定とBlendingJobの評価に使用する。
+		std::vector<std::uint32_t> m_animationEvents;
+		std::size_t m_animationEventCursor = 0;
 		std::vector<ozz::math::SoaTransform> m_blendedTransforms;                    //!< ozz runtimeのBlendingJob用出力バッファ。ozz runtimeが評価したBlended Transformを保持する。
 		std::size_t m_currentStateIndex = 0;                                         //!< 再生中のstateのインデックス。m_states[m_currentStateIndex]が現在再生中のstate。
 		std::size_t m_destinationStateIndex = 0;                                     //!< 遷移先のstateのインデックス。m_states[m_destinationStateIndex]が遷移先のstate。

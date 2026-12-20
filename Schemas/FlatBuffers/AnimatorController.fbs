@@ -21,6 +21,8 @@ table AnimatorStateData {
     clip_guid:AssetGuid;
     speed:float = 1.0;
     wrap_override:AnimatorWrapOverride = UseClip;
+    editor_x:float = null;
+    editor_y:float = null;
 }
 
 table AnimatorConditionData {

@@ -274,6 +274,7 @@
     <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h" />
     <ClInclude Include="Source\Editor\Effects\ParticleCurveEditor.h" />
     <ClInclude Include="Source\Editor\StateMachine\StateMachineGraphEditor.h" />
+    <ClInclude Include="Source\Editor\Animation\AnimatorControllerEditor.h" />
     <ClInclude Include="Source\Editor\ImGui\ImGuiSystem.h" />
     <ClInclude Include="Source\Editor\Components\Camera\FreeCameraController.h" />
     <ClInclude Include="Source\Editor\Scene\SceneDocument.h" />
@@ -454,6 +455,7 @@
     <ClCompile Include="Source\Editor\ImGui\EditorUi.cpp" />
     <ClCompile Include="Source\Editor\Effects\ParticleCompositeEditor.cpp" />
     <ClCompile Include="Source\Editor\StateMachine\StateMachineGraphEditor.cpp" />
+    <ClCompile Include="Source\Editor\Animation\AnimatorControllerEditor.cpp" />
     <ClCompile Include="Source\Editor\ImGui\ImGuiSystem.cpp" />
     <ClCompile Include="Source\Editor\Components\Camera\FreeCameraController.cpp" />
     <ClCompile Include="Source\Editor\Scene\SceneDocument.cpp" />

@@ -63,10 +63,22 @@ namespace Engine
 		const AssetGUID previousClipGuid = m_clipGuid;
 		const std::filesystem::path previousSkeletonPath = m_skeletonPath;
 		const std::filesystem::path previousClipPath = m_clipPath;
+		const AnimatorControllerHandle previousController = m_controller;
+		const AssetGUID previousControllerGuid = m_controllerGuid;
+		const std::filesystem::path previousControllerPath = m_controllerPath;
+		const std::vector<ControllerClipReference> previousControllerClipReferences = m_controllerClipReferences;
 		const bool previousPlaying = m_restorePending ? m_pendingPlaying : isPlaying();
 		const float previousTime = m_restorePending ? m_pendingNormalizedTime : getNormalizedTime();
+		const AnimatorStateID previousControllerState = m_restorePending
+			? m_pendingControllerState : m_instance.getCurrentState();
 		m_skeleton = skeleton;
 		m_clip = clip;
+		m_controller = {};
+		m_boundController.reset();
+		m_controllerGuid = {};
+		m_controllerPath.clear();
+		m_controllerClipReferences.clear();
+		m_pendingControllerState = 0;
 		m_skeletonGuid = skeletonAsset->guid;
 		m_clipGuid = clipAsset->guid;
 		m_skeletonPath = assets.getSkeletonPath(skeleton);
@@ -88,16 +100,216 @@ namespace Engine
 		m_clipGuid = previousClipGuid;
 		m_skeletonPath = previousSkeletonPath;
 		m_clipPath = previousClipPath;
+		m_controller = previousController;
+		m_controllerGuid = previousControllerGuid;
+		m_controllerPath = previousControllerPath;
+		m_controllerClipReferences = previousControllerClipReferences;
 		applyClipConfiguration();
 		m_pendingPlaying = previousPlaying;
 		m_pendingNormalizedTime = previousTime;
+		m_pendingControllerState = previousControllerState;
 		m_restorePending = previousClipGuid.isValid();
 		m_bindingDirty = true;
-		if (previousClip.isValid())
+		if (previousControllerGuid.isValid() || previousClip.isValid())
 			bindAssets();
 		else
 			clearAnimationClip();
 		return false;
+	}
+
+	bool AnimatorComponent::setController(const AnimatorControllerHandle controller)
+	{
+		AnimationAssetManager& assets = AnimationAssetManager::instance();
+		const auto controllerAsset = assets.getController(controller);
+		if (controllerAsset == nullptr || controllerAsset->states.empty())
+		{
+			LOG_ERROR("[Animator] Animator Controller handle is invalid.");
+			return false;
+		}
+		const auto defaultState = std::ranges::find(
+			controllerAsset->states, controllerAsset->defaultState, &AnimatorState::id);
+		if (defaultState == controllerAsset->states.end())
+		{
+			LOG_ERROR("[Animator] Animator Controller has no valid default state.");
+			return false;
+		}
+
+		SkeletonHandle skeletonHandle = assets.findSkeletonByGuid(controllerAsset->skeletonGuid);
+		if (!skeletonHandle.isValid())
+		{
+			std::filesystem::path skeletonPath;
+			if (AssetRegistry::instance().find(controllerAsset->skeletonGuid, skeletonPath))
+				skeletonHandle = assets.loadSkeleton(skeletonPath);
+		}
+		const auto skeletonAsset = assets.getSkeleton(skeletonHandle);
+		if (skeletonAsset == nullptr || skeletonAsset->guid != controllerAsset->skeletonGuid
+			|| skeletonAsset->signature != controllerAsset->skeletonSignature)
+		{
+			LOG_ERROR("[Animator] Controller Skeleton is missing or incompatible.");
+			return false;
+		}
+		const GameObject* const object = getGameObject();
+		const auto* const renderer = object != nullptr
+			? object->getComponent<ModelRendererComponent>() : nullptr;
+		const auto model = renderer != nullptr
+			? ModelManager::instance().get(renderer->getModel()) : nullptr;
+		if (model != nullptr && model->skeletonAssetGuid.isValid()
+			&& model->skeletonAssetGuid != skeletonAsset->guid)
+		{
+			LOG_ERROR("[Animator] Controller Skeleton does not match the Model Renderer Skeleton.");
+			return false;
+		}
+
+		std::vector<std::shared_ptr<const AnimationClipAsset>> clipAssets;
+		std::vector<ControllerClipReference> clipReferences;
+		clipAssets.reserve(controllerAsset->states.size());
+		clipReferences.reserve(controllerAsset->states.size());
+		for (const AnimatorState& state : controllerAsset->states)
+		{
+			AnimationClipHandle clipHandle = assets.findClipByGuid(state.clipGuid);
+			std::filesystem::path clipPath = assets.getClipPath(clipHandle);
+			if (!clipHandle.isValid() && AssetRegistry::instance().find(state.clipGuid, clipPath))
+				clipHandle = assets.loadClip(state.clipGuid, clipPath);
+			const auto clipAsset = assets.getClip(clipHandle);
+			if (clipAsset == nullptr || clipAsset->guid != state.clipGuid
+				|| clipAsset->skeletonGuid != skeletonAsset->guid
+				|| clipAsset->skeletonSignature != skeletonAsset->signature)
+			{
+				LOG_ERROR("[Animator] Controller state '{}' references a missing or incompatible Clip.", state.name);
+				return false;
+			}
+			clipAssets.push_back(clipAsset);
+			clipReferences.push_back({ state.clipGuid, std::move(clipPath) });
+		}
+
+		const AnimatorControllerHandle previousController = m_controller;
+		const AssetGUID previousControllerGuid = m_controllerGuid;
+		const std::filesystem::path previousControllerPath = m_controllerPath;
+		const std::vector<ControllerClipReference> previousControllerClipReferences = m_controllerClipReferences;
+		const SkeletonHandle previousSkeleton = m_skeleton;
+		const AssetGUID previousSkeletonGuid = m_skeletonGuid;
+		const std::filesystem::path previousSkeletonPath = m_skeletonPath;
+		const AnimationClipHandle previousClip = m_clip;
+		const AssetGUID previousClipGuid = m_clipGuid;
+		const std::filesystem::path previousClipPath = m_clipPath;
+		const AssetGUID previousInitialClipGuid = m_initialClipGuid;
+		const bool previousApplyRootMotion = m_applyRootMotion;
+		const AnimatorStateID previousPreviewState = m_inspectorPreviewState;
+		const bool previousPlaying = isPlaying();
+		const float previousTime = getNormalizedTime();
+		const AnimatorStateID previousControllerState = m_restorePending
+			? m_pendingControllerState : m_instance.getCurrentState();
+
+		m_controller = controller;
+		m_boundController.reset();
+		m_controllerGuid = controllerAsset->guid;
+		m_inspectorPreviewState = defaultState->id;
+		m_controllerPath = assets.getControllerPath(controller);
+		m_controllerClipReferences = std::move(clipReferences);
+		m_pendingControllerState = 0;
+		m_skeleton = skeletonHandle;
+		m_skeletonGuid = skeletonAsset->guid;
+		m_skeletonPath = assets.getSkeletonPath(skeletonHandle);
+		m_clip = assets.findClipByGuid(defaultState->clipGuid);
+		m_clipGuid = defaultState->clipGuid;
+		m_clipPath = assets.getClipPath(m_clip);
+		m_initialClipGuid = {};
+		m_pendingNormalizedTime = 0.0f;
+		m_pendingPlaying = true;
+		m_restorePending = false;
+		m_bindingDirty = true;
+		m_applyRootMotion = false;
+		m_rootMotionPending = false;
+		m_evaluationErrorLogged = false;
+		if (bindAssets())
+		{
+			m_startupPending = false;
+			return true;
+		}
+
+		m_controller = previousController;
+		m_controllerGuid = previousControllerGuid;
+		m_controllerPath = previousControllerPath;
+		m_controllerClipReferences = previousControllerClipReferences;
+		m_skeleton = previousSkeleton;
+		m_skeletonGuid = previousSkeletonGuid;
+		m_skeletonPath = previousSkeletonPath;
+		m_clip = previousClip;
+		m_clipGuid = previousClipGuid;
+		m_clipPath = previousClipPath;
+		m_initialClipGuid = previousInitialClipGuid;
+		m_applyRootMotion = previousApplyRootMotion;
+		m_inspectorPreviewState = previousPreviewState;
+		m_bindingDirty = true;
+		m_restorePending = previousControllerGuid.isValid() || previousClipGuid.isValid();
+		m_pendingPlaying = previousPlaying;
+		m_pendingNormalizedTime = previousTime;
+		m_pendingControllerState = previousControllerGuid.isValid() ? previousControllerState : 0;
+		if (m_controllerGuid.isValid() || m_clipGuid.isValid())
+			bindAssets();
+		else
+			clearAnimationClip();
+		return false;
+	}
+
+	bool AnimatorComponent::playState(const AnimatorStateID stateId, const float normalizedTime)
+	{
+		if (!m_controllerGuid.isValid() || !std::isfinite(normalizedTime))
+			return false;
+		if (m_restorePending || m_bindingDirty)
+			if (!bindAssets())
+				return false;
+		if (!m_instance.play(stateId, normalizedTime) || !m_instance.update(0.0f))
+			return false;
+		m_startupPending = false;
+		m_restorePending = false;
+		m_rootMotionPending = false;
+		return true;
+	}
+
+	bool AnimatorComponent::setFloat(const AnimatorParameterID id, const float value) noexcept
+	{
+		return m_instance.setFloat(id, value);
+	}
+
+	bool AnimatorComponent::setInt(const AnimatorParameterID id, const std::int32_t value) noexcept
+	{
+		return m_instance.setInt(id, value);
+	}
+
+	bool AnimatorComponent::setBool(const AnimatorParameterID id, const bool value) noexcept
+	{
+		return m_instance.setBool(id, value);
+	}
+
+	bool AnimatorComponent::setTrigger(const AnimatorParameterID id) noexcept
+	{
+		return m_instance.setTrigger(id);
+	}
+
+	bool AnimatorComponent::resetTrigger(const AnimatorParameterID id) noexcept
+	{
+		return m_instance.resetTrigger(id);
+	}
+
+	bool AnimatorComponent::getFloat(const AnimatorParameterID id, float& value) const noexcept
+	{
+		return m_instance.getFloat(id, value);
+	}
+
+	bool AnimatorComponent::getInt(const AnimatorParameterID id, std::int32_t& value) const noexcept
+	{
+		return m_instance.getInt(id, value);
+	}
+
+	bool AnimatorComponent::getBool(const AnimatorParameterID id, bool& value) const noexcept
+	{
+		return m_instance.getBool(id, value);
+	}
+
+	bool AnimatorComponent::consumeAnimationEvent(std::uint32_t& eventId) noexcept
+	{
+		return m_instance.consumeAnimationEvent(eventId);
 	}
 
 	AnimatorComponent::ClipConfiguration* AnimatorComponent::findClipConfiguration(const AssetGUID& guid) noexcept
@@ -157,6 +369,16 @@ namespace Engine
 
 	void AnimatorComponent::setSpeed(const float speed)
 	{
+		if (m_controllerGuid.isValid())
+		{
+			if (!std::isfinite(speed))
+			{
+				LOG_ERROR("[Animator] Provide a finite Controller playback speed.");
+				return;
+			}
+			m_instance.setSpeed(speed);
+			return;
+		}
 		ClipConfiguration* const configuration = findClipConfiguration(m_clipGuid);
 		if (configuration == nullptr || !std::isfinite(speed))
 		{
@@ -188,6 +410,12 @@ namespace Engine
 
 	void AnimatorComponent::setApplyRootMotion(const bool apply)
 	{
+		if (m_controllerGuid.isValid())
+		{
+			m_applyRootMotion = apply;
+			m_rootMotionPending = false;
+			return;
+		}
 		ClipConfiguration* const configuration = findClipConfiguration(m_clipGuid);
 		if (configuration == nullptr)
 		{
@@ -201,7 +429,19 @@ namespace Engine
 
 	bool AnimatorComponent::setRootMotionAxes(const RootMotionAxes axes)
 	{
-		ClipConfiguration* const configuration = findClipConfiguration(m_clipGuid);
+		AssetGUID configurationGuid = m_clipGuid;
+		if (m_controllerGuid.isValid())
+		{
+			const auto controller = AnimationAssetManager::instance().getController(m_controller);
+			const AnimatorStateID currentState = m_instance.getCurrentState();
+			if (controller == nullptr)
+				return false;
+			const auto state = std::ranges::find(controller->states, currentState, &AnimatorState::id);
+			if (state == controller->states.end())
+				return false;
+			configurationGuid = state->clipGuid;
+		}
+		ClipConfiguration* const configuration = findClipConfiguration(configurationGuid);
 		if (configuration == nullptr)
 		{
 			LOG_ERROR("[Animator] Select an animation before setting root motion axes.");
@@ -215,7 +455,19 @@ namespace Engine
 
 	RootMotionAxes AnimatorComponent::getRootMotionAxes() const noexcept
 	{
-		const ClipConfiguration* const configuration = findClipConfiguration(m_clipGuid);
+		AssetGUID configurationGuid = m_clipGuid;
+		if (m_controllerGuid.isValid())
+		{
+			const auto controller = AnimationAssetManager::instance().getController(m_controller);
+			if (controller != nullptr)
+			{
+				const auto state = std::ranges::find(controller->states,
+					m_instance.getCurrentState(), &AnimatorState::id);
+				if (state != controller->states.end())
+					configurationGuid = state->clipGuid;
+			}
+		}
+		const ClipConfiguration* const configuration = findClipConfiguration(configurationGuid);
 		return configuration != nullptr ? configuration->rootMotionAxes : RootMotionAxes{};
 	}
 
@@ -272,6 +524,8 @@ namespace Engine
 
 	bool AnimatorComponent::play(const float normalizedTime)
 	{
+		if (m_controllerGuid.isValid())
+			return playState(m_instance.getCurrentState(), normalizedTime);
 		if (!seek(normalizedTime))
 			return false;
 		return m_instance.play(normalizedTime);
@@ -279,7 +533,26 @@ namespace Engine
 
 	bool AnimatorComponent::seek(const float normalizedTime)
 	{
-		if (!std::isfinite(normalizedTime) || !m_clipGuid.isValid())
+		if (!std::isfinite(normalizedTime))
+		{
+			LOG_ERROR("[Animator] Seek time must be finite.");
+			return false;
+		}
+		if (m_controllerGuid.isValid())
+		{
+			if ((m_restorePending || m_bindingDirty) && !bindAssets())
+				return false;
+			const AnimatorStateID currentState = m_instance.getCurrentState();
+			const bool wasPlaying = isPlaying();
+			if (currentState == 0 || !m_instance.play(currentState, normalizedTime)
+				|| !m_instance.update(0.0f))
+				return false;
+			if (!wasPlaying)
+				m_instance.pause();
+			m_rootMotionPending = false;
+			return true;
+		}
+		if (!m_clipGuid.isValid())
 		{
 			LOG_ERROR("[Animator] Select an animation and provide a finite seek time.");
 			return false;
@@ -304,7 +577,20 @@ namespace Engine
 	bool AnimatorComponent::stepFrame(const bool forward)
 	{
 		AnimationAssetManager& assets = AnimationAssetManager::instance();
-		const auto clip = assets.getClip(m_restorePending ? assets.findClipByGuid(m_clipGuid) : m_clip);
+		if (m_controllerGuid.isValid() && (m_restorePending || m_bindingDirty) && !bindAssets())
+			return false;
+		AnimationClipHandle clipHandle = m_restorePending ? assets.findClipByGuid(m_clipGuid) : m_clip;
+		if (m_controllerGuid.isValid())
+		{
+			const auto controller = assets.getController(m_controller);
+			const auto state = controller != nullptr
+				? std::ranges::find(controller->states, m_instance.getCurrentState(), &AnimatorState::id)
+				: std::vector<AnimatorState>::const_iterator{};
+			if (controller == nullptr || state == controller->states.end())
+				return false;
+			clipHandle = assets.findClipByGuid(state->clipGuid);
+		}
+		const auto clip = assets.getClip(clipHandle);
 		if (clip == nullptr || !std::isfinite(clip->duration) || clip->duration <= 0.0f)
 		{
 			LOG_ERROR("[Animator] Frame stepping requires a loaded animation with a valid duration.");
@@ -339,18 +625,28 @@ namespace Engine
 
 	bool AnimatorComponent::resume()
 	{
-		if (!m_clipGuid.isValid())
+		if (!m_clipGuid.isValid() && !m_controllerGuid.isValid())
 		{
-			LOG_ERROR("[Animator] Select an animation before resuming.");
+			LOG_ERROR("[Animator] Select an animation or Controller before resuming.");
 			return false;
 		}
 		if (m_restorePending || m_bindingDirty)
 		{
 			AnimationAssetManager& assets = AnimationAssetManager::instance();
 			if (!m_skeleton.isValid()) m_skeleton = assets.findSkeletonByGuid(m_skeletonGuid);
-			if (!m_clip.isValid()) m_clip = assets.findClipByGuid(m_clipGuid);
+			if (!m_clip.isValid() && m_clipGuid.isValid()) m_clip = assets.findClipByGuid(m_clipGuid);
 			if (!bindAssets())
 				return false;
+		}
+		if (m_controllerGuid.isValid())
+		{
+			if (!m_instance.resume())
+			{
+				LOG_ERROR("[Animator] Cannot resume without a bound Controller.");
+				return false;
+			}
+			m_startupPending = false;
+			return true;
 		}
 		const float time = getNormalizedTime();
 		if (getWrapMode() == AnimationWrapMode::Once
@@ -367,6 +663,13 @@ namespace Engine
 
 	bool AnimatorComponent::stop()
 	{
+		if (m_controllerGuid.isValid())
+		{
+			if (!playState(m_instance.getCurrentState(), 0.0f))
+				return false;
+			pause();
+			return true;
+		}
 		if (!seek(0.0f))
 			return false;
 		pause();
@@ -376,7 +679,7 @@ namespace Engine
 	bool AnimatorComponent::setWrapMode(const AnimationWrapMode mode)
 	{
 		ClipConfiguration* const configuration = findClipConfiguration(m_clipGuid);
-		if (configuration == nullptr || mode > AnimationWrapMode::PingPong)
+		if (m_controllerGuid.isValid() || configuration == nullptr || mode > AnimationWrapMode::PingPong)
 		{
 			LOG_ERROR("[Animator] Select an animation and provide a valid Wrap Mode.");
 			return false;
@@ -397,6 +700,11 @@ namespace Engine
 
 	bool AnimatorComponent::setInitialAnimation(const AnimationClipHandle clip)
 	{
+		if (m_controllerGuid.isValid())
+		{
+			LOG_ERROR("[Animator] Initial Animation is not available while a Controller is assigned.");
+			return false;
+		}
 		if (!clip.isValid())
 		{
 			m_initialClipGuid = {};
@@ -442,8 +750,13 @@ namespace Engine
 		AnimationAssetManager& assets = AnimationAssetManager::instance();
 		const std::filesystem::path skeletonPath = m_skeleton.isValid()
 			? assets.getSkeletonPath(m_skeleton) : m_skeletonPath;
-		const std::filesystem::path clipPath = m_clip.isValid()
-			? assets.getClipPath(m_clip) : m_clipPath;
+		const std::filesystem::path clipPath = m_controllerGuid.isValid() ? std::filesystem::path{}
+			: m_clip.isValid() ? assets.getClipPath(m_clip) : m_clipPath;
+		const auto controller = assets.getController(m_controller);
+		std::filesystem::path controllerPath = m_controller.isValid()
+			? assets.getControllerPath(m_controller) : m_controllerPath;
+		if (controllerPath.empty() && m_controllerGuid.isValid())
+			AssetRegistry::instance().find(m_controllerGuid, controllerPath);
 
 		const GameObject* const gameObject = getGameObject();
 		const ModelRendererComponent* const renderer = gameObject != nullptr
@@ -465,10 +778,36 @@ namespace Engine
 			};
 		const bool currentClipInModel = clipInModel(m_clipGuid);
 		if ((m_skeletonGuid.isValid() && skeletonPath.empty() && !skeletonInModel)
-			|| (m_clipGuid.isValid() && clipPath.empty() && !currentClipInModel))
+			|| (!m_controllerGuid.isValid() && m_clipGuid.isValid() && clipPath.empty() && !currentClipInModel)
+			|| (m_controllerGuid.isValid() && (controller == nullptr || controllerPath.empty()
+				|| controller->guid != m_controllerGuid)))
 		{
-			LOG_ERROR("[Animator] Scene保存前にModelまたはAnimation Assetを保存してください");
+			LOG_ERROR("[Animator] Scene保存前にModel、Animation、またはController Assetを保存してください");
 			return false;
+		}
+
+		std::vector<flatbuffers::Offset<Serialization::AnimatorClipReference>> controllerClips;
+		if (controller != nullptr)
+		{
+			controllerClips.reserve(controller->states.size());
+			for (const AnimatorState& state : controller->states)
+			{
+				const auto reference = std::ranges::find(m_controllerClipReferences, state.clipGuid,
+					&ControllerClipReference::guid);
+				std::filesystem::path path = reference != m_controllerClipReferences.end()
+					? reference->path : std::filesystem::path{};
+				if (path.empty())
+					AssetRegistry::instance().find(state.clipGuid, path);
+				const bool inModel = clipInModel(state.clipGuid);
+				if (path.empty() && !inModel)
+				{
+					LOG_ERROR("[Animator] Controller Clip or its Model must be saved before the Scene.");
+					return false;
+				}
+				const Serialization::AssetGuid guid(state.clipGuid.high, state.clipGuid.low);
+				controllerClips.push_back(Serialization::CreateAnimatorClipReference(builder, &guid,
+					builder.CreateString(path.generic_string())));
+			}
 		}
 
 		std::vector<flatbuffers::Offset<Serialization::AnimatorClipConfiguration>> clips;
@@ -504,15 +843,20 @@ namespace Engine
 		}
 
 		const Serialization::AssetGuid skeletonGuid(m_skeletonGuid.high, m_skeletonGuid.low);
-		const Serialization::AssetGuid clipGuid(m_clipGuid.high, m_clipGuid.low);
+		const Serialization::AssetGuid clipGuid = m_controllerGuid.isValid()
+			? Serialization::AssetGuid{} : Serialization::AssetGuid(m_clipGuid.high, m_clipGuid.low);
+		const Serialization::AssetGuid controllerGuid(m_controllerGuid.high, m_controllerGuid.low);
+		const Serialization::AssetGuid* const controllerGuidPointer =
+			m_controllerGuid.isValid() ? &controllerGuid : nullptr;
 		const Serialization::AssetGuid initialGuid(m_initialClipGuid.high, m_initialClipGuid.low);
 		const bool playing = m_restorePending ? m_pendingPlaying : isPlaying();
 		const float normalizedTime = m_restorePending ? m_pendingNormalizedTime : getNormalizedTime();
 		const auto root = Serialization::CreateAnimatorComponentPayload(builder, &skeletonGuid, &clipGuid,
-			getSpeed(), m_applyRootMotion, playing, normalizedTime,
-			builder.CreateString(skeletonPath.generic_string()),
-			builder.CreateString(clipPath.generic_string()), builder.CreateString(m_rootMotionJoint),
-			builder.CreateVector(clips), &initialGuid, m_autoPlay);
+			controllerGuidPointer, getSpeed(), m_applyRootMotion, playing,
+			m_controllerGuid.isValid() ? getCurrentState() : 0, normalizedTime,
+			builder.CreateString(skeletonPath.generic_string()), builder.CreateString(clipPath.generic_string()),
+			builder.CreateString(controllerPath.generic_string()), builder.CreateVector(controllerClips),
+			builder.CreateString(m_rootMotionJoint), builder.CreateVector(clips), &initialGuid, m_autoPlay);
 		Serialization::FinishAnimatorComponentPayloadBuffer(builder, root);
 		payload.assign(builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize());
 		return true;
@@ -520,7 +864,9 @@ namespace Engine
 
 	bool AnimatorComponent::deserializePayload(const std::uint32_t version, const std::span<const std::uint8_t> payload)
 	{
-		if (version != Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION || payload.size() < 8
+		const bool hasControllerFields = version == Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION;
+		const bool isPreviousVersion = version == Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION - 1;
+		if ((!hasControllerFields && !isPreviousVersion) || payload.size() < 8
 			|| !Serialization::AnimatorComponentPayloadBufferHasIdentifier(payload.data()))
 		{
 			LOG_ERROR("[Animator] Invalid or unsupported Component payload.");
@@ -544,11 +890,48 @@ namespace Engine
 
 		m_skeletonGuid = { source->skeleton_guid()->high(), source->skeleton_guid()->low() };
 		m_clipGuid = { source->clip_guid()->high(), source->clip_guid()->low() };
+		m_controllerGuid = hasControllerFields && source->controller_guid() != nullptr
+			? AssetGUID{ source->controller_guid()->high(), source->controller_guid()->low() } : AssetGUID{};
 		m_skeletonPath = source->skeleton_path() != nullptr
 			? std::filesystem::path(source->skeleton_path()->str()) : std::filesystem::path{};
 		m_clipPath = source->clip_path() != nullptr
 			? std::filesystem::path(source->clip_path()->str()) : std::filesystem::path{};
+		m_controllerPath = hasControllerFields && source->controller_path() != nullptr
+			? std::filesystem::path(source->controller_path()->str()) : std::filesystem::path{};
 		AnimationAssetManager& assets = AnimationAssetManager::instance();
+		std::vector<ControllerClipReference> controllerReferences;
+		if (hasControllerFields)
+		{
+			if (const auto* references = source->controller_clips())
+			{
+				controllerReferences.reserve(references->size());
+				for (const Serialization::AnimatorClipReference* reference : *references)
+				{
+					if (reference == nullptr || reference->guid() == nullptr)
+					{
+						LOG_ERROR("[Animator] Invalid serialized Controller Clip reference.");
+						return false;
+					}
+					ControllerClipReference value{
+						{ reference->guid()->high(), reference->guid()->low() },
+						reference->path() != nullptr
+							? std::filesystem::path(reference->path()->str()) : std::filesystem::path{} };
+					if (!value.guid.isValid())
+					{
+						LOG_ERROR("[Animator] Invalid serialized Controller Clip reference.");
+						return false;
+					}
+					controllerReferences.push_back(std::move(value));
+				}
+			}
+		}
+		if ((!m_controllerGuid.isValid()
+				&& (!m_controllerPath.empty() || !controllerReferences.empty()))
+			|| (m_controllerGuid.isValid() && m_clipGuid.isValid()))
+		{
+			LOG_ERROR("[Animator] Serialized Controller references conflict with the selected animation mode.");
+			return false;
+		}
 		std::vector<ClipConfiguration> configurations;
 		if (const auto* clips = source->clips())
 		{
@@ -592,6 +975,20 @@ namespace Engine
 		}
 		m_instance.clear();
 		m_clipConfigurations = std::move(configurations);
+		m_controllerClipReferences = std::move(controllerReferences);
+		m_controller = {};
+		m_boundController.reset();
+		m_controller = !m_controllerPath.empty() ? assets.loadController(m_controllerPath)
+			: assets.findControllerByGuid(m_controllerGuid);
+		if (m_controllerGuid.isValid() && m_controller.isValid())
+		{
+			const auto controller = assets.getController(m_controller);
+			if (controller == nullptr || controller->guid != m_controllerGuid)
+			{
+				LOG_ERROR("[Animator] Serialized Controller path/GUID does not match.");
+				return false;
+			}
+		}
 		m_initialClipGuid = source->initial_clip_guid() != nullptr
 			? AssetGUID{ source->initial_clip_guid()->high(), source->initial_clip_guid()->low() } : AssetGUID{};
 		if (m_initialClipGuid.isValid() && findClipConfiguration(m_initialClipGuid) == nullptr)
@@ -606,20 +1003,26 @@ namespace Engine
 		m_rootMotionErrorLogged = false;
 		m_pendingPlaying = source->playing();
 		m_pendingNormalizedTime = std::clamp(source->normalized_time(), 0.0f, 1.0f);
+		m_pendingControllerState = hasControllerFields ? source->current_state() : 0;
 		m_skeleton = !m_skeletonPath.empty() ? assets.loadSkeleton(m_skeletonPath)
 			: assets.findSkeletonByGuid(m_skeletonGuid);
-		m_clip = assets.loadClip(m_clipGuid, m_clipPath);
+		m_clip = m_clipGuid.isValid() ? assets.loadClip(m_clipGuid, m_clipPath)
+			: AnimationClipHandle::Invalid();
 		m_availableClips.clear();
 		const std::shared_ptr<const SkeletonAsset> skeleton = assets.getSkeleton(m_skeleton);
 		const std::shared_ptr<const AnimationClipAsset> clip = assets.getClip(m_clip);
-		if (m_clipGuid.isValid() && findClipConfiguration(m_clipGuid) == nullptr)
+		if (!m_controllerGuid.isValid() && m_clipGuid.isValid() && findClipConfiguration(m_clipGuid) == nullptr)
 		{
 			LOG_ERROR("[Animator] Selected Clip has no serialized settings.");
 			return false;
 		}
-		applyClipConfiguration();
+		if (!m_controllerGuid.isValid())
+			applyClipConfiguration();
+		m_instance.setSpeed(source->speed());
 		if ((!m_skeletonPath.empty() && (skeleton == nullptr || skeleton->guid != m_skeletonGuid))
-			|| (!m_clipPath.empty() && (clip == nullptr || clip->guid != m_clipGuid)))
+			|| (!m_controllerGuid.isValid() && !m_clipPath.empty() && (clip == nullptr || clip->guid != m_clipGuid))
+			|| (m_controllerGuid.isValid() && (m_controller == AnimatorControllerHandle::Invalid()
+				|| m_controllerPath.empty())))
 		{
 			LOG_ERROR("[Animator] Serialized Skeleton or Clip path does not match its GUID.");
 			return false;
@@ -639,7 +1042,7 @@ namespace Engine
 				m_availableClips.push_back(handle);
 		}
 		m_bindingDirty = false;
-		m_restorePending = m_clipGuid.isValid();
+		m_restorePending = m_clipGuid.isValid() || m_controllerGuid.isValid();
 		m_evaluationErrorLogged = false;
 		return true;
 	}
@@ -659,6 +1062,12 @@ namespace Engine
 		target->m_skeletonPath = m_skeletonPath;
 		target->m_clipPath = m_clipPath;
 		target->m_clipConfigurations = m_clipConfigurations;
+		target->m_controller = m_controller;
+		target->m_boundController.reset();
+		target->m_controllerGuid = m_controllerGuid;
+		target->m_controllerPath = m_controllerPath;
+		target->m_controllerClipReferences = m_controllerClipReferences;
+		target->m_pendingControllerState = 0;
 		target->m_initialClipGuid = m_initialClipGuid;
 		target->m_autoPlay = m_autoPlay;
 		target->m_availableClips = m_availableClips;
@@ -667,7 +1076,7 @@ namespace Engine
 		target->m_instance.setSpeed(getSpeed());
 		target->m_pendingPlaying = m_restorePending ? m_pendingPlaying : isPlaying();
 		target->m_pendingNormalizedTime = m_restorePending ? m_pendingNormalizedTime : getNormalizedTime();
-		target->m_restorePending = m_clipGuid.isValid();
+		target->m_restorePending = m_clipGuid.isValid() || m_controllerGuid.isValid();
 		target->m_bindingDirty = false;
 		return true;
 	}
@@ -675,6 +1084,12 @@ namespace Engine
 	void AnimatorComponent::clearAnimationClip() noexcept
 	{
 		m_instance.clear();
+		m_controller = {};
+		m_boundController.reset();
+		m_controllerGuid = {};
+		m_controllerPath.clear();
+		m_controllerClipReferences.clear();
+		m_pendingControllerState = 0;
 		m_clip = AnimationClipHandle::Invalid();
 		m_clipGuid = {};
 		m_clipPath.clear();
@@ -702,6 +1117,16 @@ namespace Engine
 	bool AnimatorComponent::prepareStartup()
 	{
 		AnimationAssetManager& assets = AnimationAssetManager::instance();
+		if (m_controllerGuid.isValid())
+		{
+			m_pendingNormalizedTime = 0.0f;
+			m_pendingPlaying = m_autoPlay;
+			m_pendingControllerState = 0;
+			m_restorePending = true;
+			m_bindingDirty = true;
+			m_startupPending = false;
+			return true;
+		}
 		if (!m_skeletonGuid.isValid() && !m_skeleton.isValid() && !m_clipGuid.isValid())
 			useModelDefaultAnimation();
 		if (!m_skeleton.isValid())
@@ -738,8 +1163,49 @@ namespace Engine
 		m_visualIKPending = false;
 		m_visualIKRequested = false;
 
+		AnimationAssetManager& animationAssets = AnimationAssetManager::instance();
+		const std::uint64_t clipEventsRevision = animationAssets.getClipEventsRevision();
+		if (m_seenClipEventsRevision != clipEventsRevision)
+		{
+			if (m_controllerGuid.isValid())
+			{
+				for (const ControllerClipReference& reference : m_controllerClipReferences)
+					m_instance.refreshClipEvents(animationAssets.getClip(animationAssets.findClipByGuid(reference.guid)));
+			}
+			else
+				m_instance.refreshClipEvents(animationAssets.getClip(m_clip));
+			m_seenClipEventsRevision = clipEventsRevision;
+		}
+
 		if (m_startupPending && !prepareStartup())
 			return;
+		if (m_controllerGuid.isValid())
+		{
+			AnimationAssetManager& assets = AnimationAssetManager::instance();
+			if (!m_skeleton.isValid())
+				m_skeleton = assets.findSkeletonByGuid(m_skeletonGuid);
+			if (!m_controller.isValid())
+				m_controller = assets.findControllerByGuid(m_controllerGuid);
+			if (assets.getController(m_controller) != m_boundController)
+				m_bindingDirty = true;
+			if (m_bindingDirty || m_restorePending)
+			{
+				if (!bindAssets())
+				{
+					m_bindingDirty = false;
+					m_restorePending = false;
+					return;
+				}
+			}
+			if (!m_instance.configureRootMotion(m_applyRootMotion, m_rootMotionJoint, getRootMotionAxes()))
+				return;
+			const auto* object = getGameObject();
+			const auto* footIK = object ? object->getComponent<FootIKComponent>() : nullptr;
+			const auto* lookAt = object ? object->getComponent<LookAtComponent>() : nullptr;
+			m_visualIKRequested = (footIK && footIK->isEnabled()) || (lookAt && lookAt->isEnabled());
+			m_evaluationPending = true;
+			return;
+		}
 		if (!m_restorePending && !m_skeletonGuid.isValid() && !m_skeleton.isValid() && !m_clip.isValid())
 			useModelDefaultAnimation();
 		if (m_restorePending)
@@ -881,6 +1347,200 @@ namespace Engine
 
 	void AnimatorComponent::onImGui()
 	{
+		ImGui::Button("Drop .animcontroller asset here", ImVec2(-1.0f, 0.0f));
+		std::filesystem::path droppedControllerPath;
+		if (Editor::AssetActions::acceptAssetDrop(droppedControllerPath))
+		{
+			if (_wcsicmp(droppedControllerPath.extension().c_str(), L".animcontroller") != 0)
+				m_assetDropStatus = "Only .animcontroller assets can be assigned here.";
+			else
+			{
+				const AnimatorControllerHandle handle =
+					AnimationAssetManager::instance().loadController(droppedControllerPath);
+				const auto snapshot = AnimationAssetManager::instance().getController(handle);
+				if (snapshot == nullptr || !AssetRegistry::instance().registerExistingGuid(
+					droppedControllerPath, snapshot->guid))
+					m_assetDropStatus = "Dropped Animator Controller could not be loaded or registered; see the engine log.";
+				else if (!setController(handle))
+					m_assetDropStatus = "Dropped Animator Controller is incompatible with the current Skeleton.";
+				else
+					m_assetDropStatus = "Animator Controller assigned from Asset Browser.";
+			}
+		}
+		if (!m_assetDropStatus.empty())
+			ImGui::TextWrapped("%s", m_assetDropStatus.c_str());
+
+		if (m_controllerGuid.isValid())
+		{
+			const auto controller = AnimationAssetManager::instance().getController(m_controller);
+			ImGui::Text("Controller: %s", controller != nullptr ? controller->name.c_str() : "<unavailable>");
+			const AnimatorStateID currentState = m_instance.getCurrentState();
+			const auto current = controller != nullptr
+				? std::ranges::find(controller->states, currentState, &AnimatorState::id)
+				: std::vector<AnimatorState>::const_iterator{};
+			if (controller != nullptr && current != controller->states.end())
+				ImGui::Text("Current State: %s", current->name.c_str());
+			else
+				ImGui::TextDisabled("Current State: <not started>");
+			ImGui::Text("Transition: %.0f%%", m_instance.getTransitionProgress() * 100.0f);
+
+			if (controller != nullptr && !controller->states.empty())
+			{
+				if (m_inspectorPreviewState == 0)
+					m_inspectorPreviewState = currentState != 0 ? currentState : controller->defaultState;
+				auto preview = std::ranges::find(controller->states,
+					m_inspectorPreviewState, &AnimatorState::id);
+				if (preview == controller->states.end())
+				{
+					m_inspectorPreviewState = controller->defaultState;
+					preview = std::ranges::find(controller->states,
+						m_inspectorPreviewState, &AnimatorState::id);
+				}
+				const std::string previewName = preview != controller->states.end()
+					? preview->name : std::string("<select state>");
+				if (ImGui::BeginCombo("Preview State", previewName.c_str()))
+				{
+					for (const AnimatorState& state : controller->states)
+						if (ImGui::Selectable(state.name.c_str(), state.id == m_inspectorPreviewState))
+							m_inspectorPreviewState = state.id;
+					ImGui::EndCombo();
+				}
+				if (ImGui::Button("Preview State"))
+					playState(m_inspectorPreviewState, 0.0f);
+				ImGui::SameLine();
+				if (ImGui::Button(isPlaying() ? "Pause" : "Resume"))
+				{
+					if (isPlaying()) pause();
+					else resume();
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Stop"))
+					stop();
+
+				float speed = getSpeed();
+				if (ImGui::DragFloat("Playback Speed", &speed, 0.01f, -10.0f, 10.0f))
+					setSpeed(speed);
+				bool applyRootMotion = m_applyRootMotion;
+				if (ImGui::Checkbox("Apply Root Motion", &applyRootMotion))
+					setApplyRootMotion(applyRootMotion);
+				RootMotionAxes rootMotionAxes = getRootMotionAxes();
+				bool axesChanged = false;
+				axesChanged |= ImGui::Checkbox("Root Translation X", &rootMotionAxes.translationX);
+				axesChanged |= ImGui::Checkbox("Root Translation Y", &rootMotionAxes.translationY);
+				axesChanged |= ImGui::Checkbox("Root Translation Z", &rootMotionAxes.translationZ);
+				axesChanged |= ImGui::Checkbox("Root Rotation", &rootMotionAxes.rotation);
+				if (axesChanged)
+					setRootMotionAxes(rootMotionAxes);
+				for (const AnimatorParameter& parameter : controller->parameters)
+				{
+					ImGui::PushID(static_cast<int>(parameter.id));
+					switch (parameter.type)
+					{
+					case AnimatorParameterType::Float:
+					{
+						float value = parameter.defaultFloat;
+						if (getFloat(parameter.id, value) && ImGui::DragFloat(parameter.name.c_str(), &value, 0.01f))
+							setFloat(parameter.id, value);
+						break;
+					}
+					case AnimatorParameterType::Int:
+					{
+						std::int32_t value = parameter.defaultInt;
+						if (getInt(parameter.id, value) && ImGui::InputInt(parameter.name.c_str(), &value))
+							setInt(parameter.id, value);
+						break;
+					}
+					case AnimatorParameterType::Bool:
+					{
+						bool value = parameter.defaultBool;
+						if (getBool(parameter.id, value) && ImGui::Checkbox(parameter.name.c_str(), &value))
+							setBool(parameter.id, value);
+						break;
+					}
+					case AnimatorParameterType::Trigger:
+						if (ImGui::Button((parameter.name + " (Trigger)").c_str()))
+							setTrigger(parameter.id);
+						break;
+					}
+					ImGui::PopID();
+				}
+			}
+
+			if (ImGui::Button("Browse Animator Controller..."))
+			{
+				const GameObject* const object = getGameObject();
+				if (object != nullptr)
+				{
+					const ObjectGUID objectGuid = object->getGUID();
+					const HWND owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+					MainThreadDispatcher::instance().post([objectGuid, owner]
+						{
+							static constexpr std::array filters = {
+								FileDialogFilter{ L"Animator Controller", L"*.animcontroller" } };
+							std::vector<std::filesystem::path> paths;
+							const DialogResult result = Dialog::openFile(paths, L"Open Animator Controller",
+								L"Assets", filters, false, owner);
+							if (result == DialogResult::Cancel)
+								return;
+							if (result != DialogResult::Ok || paths.size() != 1)
+							{
+								LOG_ERROR("[Animator] Animator Controller selection dialog failed.");
+								return;
+							}
+							AnimationAssetManager& assets = AnimationAssetManager::instance();
+							const AnimatorControllerHandle handle = assets.loadController(paths.front());
+							SceneManager& scenes = SceneManager::instance();
+							GameObject* target = scenes.getActiveScene() != nullptr
+								? scenes.getActiveScene()->find(objectGuid) : nullptr;
+							if (target == nullptr)
+								target = scenes.getPersistentScene()->find(objectGuid);
+							auto* component = target != nullptr ? target->getComponent<AnimatorComponent>() : nullptr;
+							if (component == nullptr || !handle.isValid() || !component->setController(handle))
+								LOG_ERROR("[Animator] Could not assign the selected Animator Controller.");
+						});
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Clear Controller"))
+				clearAnimationClip();
+			return;
+		}
+
+		if (ImGui::Button("Browse Animator Controller..."))
+		{
+			const GameObject* const object = getGameObject();
+			if (object != nullptr)
+			{
+				const ObjectGUID objectGuid = object->getGUID();
+				const HWND owner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+				MainThreadDispatcher::instance().post([objectGuid, owner]
+					{
+						static constexpr std::array filters = {
+							FileDialogFilter{ L"Animator Controller", L"*.animcontroller" } };
+						std::vector<std::filesystem::path> paths;
+						const DialogResult result = Dialog::openFile(paths, L"Open Animator Controller",
+							L"Assets", filters, false, owner);
+						if (result == DialogResult::Cancel)
+							return;
+						if (result != DialogResult::Ok || paths.size() != 1)
+						{
+							LOG_ERROR("[Animator] Animator Controller selection dialog failed.");
+							return;
+						}
+						AnimationAssetManager& assets = AnimationAssetManager::instance();
+						const AnimatorControllerHandle handle = assets.loadController(paths.front());
+						SceneManager& scenes = SceneManager::instance();
+						GameObject* target = scenes.getActiveScene() != nullptr
+							? scenes.getActiveScene()->find(objectGuid) : nullptr;
+						if (target == nullptr)
+							target = scenes.getPersistentScene()->find(objectGuid);
+						auto* component = target != nullptr ? target->getComponent<AnimatorComponent>() : nullptr;
+						if (component == nullptr || !handle.isValid() || !component->setController(handle))
+							LOG_ERROR("[Animator] Could not assign the selected Animator Controller.");
+					});
+			}
+		}
+
 		if (ImGui::Button("Import FBX Animation..."))
 		{
 			const GameObject* const gameObject = getGameObject();
@@ -1222,6 +1882,95 @@ namespace Engine
 		m_bindingDirty = false;
 		AnimationAssetManager& assets = AnimationAssetManager::instance();
 		const std::shared_ptr<const SkeletonAsset> skeleton = assets.getSkeleton(m_skeleton);
+		if (m_controllerGuid.isValid())
+		{
+			if (!m_controller.isValid())
+				m_controller = assets.findControllerByGuid(m_controllerGuid);
+			if (!m_controller.isValid() && !m_controllerPath.empty())
+				m_controller = assets.loadController(m_controllerPath);
+			const auto controller = assets.getController(m_controller);
+			if (skeleton == nullptr || controller == nullptr || controller->guid != m_controllerGuid
+				|| controller->skeletonGuid != m_skeletonGuid
+				|| controller->skeletonSignature != skeleton->signature)
+			{
+				LOG_ERROR("[Animator] Controller or its Skeleton is missing or incompatible.");
+				return false;
+			}
+			const GameObject* const object = getGameObject();
+			const auto* const renderer = object != nullptr
+				? object->getComponent<ModelRendererComponent>() : nullptr;
+			const auto model = renderer != nullptr
+				? ModelManager::instance().get(renderer->getModel()) : nullptr;
+			if (model != nullptr && model->skeletonAssetGuid.isValid()
+				&& model->skeletonAssetGuid != skeleton->guid)
+			{
+				LOG_ERROR("[Animator] Controller Skeleton does not match the Model Renderer Skeleton.");
+				return false;
+			}
+
+			std::vector<std::shared_ptr<const AnimationClipAsset>> clips;
+			std::vector<ControllerClipReference> resolvedReferences;
+			clips.reserve(controller->states.size());
+			resolvedReferences.reserve(controller->states.size());
+			for (std::size_t index = 0; index < controller->states.size(); ++index)
+			{
+				const AnimatorState& state = controller->states[index];
+				AnimationClipHandle handle = assets.findClipByGuid(state.clipGuid);
+				std::filesystem::path path;
+				const auto reference = std::ranges::find(m_controllerClipReferences, state.clipGuid,
+					&ControllerClipReference::guid);
+				if (reference != m_controllerClipReferences.end())
+					path = reference->path;
+				if (path.empty())
+					AssetRegistry::instance().find(state.clipGuid, path);
+				if (!handle.isValid() && !path.empty())
+					handle = assets.loadClip(state.clipGuid, path);
+				const auto clip = assets.getClip(handle);
+				if (clip == nullptr || clip->guid != state.clipGuid)
+				{
+					LOG_ERROR("[Animator] Controller state '{}' Clip is missing or mismatched.", state.name);
+					return false;
+				}
+				registerClip(handle);
+				clips.push_back(clip);
+				if (path.empty())
+					path = assets.getClipPath(handle);
+				resolvedReferences.push_back({ state.clipGuid, std::move(path) });
+			}
+			if (!m_instance.setController(skeleton, controller, std::move(clips)))
+			{
+				LOG_ERROR("[Animator] Controller runtime initialization failed.");
+				return false;
+			}
+			m_instance.setSpeed(getSpeed());
+			AnimatorStateID initialState = m_pendingControllerState != 0
+				? m_pendingControllerState : controller->defaultState;
+			if (!m_instance.play(initialState, m_pendingNormalizedTime))
+			{
+				LOG_WARNING("[Animator] Saved Controller state is no longer available; using its default state.");
+				initialState = controller->defaultState;
+				if (!m_instance.play(initialState, 0.0f))
+					return false;
+			}
+			const auto activeState = std::ranges::find(controller->states, initialState, &AnimatorState::id);
+			if (activeState == controller->states.end())
+				return false;
+			m_clipGuid = activeState->clipGuid;
+			m_clip = assets.findClipByGuid(m_clipGuid);
+			m_clipPath = assets.getClipPath(m_clip);
+			m_controllerClipReferences = std::move(resolvedReferences);
+			if (m_restorePending && !m_pendingPlaying)
+				m_instance.pause();
+			if (!m_instance.configureRootMotion(m_applyRootMotion, m_rootMotionJoint, getRootMotionAxes())
+				|| !m_instance.update(0.0f))
+				return false;
+			m_pendingControllerState = 0;
+			m_boundController = controller;
+			m_restorePending = false;
+			m_evaluationErrorLogged = false;
+			return true;
+		}
+
 		const std::shared_ptr<const AnimationClipAsset> clip = assets.getClip(m_clip);
 		registerClip(m_clip);
 		applyClipConfiguration();

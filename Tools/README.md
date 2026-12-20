@@ -1348,22 +1348,63 @@ Ping Pong の方向を無視し、折り返さず両端で停止します。ま�
 抽出とポーズからの除去を計算する前に軌跡をフィルターします。フラグを変更しても GameObject は
 移動せず、新しい抽出設定でポーズを再評価します。**Apply Root Motion** は抽出全体の
 有効／無効を切り替えます。各フラグはクリップごとの設定で、Scene/Prefab payload v5 に保存され、
-Play 用複製にもコピーされます。payload v5 のみを読み込み、v1-v4 は拒否します。
+Play 用複製にもコピーされます。payload v5 と v6 を読み込み、v1-v4 は拒否します。
 
 **Initial Animation** はゲームの Play 開始時に使うクリップを選びます。**Selected Animation** は
 保存済み／エディター上の選択を使い、新しく設定した Animator では Model の先頭クリップを使います。
 **Play Automatically** は再生を開始するか、最初のポーズで一時停止するかを制御します。
 起動時は、エディターのスクラブやプレビューの Pause/Play にかかわらず、常に正規化時刻0から始まります。
 これらの設定を変えても現在のエディタープレビューには影響しません。明示的に指定した初期クリップを
-削除すると **Selected Animation** に戻ります。Scene/Prefab payload v5 と Play 用複製はこれらの設定を
+削除すると **Selected Animation** に戻ります。Scene/Prefab payload v6 と Play 用複製はこれらの設定を
 保持します。初期クリップがない、または参照先が不正な場合はログに記録し、別のクリップへ黙って置き換えません。
 
-AnimatorComponent が扱うのはクリップ再生のみです。Controller の割り当て、状態再生、
-クロスフェード、パラメーター／トリガー、およびそれらの Inspector／シリアライズ処理は
-このコンポーネントから削除されています。State/event の Runtime とアセット基盤は別の
-コンポーネント向けに残っていますが、AnimatorComponent はイベントを dispatch しません。
-Payload v5 のみを読み込み、v1-v4 の payload は拒否します。廃止された Controller 関連の
-FlatBuffers slot は現行 layout の位置を保つため deprecated として残りますが、読み書きには使用しません。
+### Animator Controller とアニメーションイベント
+
+メニューの **Animator Controller** でグラフを作成・編集できます。**New...** で
+保存済み Skeleton (`.skel` / `.skeleton`) または Model (`.model` / `.mdl`) を選び、
+キャンバスの右クリックから State を追加します。各 State には同じ Skeleton の保存済み `.anim`
+または選択した Model の Clip を指定してください。Model に Skeleton と Clip の GUID が保存されていない
+場合は先に Model を保存してください。既存 Controller の編集時は **Select Model Clips...** で
+Model 内の Clip を選択できます。
+State を選んで **Create Transition**、続いて接続先をクリックすると遷移を追加できます。
+右クリックの **Link from Any State** からは任意の State に共通する遷移を追加できます。
+遷移の所要秒数、Exit Time、条件、評価順序と、Float/Int/Bool/Trigger パラメーターを右側で
+編集します。State はドラッグで移動でき、中ボタンのドラッグで移動、ホイールで拡大縮小できます。
+位置は Controller に保存されます。**Save Controller** は検証後に保存し、既存の再生インスタンスは
+次の更新で Controller の新しい snapshot に再接続します。
+
+State の **Shared Clip Events** では、保存済み Clip のイベント時刻と数値 ID を編集し、
+**Save Clip Events** で Controller とは別に保存します。同じ Clip を使うすべての Controller に
+反映されます。外部で変更された Clip は上書きせず、エラーとして表示します。Model に埋め込まれた
+Clip は **Export Clip...** で `Assets` 内に `.anim` として保存・登録してからイベントを編集します。
+登録後は Model 読込時も同じ GUID の登録済み Clip を優先します。
+未保存の Controller または Clip イベントがある間は新規作成・別ファイルの読込ができないため、
+先に保存するか、それぞれの **Discard** で編集を破棄してください。
+
+Animator の **Drop .animcontroller asset here** または **Browse Animator Controller...** から、
+同じ Skeleton を使う `.animcontroller` アセットを割り当てられます。Inspector は現在 State、
+遷移ブレンドの進捗、再生速度、Root Motion、Controller パラメーターを表示／操作します。
+**Preview State** で選んだ State を即時プレビューできます。Float/Int/Bool パラメーターは
+`AnimatorComponent::setFloat` / `setInt` / `setBool`、Trigger は `setTrigger` でゲームコードから設定します。
+Controller の遷移条件は AND 評価され、Ozz BlendingJob で遷移時間にわたって姿勢をブレンドします。
+Trigger は成立した遷移で消費されます。
+
+ゲーム側は移動速度を Float、接地状態を Bool、ジャンプ／攻撃入力を Trigger に結び付けます。
+攻撃の開始／終了イベントIDを `consumeAnimationEvent` で受け取り、対応するフレームで Hitbox を
+有効化／無効化してください。アニメーション評価は Component 更新後に行われるため、取得したイベントは
+次のゲーム更新で処理します。Root Motion を有効にした場合は Animator が移動を所有し、
+CharacterController の衝突結果を通してTransformへ反映します。
+
+クリップの `AnimationEvent` は正規化時刻を順方向・逆方向・Loop・Ping Pong を含めて横切った際に
+イベントIDをキューへ追加します。成功したアニメーション評価の後、ゲームコードは
+`AnimatorComponent::consumeAnimationEvent` を繰り返し呼び出してIDを取得できます。攻撃開始／終了などの
+イベントIDで当たり判定を有効化・解除すればアニメーションと同期できます。遷移中は両方の有効な
+クリップのイベントを配信します。1回の評価で配信できるイベントは最大1024件、未取得キューは最大4096件です。
+
+Root Motion は Controller 再生でも利用できます。有効な CharacterController があれば衝突付き移動を行い、
+ゲーム側から移動量を重ねて適用しないでください。Dynamic Rigidbody との併用はできません。
+Scene/Prefab payload v6 は Controller GUID/Path、stateのClip参照、再生設定を保存し、
+v5 payload は従来のClip再生として読み込みます。v1-v4 は拒否します。
 
 ## 汎用 State Machine
 

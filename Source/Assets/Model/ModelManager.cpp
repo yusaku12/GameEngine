@@ -207,7 +207,7 @@ namespace Engine
 				const AssetGUID savedGuid = index < previousGuids.size() ? previousGuids[index] : AssetGUID{};
 				std::filesystem::path savedPath = index < previousPaths.size()
 					? previousPaths[index] : std::filesystem::path{};
-				if (!savedPath.empty() && !manager.resolveClipPath(savedGuid, savedPath, savedPath))
+				if (!manager.resolveClipPath(savedGuid, savedPath, savedPath))
 					return false;
 				if (!savedPath.empty())
 				{

@@ -478,6 +478,7 @@ namespace Engine
 				ImGui::MenuItem("Performance Profiler", nullptr, &m_showPerformanceProfiler);
 				ImGui::MenuItem("Physics Debug", nullptr, &m_showPhysicsDebug);
 				ImGui::MenuItem("State Machine", nullptr, &m_showStateMachineGraph);
+				ImGui::MenuItem("Animator Controller", nullptr, &m_showAnimatorController);
 				ImGui::MenuItem("Asset Browser", nullptr, &m_showAssetBrowser);
 				ImGui::MenuItem("Asset References", nullptr, &m_showAssetDependencies);
 				ImGui::MenuItem("Asset Distribution", nullptr, &m_showAssetDistribution);
@@ -542,6 +543,7 @@ namespace Engine
 		drawAssetDistribution();
 		ImGui::BeginDisabled(GameSession::instance().isPlaying());
 		m_stateMachineGraphEditor.draw(m_showStateMachineGraph);
+		m_animatorControllerEditor.draw(m_showAnimatorController);
 		ImGui::EndDisabled();
 	}
 

@@ -630,6 +630,9 @@
     <ClCompile Include="Source\Editor\StateMachine\StateMachineGraphEditor.cpp">
       <Filter>Source\Editor\StateMachine</Filter>
     </ClCompile>
+    <ClCompile Include="Source\Editor\Animation\AnimatorControllerEditor.cpp">
+      <Filter>Source\Editor</Filter>
+    </ClCompile>
     <ClCompile Include="Source\Editor\Effects\ParticleCompositeEditor.cpp">
       <Filter>Source\Editor\Effects</Filter>
     </ClCompile>
@@ -1372,6 +1375,9 @@
     </ClInclude>
     <ClInclude Include="Source\Editor\StateMachine\StateMachineGraphEditor.h">
       <Filter>Source\Editor\StateMachine</Filter>
+    </ClInclude>
+    <ClInclude Include="Source\Editor\Animation\AnimatorControllerEditor.h">
+      <Filter>Source\Editor</Filter>
     </ClInclude>
     <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h">
       <Filter>Source\Editor\Effects</Filter>

@@ -21,6 +21,8 @@
 #include "Generated\FlatBuffers\ModelRendererComponent_generated.h"
 #include "Generated\FlatBuffers\Material_generated.h"
 #include "Generated\FlatBuffers\Model_generated.h"
+#include "Generated\FlatBuffers\AnimatorComponent_generated.h"
+#include "Generated\FlatBuffers\AnimatorController_generated.h"
 #include "Generated\FlatBuffers\StateMachineAsset_generated.h"
 #include "Generated\FlatBuffers\StateMachineComponent_generated.h"
 #include "Generated\FlatBuffers\TerrainComponent_generated.h"
@@ -679,6 +681,80 @@ namespace Engine::Editor
 					|| guid.isValid() != !path.empty() || (!guid.isValid() && saved->starting_state() != 0))
 					return false;
 				appendReference(source, object, objectGuid, "State Machine", path, {}, projectRoot, registry, result);
+			}
+			else if (type == "Animator")
+			{
+				const bool hasControllerFields = version == Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION;
+				if ((!hasControllerFields && version != Serialization::CURRENT_ANIMATOR_COMPONENT_VERSION - 1)
+					|| payload.size() < sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength
+					|| !Serialization::AnimatorComponentPayloadBufferHasIdentifier(payload.data()))
+					return false;
+				flatbuffers::Verifier verifier(payload.data(), payload.size());
+				if (!Serialization::VerifyAnimatorComponentPayloadBuffer(verifier)) return false;
+				const auto* saved = Serialization::GetAnimatorComponentPayload(payload.data());
+				if (!saved || !saved->skeleton_guid() || !saved->clip_guid()
+					|| !saved->skeleton_path() || !saved->clip_path()
+					|| (hasControllerFields && !saved->controller_path()))
+					return false;
+				const AssetGUID skeletonGuid{ saved->skeleton_guid()->high(), saved->skeleton_guid()->low() };
+				const AssetGUID clipGuid{ saved->clip_guid()->high(), saved->clip_guid()->low() };
+				const AssetGUID controllerGuid = hasControllerFields && saved->controller_guid()
+					? AssetGUID{ saved->controller_guid()->high(), saved->controller_guid()->low() } : AssetGUID{};
+				std::filesystem::path skeletonPath;
+				std::filesystem::path clipPath;
+				std::filesystem::path controllerPath;
+				if (!Serialization::decodeSerializedPath(saved->skeleton_path()->string_view(), true, skeletonPath)
+					|| !Serialization::decodeSerializedPath(saved->clip_path()->string_view(), true, clipPath)
+					|| (hasControllerFields
+						&& !Serialization::decodeSerializedPath(saved->controller_path()->string_view(), true, controllerPath))
+					|| (controllerGuid.isValid() && (clipGuid.isValid() || controllerPath.empty()))
+					|| (!controllerGuid.isValid() && !controllerPath.empty()))
+					return false;
+				if (!skeletonPath.empty())
+					appendReference(source, object, objectGuid, "Animator Skeleton", skeletonPath, skeletonGuid,
+						projectRoot, registry, result);
+				if (!clipPath.empty())
+				{
+					if (!clipGuid.isValid()) return false;
+					appendReference(source, object, objectGuid, "Animator Clip", clipPath, clipGuid,
+						projectRoot, registry, result);
+				}
+				if (controllerGuid.isValid())
+					appendReference(source, object, objectGuid, "Animator Controller", controllerPath,
+						controllerGuid, projectRoot, registry, result);
+
+				const auto* controllerClips = hasControllerFields ? saved->controller_clips() : nullptr;
+				if (controllerGuid.isValid() && controllerClips == nullptr) return false;
+				std::unordered_set<AssetGUID, ObjectGUIDHash> clipGuids;
+				if (controllerClips)
+					for (const auto* reference : *controllerClips)
+					{
+						if (!reference || !reference->guid()) return false;
+						const AssetGUID guid{ reference->guid()->high(), reference->guid()->low() };
+						if (!guid.isValid()) return false;
+						std::filesystem::path path;
+						if (reference->path()
+							&& !Serialization::decodeSerializedPath(reference->path()->string_view(), true, path))
+							return false;
+						if (!path.empty() && clipGuids.emplace(guid).second)
+							appendReference(source, object, objectGuid, "Animator Controller Clip", path, guid,
+								projectRoot, registry, result);
+					}
+
+				if (const auto* configurations = saved->clips())
+					for (const auto* configuration : *configurations)
+					{
+						if (!configuration || !configuration->guid() || !configuration->path())
+							return false;
+						const AssetGUID guid{ configuration->guid()->high(), configuration->guid()->low() };
+						if (!guid.isValid()) return false;
+						std::filesystem::path path;
+						if (!Serialization::decodeSerializedPath(configuration->path()->string_view(), true, path))
+							return false;
+						if (!path.empty())
+							appendReference(source, object, objectGuid, "Animator Clip Configuration", path, guid,
+								projectRoot, registry, result);
+					}
 			}
 			else if (type == "Terrain")
 			{

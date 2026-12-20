@@ -28,7 +28,7 @@ namespace Engine::Serialization
 	inline constexpr std::uint32_t CURRENT_VOLUMETRIC_CLOUD_COMPONENT_VERSION = 1;
 	inline constexpr std::uint32_t CURRENT_VOLUMETRIC_FOG_COMPONENT_VERSION = 1;
 	inline constexpr std::uint32_t CURRENT_MATERIAL_VERSION = 5;                           //!< 現在のMaterialバージョン
-	inline constexpr std::uint32_t CURRENT_ANIMATOR_COMPONENT_VERSION = 5;                 //!< 現在のAnimator Component payloadバージョン
+	inline constexpr std::uint32_t CURRENT_ANIMATOR_COMPONENT_VERSION = 6;                 //!< 現在のAnimator Component payloadバージョン
 	inline constexpr std::uint32_t CURRENT_MODEL_RENDERER_COMPONENT_VERSION = 3;           //!< 現在のModel Renderer Component payloadバージョン
 	inline constexpr std::uint32_t CURRENT_PHYSICS_COMPONENT_VERSION = 1;                  //!< 現在の物理コンポーネントのペイロードバージョン
 	inline constexpr std::uint32_t CURRENT_PHYSICS_MESH_ASSET_VERSION = 1;

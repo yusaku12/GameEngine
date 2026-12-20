@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <atomic>
 #include "Assets\Animation\AnimationClipAsset.h"
 #include "Assets\Animation\AnimatorControllerAsset.h"
 #include "Assets\Animation\SkeletonAsset.h"
@@ -118,6 +119,19 @@ namespace Engine
 		bool saveClip(AnimationClipHandle handle, const std::filesystem::path& path);
 
 		/**
+		 * @brief 保存済みClipのイベントを検証・保存して不変snapshotを更新する。
+		 * @param handle 更新するClip。
+		 * @param expected 編集開始時のsnapshot。別の更新があれば失敗する。
+		 * @param events 新しいイベント。
+		 * @return 保存とsnapshot更新に成功した場合はtrue。
+		 */
+		bool updateClipEvents(AnimationClipHandle handle,
+			const std::shared_ptr<const AnimationClipAsset>& expected, std::vector<AnimationEvent> events);
+
+		/** @brief Clipイベントの保存に伴い増加するrevisionを取得する。 */
+		std::uint64_t getClipEventsRevision() const noexcept { return m_clipEventsRevision.load(); }
+
+		/**
 		 * @brief AnimationClipHandle に対応する AnimationClipAsset を取得する。
 		 * @param handle AnimationClipHandle
 		 * @return AnimationClipAsset への shared_ptr。無効な handle の場合は nullptr。
@@ -165,6 +179,14 @@ namespace Engine
 		 * @return 保存に成功した場合は true
 		 */
 		bool saveController(AnimatorControllerHandle handle, const std::filesystem::path& path);
+
+		/**
+		 * @brief 保存済みControllerを検証・保存してimmutable cache snapshotを更新する。
+		 * @param handle 更新するController Handle
+		 * @param asset 編集後のController。GUIDは既存値と一致する必要がある。
+		 * @return 保存とsnapshot更新に成功した場合はtrue。
+		 */
+		bool updateController(AnimatorControllerHandle handle, AnimatorControllerAsset asset);
 
 		/**
 		 * @brief 世代が一致するController snapshotを取得する。
@@ -223,6 +245,7 @@ namespace Engine
 		static std::filesystem::path normalizePath(const std::filesystem::path& path);
 
 		mutable std::mutex m_mutex;                                                                //!< キャッシュの保護用 Mutex
+		std::atomic<std::uint64_t> m_clipEventsRevision{ 0 };
 		std::vector<Entry<SkeletonAsset>> m_skeletons;                                             //!< キャッシュされた SkeletonAsset のリスト
 		std::vector<Entry<AnimationClipAsset>> m_clips;                                            //!< キャッシュされた AnimationClipAsset のリスト
 		std::vector<Entry<AnimatorControllerAsset>> m_controllers;                                 //!< キャッシュされた AnimatorControllerAsset のリスト

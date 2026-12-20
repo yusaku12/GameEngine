@@ -14,6 +14,9 @@ namespace Engine
 {
 	namespace
 	{
+		constexpr std::size_t MAX_ANIMATION_EVENTS_PER_UPDATE = 1024;
+		constexpr std::size_t MAX_QUEUED_ANIMATION_EVENTS = 4096;
+
 		bool isFinite(const Matrix& matrix) noexcept
 		{
 			for (const auto& row : matrix.m)
@@ -95,6 +98,104 @@ namespace Engine
 				return false;
 			}
 			return rigidTransform(Transform::lerp(from, to, weight).toMatrix(), result);
+		}
+
+		bool collectAnimationEvents(const AnimationClipAsset& clip, const AnimationWrapMode wrapMode,
+			const double oldTime, const double newTime, std::vector<std::uint32_t>& eventIds)
+		{
+			if (oldTime == newTime || clip.duration <= 0.0f)
+				return true;
+			if (wrapMode > AnimationWrapMode::PingPong)
+				return false;
+
+			std::vector<std::pair<double, std::uint32_t>> crossings;
+			const bool forward = newTime > oldTime;
+			const double duration = clip.duration;
+			for (const AnimationEvent& event : clip.events)
+			{
+				if (!std::isfinite(event.normalizedTime)
+					|| event.normalizedTime < 0.0f || event.normalizedTime > 1.0f)
+				{
+					LOG_ERROR("[Animator] Animation Clip contains an invalid event time.");
+					return false;
+				}
+				const double eventTime = static_cast<double>(event.normalizedTime) * duration;
+				const auto addPeriodicCrossings = [&](const double baseTime, const double period)
+					{
+						const double firstCycle = forward
+							? std::floor((oldTime - baseTime) / period) + 1.0
+							: std::ceil((newTime - baseTime) / period);
+						const double lastCycle = forward
+							? std::floor((newTime - baseTime) / period)
+							: std::ceil((oldTime - baseTime) / period) - 1.0;
+						if (lastCycle < firstCycle)
+							return true;
+						if (!std::isfinite(firstCycle) || !std::isfinite(lastCycle)
+							|| lastCycle - firstCycle + 1.0
+								> static_cast<double>(MAX_ANIMATION_EVENTS_PER_UPDATE - crossings.size()))
+							return false;
+						const std::size_t count = static_cast<std::size_t>(lastCycle - firstCycle + 1.0);
+						for (std::size_t index = 0; index < count; ++index)
+						{
+							const double cycle = firstCycle + static_cast<double>(index);
+							crossings.emplace_back(baseTime + cycle * period, event.eventId);
+							if (crossings.size() > MAX_ANIMATION_EVENTS_PER_UPDATE)
+								return false;
+						}
+						return true;
+					};
+
+				bool succeeded = true;
+				if (eventTime == 0.0 && oldTime == 0.0 && newTime > 0.0)
+					crossings.emplace_back(0.0, event.eventId);
+				if (crossings.size() > MAX_ANIMATION_EVENTS_PER_UPDATE)
+				{
+					LOG_ERROR("[Animator] Animation event count exceeded the per-update limit.");
+					return false;
+				}
+				switch (wrapMode)
+				{
+				case AnimationWrapMode::Once:
+					if ((forward && oldTime < eventTime && eventTime <= newTime
+							&& !(eventTime == 0.0 && oldTime == 0.0))
+						|| (!forward && newTime <= eventTime && eventTime < oldTime))
+						crossings.emplace_back(eventTime, event.eventId);
+					break;
+				case AnimationWrapMode::Loop:
+					succeeded = addPeriodicCrossings(eventTime, duration);
+					break;
+				case AnimationWrapMode::PingPong:
+				{
+					const double period = duration * 2.0;
+					succeeded = addPeriodicCrossings(eventTime, period);
+					if (succeeded && eventTime > 0.0 && eventTime < duration)
+						succeeded = addPeriodicCrossings(period - eventTime, period);
+					break;
+				}
+				}
+				if (!succeeded)
+				{
+					LOG_ERROR("[Animator] Animation event count exceeded the per-update limit.");
+					return false;
+				}
+			}
+
+			std::stable_sort(crossings.begin(), crossings.end(),
+				[forward](const auto& left, const auto& right)
+				{
+					return forward ? left.first < right.first : left.first > right.first;
+				});
+			if (eventIds.size() + crossings.size() > MAX_ANIMATION_EVENTS_PER_UPDATE)
+			{
+				LOG_ERROR("[Animator] Animation event count exceeded the per-update limit.");
+				return false;
+			}
+			for (const auto& [time, eventId] : crossings)
+			{
+				GE_UNUSED(time);
+				eventIds.push_back(eventId);
+			}
+			return true;
 		}
 
 		Matrix toEngineMatrix(const ozz::math::Float4x4& value) noexcept
@@ -442,6 +543,27 @@ namespace Engine
 		return sampleControllerPose() && publishPose();
 	}
 
+	void AnimatorInstance::refreshClipEvents(const std::shared_ptr<const AnimationClipAsset>& clip) noexcept
+	{
+		if (!clip)
+			return;
+		if (m_clip && m_clip->guid == clip->guid && m_clip != clip)
+		{
+			m_clip = clip;
+			if (m_samplingContext)
+				m_samplingContext->Invalidate();
+		}
+		for (RuntimeState& state : m_states)
+			if (state.clip && state.clip->guid == clip->guid && state.clip != clip)
+			{
+				state.clip = clip;
+				if (state.context)
+					state.context->Invalidate();
+			}
+		if (m_rootSamplingContext)
+			m_rootSamplingContext->Invalidate();
+	}
+
 	void AnimatorInstance::clear() noexcept
 	{
 		m_rootMotionEnabled = false;
@@ -477,6 +599,8 @@ namespace Engine
 		m_transitioning = false;
 		m_playing = false;
 		m_wrapMode = AnimationWrapMode::Loop;
+		m_animationEvents.clear();
+		m_animationEventCursor = 0;
 	}
 
 	bool AnimatorInstance::play(const float normalizedTime) noexcept
@@ -763,6 +887,19 @@ namespace Engine
 		return true;
 	}
 
+	bool AnimatorInstance::consumeAnimationEvent(std::uint32_t& eventId) noexcept
+	{
+		if (m_animationEventCursor >= m_animationEvents.size())
+			return false;
+		eventId = m_animationEvents[m_animationEventCursor++];
+		if (m_animationEventCursor == m_animationEvents.size())
+		{
+			m_animationEvents.clear();
+			m_animationEventCursor = 0;
+		}
+		return true;
+	}
+
 	AnimatorStateID AnimatorInstance::getCurrentState() const noexcept
 	{
 		return m_controller != nullptr && m_currentStateIndex < m_states.size() ? m_states[m_currentStateIndex].id : 0;
@@ -801,6 +938,18 @@ namespace Engine
 		m_rootMotionDelta = Matrix::Identity;
 		if (m_skeleton == nullptr || !std::isfinite(deltaTime))
 			return false;
+		if (m_animationEventCursor != 0)
+		{
+			m_animationEvents.erase(m_animationEvents.begin(),
+				m_animationEvents.begin() + static_cast<std::ptrdiff_t>(m_animationEventCursor));
+			m_animationEventCursor = 0;
+		}
+		if (m_animationEvents.size()
+			> MAX_QUEUED_ANIMATION_EVENTS - MAX_ANIMATION_EVENTS_PER_UPDATE)
+		{
+			LOG_ERROR("[Animator] Unconsumed animation event queue is full.");
+			return false;
+		}
 		if (m_rootMotionEnabled && std::none_of(m_snapshotRing.begin(), m_snapshotRing.end(),
 			[](const auto& snapshot) { return snapshot != nullptr && snapshot.use_count() == 1; }))
 		{
@@ -808,6 +957,7 @@ namespace Engine
 			return false;
 		}
 		Matrix rootDelta = Matrix::Identity;
+		std::vector<std::uint32_t> pendingAnimationEvents;
 
 		if (m_controller != nullptr)
 		{
@@ -815,8 +965,18 @@ namespace Engine
 			if (m_playing && deltaTime != 0.0f)
 			{
 				RuntimeState& source = m_states[m_currentStateIndex];
+				const double sourcePeriod = source.wrapMode == AnimationWrapMode::PingPong
+					? static_cast<double>(source.clip->duration) * 2.0
+					: static_cast<double>(source.clip->duration);
+				const double oldSourceTime = source.wrapMode == AnimationWrapMode::Once
+					? source.time : static_cast<double>(source.loopCount) * sourcePeriod + source.time;
 				const float sourceTime = source.time;
 				advanceState(source, deltaTime);
+				const double newSourceTime = source.wrapMode == AnimationWrapMode::Once
+					? source.time : static_cast<double>(source.loopCount) * sourcePeriod + source.time;
+				if (!collectAnimationEvents(*source.clip, source.wrapMode, oldSourceTime,
+					newSourceTime, pendingAnimationEvents))
+					return false;
 				if (m_rootMotionEnabled && !calculateRootDelta(*source.clip, source.rootMotion,
 					source.wrapMode, sourceTime, source.time,
 					static_cast<double>(deltaTime) * m_speed * source.speed, rootDelta))
@@ -824,8 +984,20 @@ namespace Engine
 				if (m_transitioning)
 				{
 					RuntimeState& destination = m_states[m_destinationStateIndex];
+					const double destinationPeriod = destination.wrapMode == AnimationWrapMode::PingPong
+						? static_cast<double>(destination.clip->duration) * 2.0
+						: static_cast<double>(destination.clip->duration);
+					const double oldDestinationTime = destination.wrapMode == AnimationWrapMode::Once
+						? destination.time
+						: static_cast<double>(destination.loopCount) * destinationPeriod + destination.time;
 					const float destinationTime = destination.time;
 					advanceState(destination, deltaTime);
+					const double newDestinationTime = destination.wrapMode == AnimationWrapMode::Once
+						? destination.time
+						: static_cast<double>(destination.loopCount) * destinationPeriod + destination.time;
+					if (!collectAnimationEvents(*destination.clip, destination.wrapMode,
+						oldDestinationTime, newDestinationTime, pendingAnimationEvents))
+						return false;
 					if (m_rootMotionEnabled)
 					{
 						Matrix destinationDelta;
@@ -877,6 +1049,22 @@ namespace Engine
 			}
 			if (!sampleControllerPose() || !publishPose(m_modelMatrices, publishSnapshot))
 				return false;
+			if (!pendingAnimationEvents.empty())
+			{
+				if (m_animationEventCursor != 0)
+				{
+					m_animationEvents.erase(m_animationEvents.begin(),
+						m_animationEvents.begin() + static_cast<std::ptrdiff_t>(m_animationEventCursor));
+					m_animationEventCursor = 0;
+				}
+				if (m_animationEvents.size() + pendingAnimationEvents.size() > MAX_QUEUED_ANIMATION_EVENTS)
+				{
+					LOG_ERROR("[Animator] Unconsumed animation event queue is full.");
+					return false;
+				}
+				m_animationEvents.insert(m_animationEvents.end(),
+					pendingAnimationEvents.begin(), pendingAnimationEvents.end());
+			}
 			m_rootMotionDelta = rootDelta;
 			return true;
 		}
@@ -887,6 +1075,11 @@ namespace Engine
 		if (m_playing && deltaTime != 0.0f)
 		{
 			const float previousTime = m_time;
+			const double eventPeriod = m_wrapMode == AnimationWrapMode::PingPong
+				? static_cast<double>(m_clip->duration) * 2.0
+				: static_cast<double>(m_clip->duration);
+			const double oldEventTime = m_wrapMode == AnimationWrapMode::Once
+				? m_time : static_cast<double>(m_loopCount) * eventPeriod + m_time;
 			const double unwrappedTime = static_cast<double>(m_time)
 				+ static_cast<double>(deltaTime) * static_cast<double>(m_speed);
 			switch (m_wrapMode)
@@ -911,12 +1104,33 @@ namespace Engine
 				break;
 			}
 			}
+			const double newEventTime = m_wrapMode == AnimationWrapMode::Once
+				? m_time : static_cast<double>(m_loopCount) * eventPeriod + m_time;
+			if (!collectAnimationEvents(*m_clip, m_wrapMode, oldEventTime,
+				newEventTime, pendingAnimationEvents))
+				return false;
 			if (m_rootMotionEnabled && !calculateRootDelta(*m_clip, m_rootTrack, m_wrapMode,
 				previousTime, m_time, static_cast<double>(deltaTime) * m_speed, rootDelta))
 				return false;
 		}
 		if (!samplePose(getNormalizedTime()) || !publishPose(m_modelMatrices, publishSnapshot))
 			return false;
+		if (!pendingAnimationEvents.empty())
+		{
+			if (m_animationEventCursor != 0)
+			{
+				m_animationEvents.erase(m_animationEvents.begin(),
+					m_animationEvents.begin() + static_cast<std::ptrdiff_t>(m_animationEventCursor));
+				m_animationEventCursor = 0;
+			}
+			if (m_animationEvents.size() + pendingAnimationEvents.size() > MAX_QUEUED_ANIMATION_EVENTS)
+			{
+				LOG_ERROR("[Animator] Unconsumed animation event queue is full.");
+				return false;
+			}
+			m_animationEvents.insert(m_animationEvents.end(),
+				pendingAnimationEvents.begin(), pendingAnimationEvents.end());
+		}
 		m_rootMotionDelta = rootDelta;
 		return true;
 	}
