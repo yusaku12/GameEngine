@@ -6,6 +6,7 @@
 #include "Graphics\DirectX12\Command\Queue.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Containers\String.h"
+#include "Core\System\ComApartment.h"
 #include <cwctype>
 
 namespace Engine
@@ -19,17 +20,12 @@ namespace Engine
 
 	bool Texture::validateFile(const std::filesystem::path& path)
 	{
-		const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-		if (FAILED(com) && com != RPC_E_CHANGED_MODE)
+		const ComApartment apartment;
+		if (FAILED(apartment.result) && apartment.result != RPC_E_CHANGED_MODE)
 		{
-			LOG_ERROR("[Texture] COM initialization failed (0x{:08X}).", static_cast<unsigned int>(com));
+			LOG_ERROR("[Texture] COM initialization failed (0x{:08X}).", static_cast<unsigned int>(apartment.result));
 			return false;
 		}
-		struct ComGuard
-		{
-			HRESULT result;
-			~ComGuard() { if (SUCCEEDED(result)) CoUninitialize(); }
-		} guard{ com };
 		auto image = loadImageFromFile(path);
 		TextureLoadDesc desc{};
 		desc.generateMips = false;

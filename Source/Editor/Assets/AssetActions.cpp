@@ -15,8 +15,6 @@ namespace Engine::Editor::AssetActions
 {
 	namespace
 	{
-		using WinHandle = UniqueWindowsHandle;
-
 		struct SourceCheckView
 		{
 			AssetGUID guid;
@@ -41,9 +39,11 @@ namespace Engine::Editor::AssetActions
 			const wchar_t* suffix)
 		{
 			static std::atomic<std::uint64_t> sequence{ 0 };
+			// Texture validation selects the decoder from the staged file's extension.
 			return destination.parent_path()
-				/ (destination.filename().wstring() + suffix + std::to_wstring(GetCurrentProcessId())
-					+ L"-" + std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed)));
+				/ (destination.stem().wstring() + suffix + std::to_wstring(GetCurrentProcessId())
+					+ L"-" + std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed))
+					+ destination.extension().wstring());
 		}
 
 		void removeTemporaryFile(const std::filesystem::path& path)
@@ -59,13 +59,11 @@ namespace Engine::Editor::AssetActions
 
 		struct TemporaryFileCleanup
 		{
-			std::filesystem::path path;
-			bool preserve = false;
+			const std::filesystem::path& path;
 
 			~TemporaryFileCleanup()
 			{
-				if (!preserve)
-					removeTemporaryFile(path);
+				removeTemporaryFile(path);
 			}
 		};
 
@@ -120,7 +118,7 @@ namespace Engine::Editor::AssetActions
 				return false;
 			}
 
-			WinHandle sourceHandle(CreateFileW(canonicalSource.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+			const UniqueWindowsHandle sourceHandle(CreateFileW(canonicalSource.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
 				OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
 			if (sourceHandle.get() == INVALID_HANDLE_VALUE)
 			{
@@ -137,13 +135,12 @@ namespace Engine::Editor::AssetActions
 
 			const std::filesystem::path staged = temporarySibling(canonicalDestination, L".reimport-");
 			const std::filesystem::path backup = temporarySibling(canonicalDestination, L".backup-");
-			TemporaryFileCleanup stagedCleanup{ staged };
-			TemporaryFileCleanup backupCleanup{ backup };
 			if (!CopyFileW(canonicalSource.c_str(), staged.c_str(), TRUE))
 			{
 				LOG_ERROR("[AssetImport] Cannot stage {} source (Windows error {}).", assetType, GetLastError());
 				return false;
 			}
+			const TemporaryFileCleanup stagedCleanup{ staged };
 			if (!validate(staged))
 			{
 				LOG_ERROR("[AssetImport] Reimport source is not a valid supported {}.", assetType);
@@ -153,18 +150,17 @@ namespace Engine::Editor::AssetActions
 			bool destinationExists = false;
 			const auto replaceDestination = [&]
 				{
-					HANDLE destinationHandle = CreateFileW(canonicalDestination.c_str(), FILE_READ_ATTRIBUTES,
-						FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-						FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-					if (destinationHandle != INVALID_HANDLE_VALUE)
+					if (const UniqueWindowsHandle destinationHandle(CreateFileW(canonicalDestination.c_str(),
+						FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+						OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+						destinationHandle.get() != INVALID_HANDLE_VALUE)
 					{
 						destinationExists = true;
 						BY_HANDLE_FILE_INFORMATION destinationInfo{};
 						FILE_ATTRIBUTE_TAG_INFO destinationAttributes{};
-						const bool inspected = GetFileInformationByHandle(destinationHandle, &destinationInfo)
-							&& GetFileInformationByHandleEx(destinationHandle, FileAttributeTagInfo,
+						const bool inspected = GetFileInformationByHandle(destinationHandle.get(), &destinationInfo)
+							&& GetFileInformationByHandleEx(destinationHandle.get(), FileAttributeTagInfo,
 								&destinationAttributes, sizeof(destinationAttributes));
-						CloseHandle(destinationHandle);
 						if (!inspected
 							|| (destinationAttributes.FileAttributes
 								& (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
@@ -201,7 +197,6 @@ namespace Engine::Editor::AssetActions
 					: DeleteFileW(canonicalDestination.c_str()) != FALSE;
 				if (!restored)
 				{
-					backupCleanup.preserve = true;
 					LOG_ERROR("[AssetImport] Reimport rollback failed; inspect the asset and backup '{}'.",
 						String::fromWide(backup.c_str()).c_str());
 				}
@@ -210,6 +205,8 @@ namespace Engine::Editor::AssetActions
 			if (!registry.commitReimport(guid, canonicalDestination, canonicalSource,
 				replaceDestination, restoreDestination))
 				return false;
+			if (destinationExists)
+				removeTemporaryFile(backup);
 			LOG_INFO("[AssetImport] {} reimported and validated.", assetType);
 			return true;
 		}

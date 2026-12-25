@@ -9,6 +9,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Containers\String.h"
 #include "Core\Math\MathTypes.h"
+#include "Core\System\ComApartment.h"
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -52,11 +53,6 @@ namespace Engine
 			}
 		}
 		D2D1_RECT_F rect(const UIRect& value) { return { value.min.x, value.min.y, value.max.x, value.max.y }; }
-		struct ComApartment
-		{
-			HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-			~ComApartment() { if (SUCCEEDED(status)) CoUninitialize(); }
-		};
 		struct ClipScope
 		{
 			ID2D1DeviceContext& context;
@@ -254,8 +250,8 @@ namespace Engine
 	{
 		if (draws.empty()) return true;
 		const ComApartment apartment;
-		if (FAILED(apartment.status) && apartment.status != RPC_E_CHANGED_MODE)
-			return result(apartment.status, "Initialize rendering apartment");
+		if (FAILED(apartment.result) && apartment.result != RPC_E_CHANGED_MODE)
+			return result(apartment.result, "Initialize rendering apartment");
 		auto& state = *m_impl;
 		if (!state.interop)
 		{

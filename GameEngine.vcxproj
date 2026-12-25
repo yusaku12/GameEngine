@@ -267,6 +267,7 @@
     <ClInclude Include="Source\Core\Time\HighResolutionTimer.h" />
     <ClInclude Include="Source\Core\Time\TimeManager.h" />
     <ClInclude Include="Source\Core\System\Window.h" />
+    <ClInclude Include="Source\Core\System\ComApartment.h" />
     <ClInclude Include="Source\Core\System\WindowsHandle.h" />
     <ClInclude Include="Source\Core\System\Dialog.h" />
     <ClInclude Include="Source\Editor\ImGui\EditorUi.h" />

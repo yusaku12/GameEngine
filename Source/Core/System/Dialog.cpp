@@ -2,7 +2,7 @@
 #include "Core\System\Dialog.h"
 
 #include <shobjidl.h>
-#include "Core\CoreDefines.h"
+#include "Core\System\ComApartment.h"
 #include "Core\Logging\Logger.h"
 
 #pragma comment(lib, "Ole32.lib")
@@ -12,27 +12,7 @@ namespace Engine
 {
 	namespace
 	{
-		class ScopedComInitialization final
-		{
-		public:
-			ScopedComInitialization() noexcept
-				: m_result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))
-			{
-			}
-
-			~ScopedComInitialization()
-			{
-				if (SUCCEEDED(m_result))
-					CoUninitialize();
-			}
-
-			GE_DISABLE_COPY_AND_MOVE(ScopedComInitialization);
-
-			bool succeeded() const noexcept { return SUCCEEDED(m_result); }
-
-		private:
-			HRESULT m_result;
-		};
+		constexpr DWORD DIALOG_COM_FLAGS = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
 
 		DialogResult toDialogResult(const HRESULT result) noexcept
 		{
@@ -127,8 +107,8 @@ namespace Engine
 		const HWND ownerWindow)
 	{
 		outPaths.clear();
-		const ScopedComInitialization com;
-		if (!com.succeeded())
+		const ComApartment com(DIALOG_COM_FLAGS);
+		if (FAILED(com.result))
 			return DialogResult::Error;
 
 		Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
@@ -183,8 +163,8 @@ namespace Engine
 		const HWND ownerWindow)
 	{
 		outPath.clear();
-		const ScopedComInitialization com;
-		if (!com.succeeded())
+		const ComApartment com(DIALOG_COM_FLAGS);
+		if (FAILED(com.result))
 			return DialogResult::Error;
 
 		Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;

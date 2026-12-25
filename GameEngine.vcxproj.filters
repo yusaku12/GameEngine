@@ -1319,6 +1319,9 @@
     <ClInclude Include="Source\Core\Serialization\SerializationVersions.h">
       <Filter>Source\Core\Serialization</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Core\System\ComApartment.h">
+      <Filter>Source\Core\System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Core\System\Dialog.h">
       <Filter>Source\Core\System</Filter>
     </ClInclude>

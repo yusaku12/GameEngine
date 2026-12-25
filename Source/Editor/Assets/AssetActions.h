@@ -20,7 +20,7 @@ namespace Engine::Editor::AssetActions
 	bool supportsAudioReimport(const std::filesystem::path& path);
 	/** @brief Reimports a changed, source-linked texture after validating the staged file. */
 	bool reimportTextureSource(const AssetGUID& guid);
-	/** @brief Reimports a changed, source-linked WAV and refreshes its cached clip. */
+	/** @brief Reimports a source-linked WAV. The editor reloads the cached clip after success. */
 	bool reimportAudioSource(const AssetGUID& guid);
 	/**
 	 * @brief Draws an editor action for moving a registered asset.

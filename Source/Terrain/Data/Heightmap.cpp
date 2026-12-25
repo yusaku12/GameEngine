@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include "Core\Logging\Logger.h"
+#include "Core\System\ComApartment.h"
 
 namespace Engine
 {
@@ -14,12 +15,6 @@ namespace Engine
 			return width >= 2 && height >= 2
 				&& width <= Heightmap::MAX_DIMENSION && height <= Heightmap::MAX_DIMENSION;
 		}
-
-		struct ComApartment
-		{
-			HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-			~ComApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-		};
 	}
 
 	bool Heightmap::assign(const std::uint32_t width, const std::uint32_t height,
