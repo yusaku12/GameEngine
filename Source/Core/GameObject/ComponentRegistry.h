@@ -125,11 +125,6 @@ namespace Engine
 		 */
 		bool getRegisteredTypes(std::vector<ComponentTypeInfo>& types) const noexcept;
 
-		/**
-		 * @brief 登録済みComponent型をすべて削除する。.
-		 */
-		void clear() noexcept;
-
 	private:
 
 		/**

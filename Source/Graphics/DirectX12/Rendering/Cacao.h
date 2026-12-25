@@ -68,8 +68,6 @@ namespace Engine
 		std::array<std::uint32_t, 2> size() const noexcept { return m_size; }
 		/** @brief Returns the output SRV, valid only while initialized. */
 		const std::optional<DX12DescriptorAllocation>& shaderView() const noexcept { return m_shaderView; }
-		/** @brief Returns the visibility texture for GPU readback or additional consumers. */
-		const DX12Resource& output() const noexcept { return m_output; }
 
 	  private:
 		struct Implementation;

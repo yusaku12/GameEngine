@@ -310,7 +310,7 @@ Source\
       Command\                 コマンドリスト、キュー、フェンス
       Culling\                 GPU オクルージョンカリング
       Device\                  D3D12 デバイス
-      Diagnostics\             GPU プロファイリングとフレームキャプチャ
+      Diagnostics\             GPU プロファイリング
       Pipeline\                グラフィックス／コンピュートパイプライン
       Presentation\            スワップチェーン
       Rendering\               D3D12 レンダラーとモデルコマンド記録
@@ -808,12 +808,13 @@ FSR 3 無効時は従来どおり深度テストを使用します。
 
 ## PostEffect Phase 1 の実行仕様
 
-`DX12Renderer::setPostProcessPasses` は、フレーム間にレンダースレッド上で
-`PostProcessPassDescription` snapshot の順序付きリストをコピーします。
-各定義は不変のコンパイル済みピクセルシェーダー snapshot と16個の float パラメーターを所有します。
-設定が無効な場合はログを記録して false を返し、現在のリストを置き換えません。
-置き換えが成功すると、最後の GPU 使用完了を待って不要になった一時ターゲットを解放します。 共有シェーダーは snapshot の存続中に変更されません。バイトコードを置き換える場合は、
-新しい snapshot／リストを送信してください。
+任意のカスタムパスは、Camera ごとの `PostProcessCameraSnapshot::customEffects` として
+レンダースレッドへ渡されます。各 `PostProcessEffectPassSnapshot` は、不変のコンパイル済み
+ピクセルシェーダー snapshot、stage、16個の float パラメーター、解像度の除数、寄与率を所有します。
+通常は Phase 5 の Custom Effect アセットを Profile／Volume から参照して生成します。
+snapshot が無効な場合は `PostProcessPipeline::record` がログを記録して false を返します。
+コンパイル済み PSO は Shader snapshot ごとにキャッシュされます。共有シェーダーは snapshot の存続中に
+変更されません。バイトコードを置き換える場合は、新しい snapshot を送信してください。
 
 現在の Deferred カラーパスは次のとおりです。
 
@@ -840,8 +841,7 @@ G-Buffer -> HDR ライティング -> 透明ジオメトリ
 最終出力パスに統合されます。そのため、空またはすべて無効なリストではスクラッチテクスチャを
 追加しません。露出は1回だけ適用されます。
 LDR エフェクトが有効な場合、トーンマッピング後の中間画像は sRGB ではなく linear half-float です。
-表示時のアルファは 1 です。`captureFrame` は任意エフェクト適用**前**のシーン HDR を保持し、
-UI 描画後に最終表示をキャプチャします。Forward のキャプチャには HDR 画像がありません。
+表示時のアルファは 1 です。
 
 ピクセルシェーダーは `Assets/Shaders/PostProcess.hlsli` をインクルードし、
 `PostProcessVertex` を使って `loadInputColor(input.position.xy)` を呼び出します。
@@ -855,11 +855,12 @@ t0/t1/t2 の Descriptor Table はありません。標準helperは `loadInputCol
 `s1` のpoint clampを共有Sampler Heapから参照します。
 G-Buffer の Emission デバッグ表示は出力変換を通さず、線形値を 0–1 に制限して表示します。
 
-### OCIO GPU パスの低レベル登録
+### OCIO GPU パス
 
-`DX12Renderer::setPostProcessOcio` は、呼び出し側でコンパイルした OCIO ピクセル
-シェーダーと、OCIO が生成した 1D／2D／3D LUT の値を登録します。`nullptr` で解除できます。
-設定はフレーム間にレンダースレッドから行ってください。失敗時は既存設定を保持します。
+OCIO 変換は Camera ごとの `PostProcessCameraSnapshot::ocio` で指定します。
+不変の `PostProcessOcioDescription` は、コンパイル済み OCIO ピクセルシェーダーと
+OCIO が生成した 1D／2D／3D LUT の値を保持します。通常は後述の OCIO アセットから生成されます。
+設定が無効な場合はログを記録し、そのフレームの PostEffect 記録を失敗として扱います。
 
 シェーダーのラッパーは入力画像、OCIO LUT、samplerを共有Heapのdescriptor indexから参照し、
 通常のPostEffectフレーム定数に `b0`、16 floatのパラメーターに `b1` を使用します。
@@ -870,13 +871,11 @@ OCIO LUTは最大38枚、値は有限のRまたはRGB float配列で、Xが最�
 生成済みOCIOアセットはformat v2です。v1のアセットは再コンパイルしてください。
 シェーダーは `b0` のソース／ターゲット viewport が異なる場合も正しくサンプリングする必要があります。
 
-有効な Camera PostEffect の weight と登録時の contribution で変換結果をブレンドします。
-LUT の初回転送は描画コマンドに記録され、再設定・解除・終了時には使用中の GPU 完了を
+有効な Camera PostEffect の weight、OCIO の Intensity、snapshot の contribution で変換結果をブレンドします。
+LUT の初回転送は描画コマンドに記録され、置き換え・終了時には使用中の GPU 完了を
 待って PSO、テクスチャおよび descriptor を解放します。Shader のリビルド時にも OCIO の
-PSO を再構築します。
-`PostProcessCameraSnapshot::ocio` に不変の設定を渡すと、その Camera の描画では共通登録より
-Camera 固有の設定を優先します。Camera 間で設定が変わる場合は前回の GPU 完了を待って
-固有リソースを置き換えます。スナップショットが空の場合は共通登録を使用します。
+PSO を再構築します。Camera 間で設定が変わる場合は前回の GPU 完了を待って
+リソースを置き換えます。スナップショットが空の場合、OCIO パスは実行されません。
 
 ビルド前に vcpkg の manifest モードで `x64-windows-static` の依存関係をインストールします。
 MeshOptimizer と OpenColorIO はルートの `vcpkg.json` で管理します。
@@ -943,7 +942,7 @@ LUT: [slay](https://www.slaycamera.com/) の
 
 Inspector で **Camera** を選択して **Post Effects** を展開します。Post Effects の設定は
 Profile と Camera のローカルオーバーライドで共有され、Deferred レンダリングで実行されます。
-露出は Post Effects の **Exposure** で設定します。診断／カスタムパス API も利用できます。
+露出は Post Effects の **Exposure** で設定します。カスタムパスは Phase 5 の Custom Effect アセットで追加します。
 
 - **Enable Post Effects** は、このカメラで Profile レンダリングを有効にします (既定では無効)。
   **Weight** は `[0,1]` の有限な寄与率です。Phase 3 では中立値から各パラメーターをブレンドします。
@@ -2014,7 +2013,7 @@ group-wide prefix scan で、ソート済みキューの順序を維持します
 
 カメラカリングでは、jitter と変換済みカメラを含む透視／正射影に対して、
 `CameraFrustum` のワールド空間 clip plane を使います。
-`CameraComponent::getFrustum`、`RenderView::frustum`、`DX12Renderer::setFrustum`、
+`CameraComponent::getFrustum`、`RenderView::frustum`、
 `RenderQueue::submit` は `DirectX::BoundingFrustum` の代わりにこの型を使います。
 構築には `CameraUtils::buildWorldFrustum` を使用してください。従来の数学用 `Frustum` alias は、
 透視射影専用の DirectX collision query 向けに引き続き利用できます。

@@ -35,14 +35,6 @@ namespace Engine
 		SkeletonHandle createSkeleton(SkeletonAsset asset, const std::filesystem::path& cacheKey = {});
 
 		/**
-		 * @brief SkeletonHandle に対応する SkeletonAsset を指定パスに保存する。
-		 * @param handle SkeletonHandle
-		 * @param path 保存先のパス
-		 * @return 保存に成功した場合は true
-		 */
-		bool saveSkeleton(SkeletonHandle handle, const std::filesystem::path& path);
-
-		/**
 		 * @brief SkeletonHandle に対応する SkeletonAsset を取得する。
 		 * @param handle SkeletonHandle
 		 * @return SkeletonAsset への shared_ptr。無効な handle の場合は nullptr。
@@ -62,12 +54,6 @@ namespace Engine
 		 * @return SkeletonHandle。見つからない場合は無効な handle。
 		 */
 		SkeletonHandle findSkeletonByGuid(const AssetGUID& guid) const noexcept;
-
-		/**
-		 * @brief SkeletonHandle に対応する Skeleton をアンロードする。
-		 * @param handle SkeletonHandle
-		 */
-		void unloadSkeleton(SkeletonHandle handle) noexcept;
 
 		/**
 		 * @brief 指定パスの AnimationClip をロードする。既にロード済みの場合はキャッシュを返す。
@@ -93,14 +79,6 @@ namespace Engine
 		 */
 		bool resolveClipPath(const AssetGUID& guid, const std::filesystem::path& fallback,
 			std::filesystem::path& path) const;
-
-		/**
-		 * @brief 既存Skeletonに適合する外部ファイルのアニメーションをClipとして登録する。
-		 * @param path アニメーションを含むFBX等のファイルパス
-		 * @param skeleton 適用先SkeletonのHandle
-		 * @return 登録されたClipのHandle配列。失敗時は空の配列
-		 */
-		std::vector<AnimationClipHandle> importClips(const std::filesystem::path& path, SkeletonHandle skeleton);
 
 		/**
 		 * @brief AnimationClipAsset から AnimationClip を作成する。既に同じ GUID の AnimationClip が存在する場合はキャッシュを返す。
@@ -151,12 +129,6 @@ namespace Engine
 		 * @return AnimationClipHandle。見つからない場合は無効な handle。
 		 */
 		AnimationClipHandle findClipByGuid(const AssetGUID& guid) const noexcept;
-
-		/**
-		 * @brief AnimationClipHandle に対応する AnimationClip をアンロードする。
-		 * @param handle AnimationClipHandle
-		 */
-		void unloadClip(AnimationClipHandle handle) noexcept;
 
 		/**
 		 * @brief 指定パスのAnimator Controllerをロードする。
@@ -214,11 +186,6 @@ namespace Engine
 		 * @param handle AnimatorControllerHandle
 		 */
 		void unloadController(AnimatorControllerHandle handle) noexcept;
-
-		/**
-		 * @brief Skeleton と AnimationClip のキャッシュをすべてクリアする。
-		 */
-		void clear() noexcept;
 
 	private:
 

@@ -38,14 +38,6 @@ namespace Engine
 		std::uint64_t signal(ID3D12CommandQueue& queue);
 
 		/**
-		 * @brief GPU 側で指定 Fence 値の完了を待機する
-		 * @param queue 待機を実行するコマンドキュー
-		 * @param value 待機する Fence 値
-		 * @return 待機コマンドの登録に成功した場合は true
-		 */
-		bool waitOnGpu(ID3D12CommandQueue& queue, std::uint64_t value) const;
-
-		/**
 		 * @brief CPU 側で指定 Fence 値の完了を待機する
 		 * @param value 待機する Fence 値
 		 * @return 待機に成功した場合は true

@@ -8,15 +8,6 @@
 namespace Engine
 {
 	/**
-	 * @brief RenderQueueのフレーム統計。
-	 */
-	struct RenderQueueStatistics
-	{
-		std::uint32_t visibleItems = 0; //!< 可視判定されたItem数
-		std::uint32_t culledItems = 0;  //!< Cullingで除外されたItem数
-	};
-
-	/**
 	 * @brief 可視RenderItemを保持し、描画状態と透明深度で並べ替えるQueue。
 	 * @thread_safety Not thread-safe. Render thread only.
 	 */
@@ -25,7 +16,7 @@ namespace Engine
 	public:
 
 		/**
-		 * @brief Queueを空にして統計をリセットする。
+		 * @brief Queueを空にする。
 		 */
 		void clear() noexcept;
 
@@ -61,15 +52,8 @@ namespace Engine
 		 */
 		std::span<const RenderItem> getItems() const noexcept { return m_items; }
 
-		/**
-		 * @brief 現在フレームの統計を取得する。
-		 * @return 現在フレームの統計
-		 */
-		const RenderQueueStatistics& getStatistics() const noexcept { return m_statistics; }
-
 	private:
 
-		std::vector<RenderItem> m_items;    //!< 描画Itemの配列
-		RenderQueueStatistics m_statistics; //!< 現在フレームの統計
+		std::vector<RenderItem> m_items; //!< 描画Itemの配列
 	};
 } // namespace Engine

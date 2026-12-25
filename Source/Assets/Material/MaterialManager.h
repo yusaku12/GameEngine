@@ -85,11 +85,6 @@ namespace Engine
 		void unload(MaterialHandle handle) noexcept;
 
 		/**
-		 * @brief 組み込みMaterial以外を破棄する。
-		 */
-		void clear() noexcept;
-
-		/**
 		 * @brief Engine組み込みDefault Materialを取得する。
 		 * @return 取得したDefault Material Handle
 		 */

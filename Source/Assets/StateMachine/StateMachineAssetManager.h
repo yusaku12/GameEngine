@@ -31,8 +31,6 @@ namespace Engine
 		std::shared_ptr<const StateMachineAsset> get(StateMachineAssetHandle handle) const;
 		/** @brief Returns the normalized on-disk path, or empty for an unsaved asset. */
 		std::filesystem::path getPath(StateMachineAssetHandle handle) const;
-		/** @brief Finds a currently registered asset by persistent identity. */
-		StateMachineAssetHandle findByGuid(ObjectGUID guid) const;
 		/** @brief Whether an asset contains edits not yet saved to disk. */
 		bool isDirty(StateMachineAssetHandle handle) const;
 

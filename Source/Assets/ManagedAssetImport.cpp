@@ -15,6 +15,7 @@
 #include "Core\Serialization\FlatBufferReader.h"
 #include "Core\Serialization\FlatBufferWriter.h"
 #include "Core\Serialization\SerializationVersions.h"
+#include "Core\System\WindowsHandle.h"
 #include "Generated\FlatBuffers\AssetSource_generated.h"
 #include "Generated\FlatBuffers\Material_generated.h"
 #include "Generated\FlatBuffers\Model_generated.h"
@@ -576,11 +577,7 @@ namespace Engine
 					String::fromWide(path.c_str()).c_str());
 		}
 
-		struct FileCloser
-		{
-			void operator()(void* handle) const noexcept { CloseHandle(handle); }
-		};
-		using LockedFile = std::unique_ptr<void, FileCloser>;
+		using LockedFile = UniqueWindowsHandle;
 		using Digest = std::array<std::uint8_t, 32>;
 
 		LockedFile lockExternalSource(const std::filesystem::path& path)

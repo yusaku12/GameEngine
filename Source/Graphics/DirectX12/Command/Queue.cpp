@@ -21,7 +21,6 @@ namespace Engine
 			return false;
 		}
 
-		m_type = type;
 		return true;
 	}
 

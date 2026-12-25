@@ -43,27 +43,10 @@ namespace Engine
 		bool loadBytecode(std::span<const std::uint8_t> bytecode);
 
 		/**
-		 * @brief 保持しているコンパイル済み Bytecode を解放する
-		 */
-		void finalize();
-
-		/**
 		 * @brief Pipeline State 作成に使用する Shader Bytecode 構造体を取得する
 		 * @return D3D12_SHADER_BYTECODE 構造体。未コンパイル時は空の Bytecode
 		 */
 		D3D12_SHADER_BYTECODE getBytecode() const noexcept;
-
-		/**
-		 * @brief Shader Bytecode のポインタを取得する
-		 * @return Bytecode ポインタ。未読み込み時は nullptr
-		 */
-		const void* getBytecodePointer() const noexcept { return m_bytecode.data(); }
-
-		/**
-		 * @brief Shader Bytecode のバイトサイズを取得する
-		 * @return Bytecode のサイズ (バイト数)
-		 */
-		std::size_t getBytecodeSize() const noexcept { return m_bytecode.size(); }
 
 		/**
 		 * @brief コンパイル済み (Bytecode 読み込み済み) かを取得する

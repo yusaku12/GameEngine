@@ -116,7 +116,7 @@ namespace Engine
 			cusp.samplerIndexSlot = 1;
 			cusp.linearInterpolation = false;
 			cusp.values.assign(Aces2Luts::cusp.begin(), Aces2Luts::cusp.end());
-			return configureOcioPass(&description, m_acesLuts, true);
+			return configureOcioPass(description, m_acesLuts, true);
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -132,10 +132,8 @@ namespace Engine
 		if (!m_depthOfField.finalize() || !m_targets.finalize() || !releaseExposureHistory() || !releaseTemporalHistory())
 			return false;
 		m_depthOfFieldOutput = nullptr;
-		m_passes.clear();
 		m_customPipelines.clear();
 		m_acesLuts.reset();
-		m_ocio.reset();
 		m_cameraOcio.reset();
 		m_cameraOcioSnapshot.reset();
 		m_output.finalize();
@@ -172,7 +170,6 @@ namespace Engine
 		m_vertexShader.reset();
 		m_lastFenceValue = 0;
 		m_recorded = false;
-		m_statistics = {};
 		m_filmGrainFrameIndex = 0;
 		m_device = nullptr;
 		m_fence = nullptr;
@@ -251,12 +248,7 @@ namespace Engine
 			directResourceHeapIndexing, true);
 	}
 
-	bool PostProcessPipeline::configureOcio(const PostProcessOcioDescription* description)
-	{
-		return configureOcioPass(description, m_ocio);
-	}
-
-	bool PostProcessPipeline::configureOcioPass(const PostProcessOcioDescription* description,
+	bool PostProcessPipeline::configureOcioPass(const PostProcessOcioDescription& description,
 		std::unique_ptr<OcioPass>& destination, const bool lutOnly)
 	{
 		if (m_device == nullptr || m_recorded || (!lutOnly && !m_vertexShader))
@@ -264,20 +256,13 @@ namespace Engine
 			LOG_ERROR("[PostProcess] Cannot configure OCIO on an uninitialized or unsubmitted pipeline.");
 			return false;
 		}
-		if (description == nullptr)
-		{
-			if (m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
-				return false;
-			destination.reset();
-			return true;
-		}
-		if ((!lutOnly && (!description->pixelShader || !description->pixelShader->isCompiled()))
-			|| (description->stage != PostProcessStage::BeforeToneMapping
-				&& description->stage != PostProcessStage::AfterToneMapping)
-			|| !std::isfinite(description->contribution)
-			|| description->contribution < 0 || description->contribution > 1
-			|| description->textures.size() > MAX_OCIO_TEXTURES
-			|| !std::all_of(description->parameters.begin(), description->parameters.end(),
+		if ((!lutOnly && (!description.pixelShader || !description.pixelShader->isCompiled()))
+			|| (description.stage != PostProcessStage::BeforeToneMapping
+				&& description.stage != PostProcessStage::AfterToneMapping)
+			|| !std::isfinite(description.contribution)
+			|| description.contribution < 0 || description.contribution > 1
+			|| description.textures.size() > MAX_OCIO_TEXTURES
+			|| !std::all_of(description.parameters.begin(), description.parameters.end(),
 				[](float value) { return std::isfinite(value); }))
 		{
 			LOG_ERROR("[PostProcess] Invalid OCIO shader, stage, constants, contribution or LUT count.");
@@ -287,12 +272,12 @@ namespace Engine
 		{
 			auto candidate = std::make_unique<OcioPass>();
 			candidate->heap = m_srvHeap;
-			candidate->shader = description->pixelShader;
-			candidate->parameters = description->parameters;
-			candidate->stage = description->stage;
-			candidate->contribution = description->contribution;
-			candidate->textures.reserve(description->textures.size());
-			for (const auto& source : description->textures)
+			candidate->shader = description.pixelShader;
+			candidate->parameters = description.parameters;
+			candidate->stage = description.stage;
+			candidate->contribution = description.contribution;
+			candidate->textures.reserve(description.textures.size());
+			for (const auto& source : description.textures)
 			{
 				const bool validDimensions = source.width > 0 && source.height > 0 && source.depth > 0
 					&& ((source.dimension == PostProcessOcioTextureDimension::Texture1D
@@ -471,32 +456,6 @@ namespace Engine
 		return true;
 	}
 
-	bool PostProcessPipeline::createPasses(const std::span<const PostProcessPassDescription> descriptions,
-		const DX12Shader& vertex, std::vector<std::unique_ptr<Pass>>& destination)
-	{
-		destination.reserve(descriptions.size());
-		for (const auto& description : descriptions)
-		{
-			if (description.name.empty() || !description.pixelShader || !description.pixelShader->isCompiled()
-				|| (description.stage != PostProcessStage::BeforeToneMapping
-					&& description.stage != PostProcessStage::AfterToneMapping)
-				|| description.resolutionDivisor == 0 || description.resolutionDivisor > 16
-				|| !std::all_of(description.parameters.begin(), description.parameters.end(),
-					[](const float value) { return std::isfinite(value); }))
-			{
-				LOG_ERROR("[PostProcess] Invalid fullscreen pass '{}'.", description.name);
-				return false;
-			}
-			auto pass = std::make_unique<Pass>();
-			pass->description = description;
-			if (!createPipeline(pass->pipeline, vertex, *description.pixelShader,
-				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
-				return false;
-			destination.push_back(std::move(pass));
-		}
-		return true;
-	}
-
 	DX12GraphicsPipeline* PostProcessPipeline::getCustomPipeline(
 		const std::shared_ptr<const DX12Shader>& shader)
 	{
@@ -547,7 +506,6 @@ namespace Engine
 			return false;
 		DX12GraphicsPipeline nextToneMapping;
 		DX12GraphicsPipeline nextOutput;
-		DX12GraphicsPipeline nextOcio;
 		DX12GraphicsPipeline nextCameraOcio;
 		std::array<DX12GraphicsPipeline, POST_PROCESS_BUILTIN_ENTRIES.size()> nextBuiltins;
 		std::array<DX12ComputePipeline, POST_PROCESS_BLOOM_ENTRIES.size()> nextBloom;
@@ -580,10 +538,6 @@ namespace Engine
 			|| !createPipeline(nextLightShaftsFallback, *vertex, *lightShaftsFallback,
 				DXGI_FORMAT_R16G16B16A16_FLOAT, false, true))
 			return false;
-		std::vector<PostProcessPassDescription> descriptions;
-		for (const auto& pass : m_passes)
-			descriptions.push_back(pass->description);
-		std::vector<std::unique_ptr<Pass>> nextPasses;
 		std::unordered_map<const DX12Shader*, std::unique_ptr<CustomPass>> nextCustomPipelines;
 		nextCustomPipelines.reserve(m_customPipelines.size());
 		for (const auto& [key, pass] : m_customPipelines)
@@ -597,16 +551,11 @@ namespace Engine
 		}
 		if (!createPipeline(nextToneMapping, *vertex, *toneMapping, DXGI_FORMAT_R16G16B16A16_FLOAT, true, true)
 			|| !createPipeline(nextOutput, *vertex, *output, DXGI_FORMAT_R8G8B8A8_UNORM, true, true)
-			|| !createPasses(descriptions, *vertex, nextPasses)
-			|| (m_ocio && !createOcioPipeline(nextOcio, *vertex, *m_ocio))
 			|| (m_cameraOcio && !createOcioPipeline(nextCameraOcio, *vertex, *m_cameraOcio)))
 			return false;
 		m_toneMapping.swap(nextToneMapping);
 		m_output.swap(nextOutput);
-		m_passes.swap(nextPasses);
 		m_customPipelines.swap(nextCustomPipelines);
-		if (m_ocio)
-			m_ocio->pipeline.swap(nextOcio);
 		if (m_cameraOcio)
 			m_cameraOcio->pipeline.swap(nextCameraOcio);
 		m_vertexShader = std::move(vertex);
@@ -617,24 +566,6 @@ namespace Engine
 		m_lightShafts.swap(nextLightShafts);
 		m_autoExposure.swap(nextAutoExposure);
 		m_lightShaftsFallback.swap(nextLightShaftsFallback);
-		return true;
-	}
-
-	bool PostProcessPipeline::configure(const std::span<const PostProcessPassDescription> descriptions)
-	{
-		if (m_device == nullptr || m_recorded || !m_vertexShader)
-		{
-			LOG_ERROR("[PostProcess] Cannot configure an uninitialized or unsubmitted pipeline.");
-			return false;
-		}
-		if (m_lastFenceValue != 0 && !m_fence->waitOnCpu(m_lastFenceValue))
-			return false;
-		std::vector<std::unique_ptr<Pass>> nextPasses;
-		if (!createPasses(descriptions, *m_vertexShader, nextPasses))
-			return false;
-		if (!releaseTargets())
-			return false;
-		m_passes.swap(nextPasses);
 		return true;
 	}
 
@@ -725,7 +656,6 @@ namespace Engine
 			native->SetGraphicsRoot32BitConstants(2, 4, &auxiliary, 0);
 		}
 		native->DrawInstanced(3, 1, 0, 0);
-		++m_statistics.drawCalls;
 		return true;
 	}
 
@@ -796,7 +726,6 @@ namespace Engine
 		native->SetComputeRoot32BitConstants(3, 5, dispatch.data(), 0);
 		native->Dispatch(groupPerPixel ? right - left : (right - left + 7) / 8,
 			groupPerPixel ? bottom - top : (bottom - top + 7) / 8, 1);
-		++m_statistics.dispatchCalls;
 		return true;
 	}
 
@@ -840,7 +769,6 @@ namespace Engine
 				|| !m_depthOfField.finalize() || !m_depthOfField.initialize(*m_device, width, height, radius))
 				return nullptr;
 		}
-		m_statistics = {};
 		if (!m_targets.beginRecording())
 			return nullptr;
 		m_recorded = true;
@@ -868,8 +796,6 @@ namespace Engine
 			|| !m_targets.release(*blurred))
 			return nullptr;
 		m_depthOfFieldOutput = blended;
-		++m_statistics.effectPasses;
-		m_statistics.dispatchCalls += 5;
 		return blended;
 	}
 
@@ -878,8 +804,6 @@ namespace Engine
 		const PostProcessCameraSnapshot& camera, const PostProcessImage* depth,
 		const PostProcessImage* motionVectors)
 	{
-		if (!m_recorded)
-			m_statistics = {};
 		if (m_device == nullptr || (m_recorded && m_depthOfFieldOutput == nullptr) || commandList.getForRecording() == nullptr
 			|| m_output.get() == nullptr || input.resource == nullptr || output.resource == nullptr
 			|| input.resource->get() == nullptr || output.resource->get() == nullptr
@@ -931,9 +855,8 @@ namespace Engine
 		}
 		const auto& settings = camera.settings;
 		const float weight = camera.enabled ? camera.weight : 0;
-		const float ocioWeight = camera.ocio
-			? (settings.ocioEnabled.value ? weight * camera.effects.ocio * settings.ocioIntensity.value : 0)
-			: weight;
+		const float ocioWeight = camera.ocio && settings.ocioEnabled.value
+			? weight * camera.effects.ocio * settings.ocioIntensity.value : 0;
 		const float bloomWeight = weight * camera.effects.bloom;
 		const float exposureWeight = weight * camera.effects.exposure;
 		const float vignetteWeight = weight * camera.effects.vignette;
@@ -1013,9 +936,10 @@ namespace Engine
 		{
 			displayParameters[12] = autoExposureWeight;
 		}
+		std::uint32_t filmGrainFrameIndex = 0;
 		if (filmGrain)
 		{
-			m_statistics.filmGrainFrameIndex = m_filmGrainFrameIndex;
+			filmGrainFrameIndex = m_filmGrainFrameIndex;
 			// The shader receives this seed as float, so keep its integer representation exact.
 			m_filmGrainFrameIndex = (m_filmGrainFrameIndex + 1u) & 0x00ffffffu;
 		}
@@ -1079,13 +1003,13 @@ namespace Engine
 			return false;
 		if (temporalAA)
 			m_temporalHistoryCamera = camera.cameraGuid;
-		if (camera.ocio && ocioWeight > 0 && camera.ocio != m_cameraOcioSnapshot)
+		if (ocioWeight > 0 && camera.ocio != m_cameraOcioSnapshot)
 		{
-			if (!configureOcioPass(camera.ocio.get(), m_cameraOcio))
+			if (!configureOcioPass(*camera.ocio, m_cameraOcio))
 				return false;
 			m_cameraOcioSnapshot = camera.ocio;
 		}
-		OcioPass* const activeOcio = camera.ocio ? (ocioWeight > 0 ? m_cameraOcio.get() : nullptr) : m_ocio.get();
+		OcioPass* const activeOcio = ocioWeight > 0 ? m_cameraOcio.get() : nullptr;
 		if (!m_recorded && !m_targets.beginRecording())
 			return false;
 		m_recorded = true;
@@ -1106,7 +1030,6 @@ namespace Engine
 			if (!draw(commandList, m_output, input, output, viewport, viewport, effectiveExposure, true, parameters,
 				nullptr, nullptr, nullptr, nullptr, nullptr, true))
 				return false;
-			m_statistics.temporaryTargets = m_targets.size();
 			return true;
 		}
 		const PostProcessImage* current = &input;
@@ -1114,21 +1037,19 @@ namespace Engine
 		m_depthOfFieldOutput = nullptr;
 		D3D12_VIEWPORT currentViewport = viewport;
 		const std::array<float, 16> emptyParameters{};
-		const auto runTemporary = [&](const DX12GraphicsPipeline& pipeline, const std::uint32_t divisor,
+		const auto runTemporary = [&](const DX12GraphicsPipeline& pipeline,
 			const bool toneMapping, const std::span<const float> parameters,
-			const PostProcessImage* secondary = nullptr, const D3D12_VIEWPORT* secondaryViewport = nullptr,
-			const DX12GpuDescriptorHandle* externalSecondary = nullptr)
+			const PostProcessImage* secondary = nullptr, const D3D12_VIEWPORT* secondaryViewport = nullptr)
 			{
 				const PostProcessTargetDescription description{
-					static_cast<std::uint32_t>((outputDesc.Width + divisor - 1) / divisor),
-					(outputDesc.Height + divisor - 1) / divisor,
+					static_cast<std::uint32_t>(outputDesc.Width), outputDesc.Height,
 				};
 				PostProcessImage* const next = m_targets.acquire(description);
 				if (next == nullptr)
 					return false;
 				const auto nextViewport = temporaryViewport(viewport, description, outputDesc);
 				if (!draw(commandList, pipeline, *current, *next, currentViewport, nextViewport,
-					effectiveExposure, toneMapping, parameters, secondary, secondaryViewport, externalSecondary,
+					effectiveExposure, toneMapping, parameters, secondary, secondaryViewport, nullptr,
 					nullptr, nullptr, toneMapping))
 					return false;
 				if (borrowed && !m_targets.release(*borrowed))
@@ -1173,7 +1094,6 @@ namespace Engine
 					borrowed = blendedImage;
 					current = blendedImage;
 					currentViewport = targetViewport;
-					++m_statistics.effectPasses;
 				}
 				return true;
 			};
@@ -1203,7 +1123,6 @@ namespace Engine
 				borrowed = blendedImage;
 				current = blendedImage;
 				currentViewport = viewport;
-				++m_statistics.effectPasses;
 				return true;
 			};
 		if (lightShafts)
@@ -1240,7 +1159,6 @@ namespace Engine
 			current = next;
 			currentViewport = targetViewport;
 			depthWasUsed = true;
-			++m_statistics.effectPasses;
 		}
 		if (motionBlur)
 		{
@@ -1261,17 +1179,6 @@ namespace Engine
 			borrowed = next;
 			current = next;
 			currentViewport = viewport;
-			++m_statistics.effectPasses;
-		}
-		for (const auto& pass : m_passes)
-		{
-			if (pass->description.enabled && pass->description.stage == PostProcessStage::BeforeToneMapping)
-			{
-				if (!runTemporary(pass->pipeline, pass->description.resolutionDivisor, false,
-					pass->description.parameters))
-					return false;
-				++m_statistics.effectPasses;
-			}
 		}
 		if (!runCustomEffects(PostProcessStage::BeforeToneMapping))
 			return false;
@@ -1299,7 +1206,6 @@ namespace Engine
 			currentViewport = viewport;
 			m_temporalHistoryPendingReadIndex = writeIndex;
 			m_temporalHistoryRecorded = true;
-			++m_statistics.effectPasses;
 		}
 		PostProcessImage* exposureTarget = nullptr;
 		D3D12_VIEWPORT exposureViewport{};
@@ -1323,27 +1229,14 @@ namespace Engine
 		const bool hasLdrPasses = vignette || chromaticAberration || filmGrain || fxaa
 			|| (activeOcio && activeOcio->stage == PostProcessStage::AfterToneMapping
 				&& ocioWeight > 0 && activeOcio->contribution > 0)
-			|| std::any_of(m_passes.begin(), m_passes.end(), [](const auto& pass)
-				{
-					return pass->description.enabled && pass->description.stage == PostProcessStage::AfterToneMapping;
-				}) || (weight > 0 && std::any_of(camera.customEffects.begin(), camera.customEffects.end(),
+			|| (weight > 0 && std::any_of(camera.customEffects.begin(), camera.customEffects.end(),
 					[](const auto& effect)
 					{ return effect.stage == PostProcessStage::AfterToneMapping && effect.contribution > 0; }));
 				if (hasLdrPasses)
 				{
-					if (!runTemporary(m_toneMapping, 1, true, displayParameters, exposureTarget,
+					if (!runTemporary(m_toneMapping, true, displayParameters, exposureTarget,
 						exposureTarget ? &exposureViewport : nullptr))
 						return false;
-					for (const auto& pass : m_passes)
-					{
-						if (pass->description.enabled && pass->description.stage == PostProcessStage::AfterToneMapping)
-						{
-							if (!runTemporary(pass->pipeline, pass->description.resolutionDivisor, false,
-								pass->description.parameters))
-								return false;
-							++m_statistics.effectPasses;
-						}
-					}
 					if (!runCustomEffects(PostProcessStage::AfterToneMapping))
 						return false;
 					if (!runOcio(PostProcessStage::AfterToneMapping))
@@ -1356,9 +1249,8 @@ namespace Engine
 							settings.vignetteRoundness.value, viewport.Width / viewport.Height,
 							color.x, color.y, color.z,
 						};
-						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::Vignette)], 1, false, parameters))
+						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::Vignette)], false, parameters))
 							return false;
-						++m_statistics.effectPasses;
 					}
 					if (chromaticAberration)
 					{
@@ -1367,30 +1259,27 @@ namespace Engine
 							settings.chromaticAberrationStartOffset.value,
 						};
 						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::ChromaticAberration)],
-							1, false, parameters))
+							false, parameters))
 							return false;
-						++m_statistics.effectPasses;
 					}
 					if (fxaa)
 					{
 						const std::array<float, 16> parameters{
 							settings.fxaaSubpixel.value, settings.fxaaEdgeThreshold.value, settings.fxaaEdgeThresholdMin.value, fxaaWeight,
 						};
-						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::Fxaa)], 1, false, parameters))
+						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::Fxaa)], false, parameters))
 							return false;
-						++m_statistics.effectPasses;
 					}
 					if (filmGrain)
 					{
 						const std::array<float, 16> parameters{
 							settings.filmGrainIntensity.value * filmGrainWeight,
 							settings.filmGrainResponse.value,
-							static_cast<float>(m_statistics.filmGrainFrameIndex),
+							static_cast<float>(filmGrainFrameIndex),
 						};
 						if (!runTemporary(m_builtins[static_cast<std::size_t>(PostProcessBuiltin::FilmGrain)],
-							1, false, parameters))
+							false, parameters))
 							return false;
-						++m_statistics.effectPasses;
 					}
 				}
 				const std::span<const float> outputParameters = hasLdrPasses
@@ -1405,7 +1294,6 @@ namespace Engine
 					return false;
 				if (depthWasUsed && !depth->resource->transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE))
 					return false;
-				m_statistics.temporaryTargets = m_targets.size();
 				return true;
 	}
 
@@ -1452,7 +1340,6 @@ namespace Engine
 			previous = target;
 			source = target;
 			sourcePixels = targetViewport;
-			++m_statistics.effectPasses;
 			if (description.width == 1 && description.height == 1)
 				return target;
 			description.width = (description.width + 15) / 16;
@@ -1545,7 +1432,6 @@ namespace Engine
 			*current, *levels[count], currentViewport, viewports[count], prefilterParameters))
 			return fail();
 		++count;
-		++m_statistics.effectPasses;
 
 		for (; count < MAX_LEVELS; ++count)
 		{
@@ -1579,9 +1465,7 @@ namespace Engine
 					verticalParameters);
 			if (!releaseTarget(*horizontal) || !blurred)
 				return fail();
-			m_statistics.effectPasses += 2;
 		}
-		m_statistics.bloomLevels = static_cast<std::uint32_t>(count);
 		for (std::size_t index = count - 1; index > 0; --index)
 		{
 			const auto& highDescription = levels[index - 1]->resource->getDescription();
@@ -1596,7 +1480,6 @@ namespace Engine
 				levels[index], &viewports[index])
 				|| !releaseTarget(*levels[index]) || !releaseTarget(*levels[index - 1]))
 				return fail();
-			++m_statistics.effectPasses;
 			levels[index - 1] = next;
 		}
 		auto* const composite = acquireTarget({
@@ -1610,7 +1493,6 @@ namespace Engine
 			levels[0], &viewports[0])
 			|| !releaseTarget(*levels[0]) || (borrowed && !m_targets.release(*borrowed)))
 			return fail();
-		++m_statistics.effectPasses;
 		for (auto& target : trackedTargets)
 		{
 			if (target == composite)
@@ -1637,7 +1519,7 @@ namespace Engine
 			m_temporalHistoryValid = true;
 			m_temporalHistoryRecorded = false;
 		}
-		for (auto* const pass : { m_acesLuts.get(), m_ocio.get(), m_cameraOcio.get() })
+		for (auto* const pass : { m_acesLuts.get(), m_cameraOcio.get() })
 		{
 			if (!pass)
 				continue;
@@ -1663,7 +1545,6 @@ namespace Engine
 			return false;
 		if (!m_depthOfField.finalize() || !m_targets.clear() || !releaseExposureHistory() || !releaseTemporalHistory())
 			return false;
-		m_statistics.temporaryTargets = 0;
 		return true;
 	}
 
@@ -1871,7 +1752,6 @@ namespace Engine
 			return nullptr;
 		m_exposureHistoryReadIndex = writeIndex;
 		m_exposureHistoryValid = true;
-		++m_statistics.effectPasses;
 		return &output;
 	}
 }

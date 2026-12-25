@@ -20,7 +20,6 @@ namespace Engine
 	void RenderQueue::clear() noexcept
 	{
 		m_items.clear();
-		m_statistics = {};
 	}
 
 	void RenderQueue::reserve(const std::size_t capacity)
@@ -40,13 +39,9 @@ namespace Engine
 		}
 
 		if (item.hasCullableBounds() && frustum != nullptr && !isVisible(*frustum, item.worldBounds))
-		{
-			++m_statistics.culledItems;
 			return false;
-		}
 
 		m_items.push_back(item);
-		++m_statistics.visibleItems;
 		return true;
 	}
 

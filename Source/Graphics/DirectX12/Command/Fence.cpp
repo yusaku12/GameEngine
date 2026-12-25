@@ -70,27 +70,6 @@ namespace Engine
 		return value;
 	}
 
-	bool DX12Fence::waitOnGpu(ID3D12CommandQueue& queue, const std::uint64_t value) const
-	{
-		if (m_fence == nullptr || value == 0)
-			return false;
-		if (value > m_lastSignaledValue)
-		{
-			LOG_ERROR("[DX12] 未通知の Fence 値を GPU 待機に指定しました (Value: {}, Last signaled: {})",
-				value, m_lastSignaledValue);
-			return false;
-		}
-
-		const HRESULT result = queue.Wait(m_fence.Get(), value);
-		if (FAILED(result))
-		{
-			LOG_ERROR("[DX12] GPU Fence 待機の登録に失敗しました (HRESULT: 0x{:08X})", static_cast<unsigned long>(result));
-			return false;
-		}
-
-		return true;
-	}
-
 	bool DX12Fence::waitOnCpu(const std::uint64_t value) const
 	{
 		if (m_fence == nullptr || m_event == nullptr || value == 0)

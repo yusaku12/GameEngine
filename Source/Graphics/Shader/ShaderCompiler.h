@@ -36,12 +36,6 @@ namespace Engine
 		 */
 		ShaderCompileResult compile(const ShaderCompileDesc& desc) const;
 
-		/**
-		 * @brief 設定されている DXC CLI のパスを取得する
-		 * @return DXC CLI のパス参照
-		 */
-		const std::filesystem::path& getDxcPath() const noexcept { return m_dxcPath; }
-
 	private:
 
 		std::filesystem::path m_dxcPath; //!< DXC CLI (dxc.exe) の実行パス

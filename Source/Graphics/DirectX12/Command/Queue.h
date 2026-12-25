@@ -50,12 +50,6 @@ namespace Engine
 		bool execute(std::span<ID3D12CommandList* const> commandLists) const;
 
 		/**
-		 * @brief コマンドキューの種別を取得する
-		 * @return コマンドキューの種別
-		 */
-		DX12CommandQueueType getType() const noexcept { return m_type; }
-
-		/**
 		 * @brief DirectX 12 コマンドキューを取得する
 		 * @return 非所有のコマンドキュー参照。未初期化時は nullptr
 		 */
@@ -63,7 +57,6 @@ namespace Engine
 
 	private:
 
-		Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_queue;         //!< DirectX 12 コマンドキュー
-		DX12CommandQueueType m_type = DX12CommandQueueType::DIRECT; //!< コマンドキューの種別
+		Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_queue; //!< DirectX 12 コマンドキュー
 	};
 } // namespace Engine

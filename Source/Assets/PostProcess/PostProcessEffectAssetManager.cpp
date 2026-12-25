@@ -135,16 +135,8 @@ namespace Engine
 			return {};
 		}
 		const auto snapshot = std::make_shared<const PostProcessEffectAsset>(std::move(asset));
-		for (std::size_t index = 0; index < m_entries.size(); ++index)
-			if (!m_entries[index].asset)
-			{
-				const bool dirty = path.empty();
-				m_entries[index] = { snapshot, std::move(path), m_nextGeneration++, dirty };
-				return { static_cast<std::uint32_t>(index), m_entries[index].generation };
-			}
 		const auto index = static_cast<std::uint32_t>(m_entries.size());
-		const bool dirty = path.empty();
-		m_entries.push_back({ snapshot, std::move(path), m_nextGeneration++, dirty });
+		m_entries.push_back({ snapshot, std::move(path), m_nextGeneration++ });
 		return { index, m_entries.back().generation };
 	}
 
@@ -324,7 +316,6 @@ namespace Engine
 			return false;
 		}
 		entry->asset = std::make_shared<const PostProcessEffectAsset>(std::move(asset));
-		entry->dirty = true;
 		return true;
 	}
 
@@ -357,7 +348,6 @@ namespace Engine
 			|| !Serialization::PostProcessEffectSerializer{}.save(target, *entry->asset))
 			return false;
 		entry->path = std::move(target);
-		entry->dirty = false;
 		return true;
 	}
 
@@ -385,7 +375,6 @@ namespace Engine
 			return false;
 		}
 		entry->asset = std::make_shared<const PostProcessEffectAsset>(std::move(loaded));
-		entry->dirty = false;
 		return true;
 	}
 
@@ -404,15 +393,6 @@ namespace Engine
 		return entry ? entry->path : std::filesystem::path{};
 	}
 
-	PostProcessEffectHandle PostProcessEffectAssetManager::findByGuid(const ObjectGUID guid) const
-	{
-		const std::scoped_lock lock(m_mutex);
-		for (std::size_t index = 0; index < m_entries.size(); ++index)
-			if (m_entries[index].asset && m_entries[index].asset->guid == guid)
-				return { static_cast<std::uint32_t>(index), m_entries[index].generation };
-		return {};
-	}
-
 	std::vector<PostProcessEffectHandle> PostProcessEffectAssetManager::getAllHandles() const
 	{
 		const std::scoped_lock lock(m_mutex);
@@ -422,28 +402,6 @@ namespace Engine
 			if (m_entries[index].asset)
 				handles.push_back({ static_cast<std::uint32_t>(index), m_entries[index].generation });
 		return handles;
-	}
-
-	bool PostProcessEffectAssetManager::unload(const PostProcessEffectHandle handle)
-	{
-		const std::scoped_lock lock(m_mutex);
-		auto* const entry = findEntry(handle);
-		if (entry == nullptr)
-		{
-			LOG_ERROR("[PostProcessEffect] Cannot unload a stale asset handle.");
-			return false;
-		}
-		entry->asset.reset();
-		entry->path.clear();
-		entry->dirty = false;
-		return true;
-	}
-
-	void PostProcessEffectAssetManager::clear()
-	{
-		const std::scoped_lock lock(m_mutex);
-		m_entries.clear();
-		m_reportedStaleHandles.clear();
 	}
 
 	void PostProcessEffectAssetManager::reportStaleHandleOnce(const PostProcessEffectHandle handle) const

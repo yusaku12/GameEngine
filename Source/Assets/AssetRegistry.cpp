@@ -5,6 +5,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\Serialization\FlatBufferReader.h"
 #include "Core\Serialization\FlatBufferWriter.h"
+#include "Core\System\WindowsHandle.h"
 #include "Generated\FlatBuffers\AssetRegistry_generated.h"
 #include <cstddef>
 #include <cstring>
@@ -52,11 +53,7 @@ namespace Engine
 			}
 		};
 
-		struct FileHandleDeleter
-		{
-			void operator()(void* handle) const noexcept { CloseHandle(handle); }
-		};
-		using FileHandle = std::unique_ptr<void, FileHandleDeleter>;
+		using FileHandle = UniqueWindowsHandle;
 
 		FileHandle acquireWriteLock(const std::filesystem::path& assets)
 		{
@@ -540,36 +537,6 @@ namespace Engine
 
 	bool AssetRegistry::recordSource(const AssetGUID& guid, const std::filesystem::path& source)
 	{
-		return writeSourceRecord(guid, source, false);
-	}
-
-	bool AssetRegistry::updateSource(const AssetGUID& guid, const std::filesystem::path& source)
-	{
-		AssetSourceStatus status;
-		if (!inspectSource(guid, status) || !status.hasRecord || status.sourcePath.empty())
-		{
-			LOG_ERROR("[AssetRegistry] Cannot update a missing local source record.");
-			return false;
-		}
-		std::error_code error;
-		const auto recordedSource = std::filesystem::canonical(status.sourcePath, error);
-		if (error)
-		{
-			LOG_ERROR("[AssetRegistry] Cannot resolve the recorded source path: {}", error.message());
-			return false;
-		}
-		const auto requestedSource = std::filesystem::canonical(source, error);
-		if (error || recordedSource != requestedSource)
-		{
-			LOG_ERROR("[AssetRegistry] Refusing to replace a different recorded source.");
-			return false;
-		}
-		return writeSourceRecord(guid, source, true);
-	}
-
-	bool AssetRegistry::writeSourceRecord(const AssetGUID& guid, const std::filesystem::path& source,
-		const bool replaceExisting)
-	{
 		const std::scoped_lock lock(m_mutex);
 		if (!guid.isValid() || source.empty())
 		{
@@ -594,7 +561,7 @@ namespace Engine
 			LOG_ERROR("[AssetRegistry] Cannot record a source for an unregistered GUID.");
 			return false;
 		}
-		return Detail::recordAssetSource(m_root, guid, found->second, source, replaceExisting);
+		return Detail::recordAssetSource(m_root, guid, found->second, source, false);
 	}
 
 	bool AssetRegistry::inspectSource(const AssetGUID& guid, AssetSourceStatus& status)

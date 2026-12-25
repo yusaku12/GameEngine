@@ -1,12 +1,10 @@
 ﻿#include "Pch.h"
-#include "Assets\Animation\AnimationAssetBuilder.h"
 #include "Assets\Animation\AnimationAssetManager.h"
 #include "Assets\AssetRegistry.h"
 #include "Assets\Animation\Serialization\AnimationClipSerializer.h"
 #include "Assets\Animation\Serialization\OzzArchiveUtils.h"
 #include "Assets\Animation\Serialization\AnimatorControllerSerializer.h"
 #include "Assets\Animation\Serialization\SkeletonSerializer.h"
-#include "Assets\Model\Import\FbxModelImporter.h"
 #include "Core\Logging\Logger.h"
 
 namespace Engine
@@ -108,69 +106,6 @@ namespace Engine
 		return SkeletonHandle::Invalid();
 	}
 
-	bool AnimationAssetManager::saveSkeleton(const SkeletonHandle handle, const std::filesystem::path& path)
-	{
-		const std::filesystem::path normalized = normalizePath(path);
-		if (normalized.empty())
-			return false;
-		try
-		{
-			std::filesystem::path stagedPath = normalized;
-			const std::scoped_lock lock(m_mutex);
-			if (!handle.isValid() || handle.index >= m_skeletons.size())
-				return false;
-			Entry<SkeletonAsset>& entry = m_skeletons[handle.index];
-			if (entry.generation != handle.generation || entry.resource == nullptr)
-				return false;
-			if (const auto conflict = m_skeletonPaths.find(normalized);
-				conflict != m_skeletonPaths.end() && conflict->second != handle)
-				return false;
-
-			const bool needsPathEntry = entry.path != normalized;
-			if (needsPathEntry)
-			{
-				if (m_skeletonPaths.size() == m_skeletonPaths.max_size())
-					return false;
-				m_skeletonPaths.reserve(m_skeletonPaths.size() + 1);
-				if (!m_skeletonPaths.emplace(stagedPath, handle).second)
-					return false;
-			}
-			bool saved = false;
-			try
-			{
-				saved = Serialization::SkeletonSerializer{}.save(normalized, *entry.resource);
-			}
-			catch (...)
-			{
-				if (needsPathEntry)
-					m_skeletonPaths.erase(stagedPath);
-				throw;
-			}
-			if (!saved)
-			{
-				if (needsPathEntry)
-					m_skeletonPaths.erase(stagedPath);
-				return false;
-			}
-			if (needsPathEntry)
-			{
-				entry.path.swap(stagedPath);
-				if (!stagedPath.empty())
-					m_skeletonPaths.erase(stagedPath);
-			}
-			return true;
-		}
-		catch (const std::bad_alloc&)
-		{
-			LOG_ERROR("[AnimationAssetManager] Failed to allocate memory while saving Skeleton.");
-		}
-		catch (const std::length_error&)
-		{
-			LOG_ERROR("[AnimationAssetManager] Skeleton path cache capacity exceeded while saving.");
-		}
-		return false;
-	}
-
 	std::shared_ptr<const SkeletonAsset> AnimationAssetManager::getSkeleton(const SkeletonHandle handle) const noexcept
 	{
 		const std::scoped_lock lock(m_mutex);
@@ -194,17 +129,6 @@ namespace Engine
 		const std::scoped_lock lock(m_mutex);
 		const auto found = m_skeletonGuids.find(guid);
 		return found == m_skeletonGuids.end() ? SkeletonHandle::Invalid() : found->second;
-	}
-
-	void AnimationAssetManager::unloadSkeleton(const SkeletonHandle handle) noexcept
-	{
-		const std::scoped_lock lock(m_mutex);
-		if (!handle.isValid() || handle.index >= m_skeletons.size()) return;
-		auto& entry = m_skeletons[handle.index];
-		if (entry.generation != handle.generation || entry.resource == nullptr) return;
-		if (!entry.path.empty()) m_skeletonPaths.erase(entry.path);
-		m_skeletonGuids.erase(entry.resource->guid);
-		entry = {};
 	}
 
 	AnimationClipHandle AnimationAssetManager::loadClip(const std::filesystem::path& path)
@@ -288,40 +212,6 @@ namespace Engine
 			return AnimationClipHandle::Invalid();
 		}
 		return handle;
-	}
-
-	std::vector<AnimationClipHandle> AnimationAssetManager::importClips(const std::filesystem::path& path, const SkeletonHandle skeleton)
-	{
-		const std::shared_ptr<const SkeletonAsset> skeletonAsset = getSkeleton(skeleton);
-		if (skeletonAsset == nullptr)
-		{
-			LOG_ERROR("[Animation] 外部アニメーションの対象Skeletonが見つかりません: {}", path.string());
-			return {};
-		}
-
-		const std::vector<AnimationResource> animations = FbxModelImporter{}.importAnimations(path);
-		if (animations.empty())
-		{
-			LOG_ERROR("[Animation] 外部ファイルにアニメーションがありません: {}", path.string());
-			return {};
-		}
-		AnimationAssetBuilder builder;
-		std::vector<AnimationClipHandle> handles;
-		handles.reserve(animations.size());
-		for (const AnimationResource& animation : animations)
-		{
-			AnimationClipAsset clip;
-			if (!builder.buildClip(animation, *skeletonAsset, path, clip))
-			{
-				LOG_ERROR("[Animation] Clip変換に失敗しました: {} (duration={}, channels={})",
-					animation.name, animation.duration, animation.channels.size());
-				continue;
-			}
-			const AnimationClipHandle handle = createClip(std::move(clip));
-			if (handle.isValid())
-				handles.push_back(handle);
-		}
-		return handles;
 	}
 
 	AnimationClipHandle AnimationAssetManager::createClip(AnimationClipAsset asset, const std::filesystem::path& cacheKey)
@@ -542,17 +432,6 @@ namespace Engine
 		return found == m_clipGuids.end() ? AnimationClipHandle::Invalid() : found->second;
 	}
 
-	void AnimationAssetManager::unloadClip(const AnimationClipHandle handle) noexcept
-	{
-		const std::scoped_lock lock(m_mutex);
-		if (!handle.isValid() || handle.index >= m_clips.size()) return;
-		auto& entry = m_clips[handle.index];
-		if (entry.generation != handle.generation || entry.resource == nullptr) return;
-		if (!entry.path.empty()) m_clipPaths.erase(entry.path);
-		m_clipGuids.erase(entry.resource->guid);
-		entry = {};
-	}
-
 	AnimatorControllerHandle AnimationAssetManager::loadController(const std::filesystem::path& path)
 	{
 		const auto normalized = normalizePath(path);
@@ -765,13 +644,5 @@ namespace Engine
 		if (!entry.path.empty()) m_controllerPaths.erase(entry.path);
 		m_controllerGuids.erase(entry.resource->guid);
 		entry = {};
-	}
-
-	void AnimationAssetManager::clear() noexcept
-	{
-		const std::scoped_lock lock(m_mutex);
-		m_skeletons.clear(); m_clips.clear(); m_controllers.clear();
-		m_skeletonPaths.clear(); m_clipPaths.clear(); m_controllerPaths.clear();
-		m_skeletonGuids.clear(); m_clipGuids.clear(); m_controllerGuids.clear();
 	}
 }

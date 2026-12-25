@@ -186,11 +186,6 @@ namespace Engine
 				localRotation);
 		}
 
-		PxD6Axis::Enum toPxD6Axis(const PhysicsJointAxis axis) noexcept
-		{
-			return static_cast<PxD6Axis::Enum>(axis);
-		}
-
 		PxFilterFlags physicsSimulationFilterShader(
 			const PxFilterObjectAttributes attributes0,
 			const PxFilterData filterData0,
@@ -527,7 +522,6 @@ namespace Engine
 
 		struct ControllerRecord
 		{
-			CharacterControllerComponent* component = nullptr;
 			PxCapsuleController* controller = nullptr;
 			Vector3 initialPosition = Vector3::Zero;
 			Quaternion initialLocalRotation = Quaternion::Identity;
@@ -535,7 +529,6 @@ namespace Engine
 
 		struct JointRecord
 		{
-			JointComponent* component = nullptr;
 			RigidbodyComponent* bodyA = nullptr;
 			RigidbodyComponent* bodyB = nullptr;
 			PxJoint* joint = nullptr;
@@ -2922,7 +2915,6 @@ namespace Engine
 				return false;
 			}
 			m_impl->controllers.emplace(&component, Impl::ControllerRecord{
-				&component,
 				controller,
 				position,
 				localTransform->getRotation() });
@@ -3092,7 +3084,6 @@ namespace Engine
 		try
 		{
 			m_impl->joints.emplace(&component, Impl::JointRecord{
-				&component,
 				bodyA,
 				component.m_connectedBody,
 				nullptr });

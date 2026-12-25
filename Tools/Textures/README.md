@@ -130,8 +130,6 @@ pixel values. Formats without an sRGB variant remain Linear.
   incompatible SRV.
 - Cache entries include load options, so loading the same DDS as BC/decoded or
   sRGB/Linear cannot accidentally return a different option's resource.
-- `getGPUMemorySize()` reports pixel payload bytes including full BC tail
-  blocks and all cube faces, **not** GPU allocation size or upload padding.
 - Upload buffers, command lists and allocators are held until the upload fence
   completes. The fence must outlive its textures; destruction calls `finalize()`.
 

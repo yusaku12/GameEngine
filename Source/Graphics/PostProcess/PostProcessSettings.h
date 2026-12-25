@@ -202,9 +202,6 @@ namespace Engine
 
 	/** @brief Rejects nonfinite/out-of-range values, including inactive overrides, with a diagnostic. */
 	bool validatePostProcessSettings(const PostProcessSettings& settings);
-	/** @brief Resolves neutral defaults, then profile overrides, then camera overrides. No GPU work. */
-	PostProcessSettings resolvePostProcessSettings(const PostProcessSettings* profile,
-		const PostProcessSettings& cameraOverrides) noexcept;
 
 	/** @brief CPU-only value snapshot sent to the render thread; never references mutable authoring data. */
 	struct PostProcessCameraSnapshot

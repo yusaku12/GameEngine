@@ -161,30 +161,11 @@ namespace Engine
 		void unload(TextureHandle handle) noexcept;
 
 		/**
-		 * @brief 全テクスチャをクリアする
-		 * @warning フレーム中途でのクリアは避けること（GPU リソース使用中の場合あり）
-		 */
-		void clear() noexcept;
-
-		/**
-		 * @brief パスが既にロード済みか確認する
-		 * @param path テクスチャファイルのパス
-		 * @return ロード済みの場合は true
-		 */
-		bool exists(const std::filesystem::path& path) const noexcept;
-
-		/**
 		 * @brief TextureHandleに対応するBindless用SRV indexを取得する.
 		 * @param handle テクスチャハンドル
 		 * @return SRV index. 無効なハンドルの場合は UINT32_MAX
 		 */
 		std::uint32_t getSRVIndex(TextureHandle handle) const noexcept;
-
-		/**
-		 * @brief ロード済みテクスチャ数を取得する
-		 * @return テクスチャ数
-		 */
-		uint32_t getLoadedTextureCount() const noexcept;
 
 		/**
 		 * @brief 白いデフォルトテクスチャを取得する

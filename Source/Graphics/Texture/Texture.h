@@ -142,12 +142,6 @@ namespace Engine
 		 */
 		TextureColorSpace getColorSpace() const noexcept { return m_info.colorSpace; }
 
-		/**
-		 * @brief 全ミップ・面の画素データ量を取得する（BCブロック単位。GPU割り当て量ではない）
-		 * @return バイト単位のメモリ使用量。未初期化時は 0
-		 */
-		uint64_t getGPUMemorySize() const noexcept;
-
 	private:
 
 		/**

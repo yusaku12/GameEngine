@@ -216,17 +216,6 @@ namespace Engine
 		return entry != nullptr ? entry->path : std::filesystem::path{};
 	}
 
-	StateMachineAssetHandle StateMachineAssetManager::findByGuid(const ObjectGUID guid) const
-	{
-		if (!guid.isValid())
-			return {};
-		const std::scoped_lock lock(m_mutex);
-		for (std::size_t index = 0; index < m_entries.size(); ++index)
-			if (m_entries[index].asset && m_entries[index].asset->guid == guid)
-				return { static_cast<std::uint32_t>(index), m_entries[index].generation };
-		return {};
-	}
-
 	bool StateMachineAssetManager::isDirty(const StateMachineAssetHandle handle) const
 	{
 		const std::scoped_lock lock(m_mutex);

@@ -48,11 +48,6 @@ namespace Engine::Serialization
 		return hash;
 	}
 
-	bool saveOzzArchive(const ozz::animation::Skeleton& skeleton, std::vector<std::uint8_t>& bytes)
-	{
-		return save(skeleton, bytes);
-	}
-
 	bool saveOzzArchive(const ozz::animation::Animation& animation, std::vector<std::uint8_t>& bytes)
 	{
 		return save(animation, bytes);

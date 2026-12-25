@@ -74,8 +74,6 @@ namespace Engine
 		std::array<std::uint32_t, 2> size() const noexcept { return m_size; }
 		/** @brief Returns the reflection output SRV while initialized. */
 		const std::optional<DX12DescriptorAllocation>& shaderView() const noexcept { return m_shaderView; }
-		/** @brief Returns the output texture for GPU readback or additional consumers. */
-		DX12Resource& output() noexcept { return m_output; }
 		/** @brief Returns the direct-lighting texture for the pre-reflection lighting pass. */
 		DX12Resource& directLighting() noexcept { return m_directLighting; }
 		/** @brief Returns the direct-lighting UAV. */

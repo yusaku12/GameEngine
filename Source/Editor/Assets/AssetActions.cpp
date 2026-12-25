@@ -6,6 +6,7 @@
 #include "Core\Logging\Logger.h"
 #include "Core\System\Dialog.h"
 #include "Core\System\GameSession.h"
+#include "Core\System\WindowsHandle.h"
 #include "Core\Threading\MainThreadDispatcher.h"
 #include "Graphics\Texture\Texture.h"
 #include <imgui.h>
@@ -14,15 +15,7 @@ namespace Engine::Editor::AssetActions
 {
 	namespace
 	{
-		struct WinHandleDeleter
-		{
-			void operator()(void* value) const noexcept
-			{
-				if (value != nullptr && value != INVALID_HANDLE_VALUE)
-					CloseHandle(value);
-			}
-		};
-		using WinHandle = std::unique_ptr<void, WinHandleDeleter>;
+		using WinHandle = UniqueWindowsHandle;
 
 		struct SourceCheckView
 		{
@@ -42,23 +35,6 @@ namespace Engine::Editor::AssetActions
 			case AssetSourceFileState::Missing: return "missing";
 			}
 			return "invalid";
-		}
-
-		bool isTextureExtension(const std::filesystem::path& path)
-		{
-			std::wstring extension = path.extension().wstring();
-			std::transform(extension.begin(), extension.end(), extension.begin(),
-				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
-			static constexpr std::array<std::wstring_view, 11> supported{
-				L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff",
-				L".ico", L".wdp", L".jxr", L".dds"
-			};
-			return std::find(supported.begin(), supported.end(), extension) != supported.end();
-		}
-
-		bool isAudioExtension(const std::filesystem::path& path)
-		{
-			return _wcsicmp(path.extension().c_str(), L".wav") == 0;
 		}
 
 		std::filesystem::path temporarySibling(const std::filesystem::path& destination,
@@ -308,15 +284,32 @@ namespace Engine::Editor::AssetActions
 		return accepted;
 	}
 
+	bool supportsTextureReimport(const std::filesystem::path& path)
+	{
+		std::wstring extension = path.extension().wstring();
+		std::transform(extension.begin(), extension.end(), extension.begin(),
+			[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
+		static constexpr std::array<std::wstring_view, 11> supported{
+			L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff",
+			L".ico", L".wdp", L".jxr", L".dds"
+		};
+		return std::find(supported.begin(), supported.end(), extension) != supported.end();
+	}
+
+	bool supportsAudioReimport(const std::filesystem::path& path)
+	{
+		return _wcsicmp(path.extension().c_str(), L".wav") == 0;
+	}
+
 	bool reimportTextureSource(const AssetGUID& guid)
 	{
-		return reimportAssetSource(guid, "texture", isTextureExtension,
+		return reimportAssetSource(guid, "texture", supportsTextureReimport,
 			[](const std::filesystem::path& path) { return Texture::validateFile(path); });
 	}
 
 	bool reimportAudioSource(const AssetGUID& guid)
 	{
-		return reimportAssetSource(guid, "WAV", isAudioExtension,
+		return reimportAssetSource(guid, "WAV", supportsAudioReimport,
 			[](const std::filesystem::path& path) { return AudioSystem::validateWav(path); });
 	}
 

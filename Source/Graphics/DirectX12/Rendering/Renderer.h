@@ -34,8 +34,6 @@
 
 namespace Engine
 {
-	struct DX12FrameCapture;
-
 	/** @brief Deferred検証表示。FinalLighting以外はPostEffectを迂回する。 */
 	enum class DeferredDebugView
 	{
@@ -147,95 +145,10 @@ namespace Engine
 		bool processImGuiMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
 		/**
-		 * @brief Model描画に使用するView Projection行列を設定する。
-		 * @param viewProjection View Projection行列
-		 */
-		void setViewProjection(const Matrix& viewProjection) noexcept { m_viewProjection = viewProjection; }
-
-		/**
-		 * @brief Transparent sortに使用するCameraのWorld座標を設定する。
-		 * @param position CameraのWorld座標
-		 */
-		void setCameraPosition(const Vector3& position) noexcept { m_cameraPosition = position; }
-
-		/**
-		 * @brief Model描画に使用するWorld Space視錐台を設定する。
-		 * @param frustum World Space視錐台
-		 */
-		void setFrustum(const CameraFrustum& frustum) noexcept { m_frustum = frustum; }
-
-		/**
-		 * @brief 視錐台Cullingを無効化する。
-		 */
-		void clearFrustum() noexcept { m_frustum.reset(); }
-
-		/**
 		 * @brief Camera snapshotを現在の描画設定へ反映する。
 		 * @param view Game threadから分離されたRenderView。
 		 */
 		void setRenderView(const RenderView& view) noexcept;
-
-		/**
-		 * @brief 直近フレームのModel描画統計を取得する。
-		 * @return 直近フレームのModel描画統計
-		 */
-		const RendererStatistics& getStatistics() const noexcept { return m_statistics; }
-
-		/**
-		 * @brief 互換性のある非透明Model描画をGPU Instance Drawへまとめるか設定する。
-		 * @param enabled 有効時は同一Geometry、Material、PassのDrawを統合する。
-		 * @details 透明物、Skinning Snapshot、Material Parameter Overrideは個別描画を維持する。
-		 * @thread_safety Render threadのみ。フレーム開始前に設定すること。
-		 */
-		void setModelInstancingEnabled(bool enabled) noexcept { m_enableModelInstancing = enabled; }
-
-		/**
-		 * @brief 同一FrameのHi-Zに基づくGPU Indirect色描画を有効化する。
-		 * @param enabled 有効時は隠れたInstanceを圧縮し、全Instanceが隠れたバッチのDrawを実行しない。
-		 * @details 深度・影・透明描画は維持する。アニメーションには同じ描画Paletteで算出したBoundsを使用する。
-		 * Boundsを安全に算出できない場合とNear Plane交差は可視扱い。
-		 * DepthをクリアしないCameraClearMode::Nothingでは無効。
-		 * @thread_safety Render threadのみ。フレーム開始前に設定すること。
-		 */
-		void setOcclusionCullingEnabled(bool enabled) noexcept { m_enableOcclusionCulling = enabled; }
-
-		/**
-		 * @brief Model描画のCommand List記録を既存JobSystemへ分散する。
-		 * @param enabled 無効時も同じ準備済みDrawをPass順に同期記録する。
-		 * @thread_safety Render threadのみ。フレーム開始前に設定すること。
-		 */
-		void setParallelModelRecordingEnabled(bool enabled) noexcept { m_enableParallelModelRecording = enabled; }
-
-		/**
-		 * @brief GPU完了を待ち、直近の最終表示画像とDeferred時のHDRを読み戻す。
-		 * @param destination 読み戻した画像。失敗時は空。
-		 * @details Forward時はHDRが空。HDRにはPostEffectとUI適用前のScene Colorを保持する。
-		 * @return 読み戻し成功時true。フレーム間の検証用で、毎フレームの使用は非推奨。
-		 * @thread_safety Render thread only. No concurrent rendering or resource mutation.
-		 */
-		bool captureFrame(DX12FrameCapture& destination);
-
-		/**
-		 * @brief HDR/LDRのColorパス列を設定する。空の列は必須表示変換だけを実行する。
-		 * @param passes Shader Snapshotとパラメータを所有コピーするパス定義。
-		 * @return PSO構築成功時true。失敗時は既存列を維持する。
-		 * @thread_safety Render thread only. フレーム間で呼ぶこと。GPU完了を待機する。
-		 */
-		bool setPostProcessPasses(std::span<const PostProcessPassDescription> passes)
-		{
-			return m_postProcess.configure(passes);
-		}
-
-		/**
-		 * @brief OCIOのコンパイル済みShaderとLUTをPostEffectへ設定する。
-		 * @param description 設定値。nullptrの場合はOCIOパスを解除する。
-		 * @return 設定または解除に成功した場合はtrue。
-		 * @thread_safety Render thread only. フレーム間で呼ぶこと。GPU完了を待機する。
-		 */
-		bool setPostProcessOcio(const PostProcessOcioDescription* description)
-		{
-			return m_postProcess.configureOcio(description);
-		}
 
 		/**
 		 * @brief Deferred renderingでFSR 3 Upscalingを有効化または無効化する。
@@ -260,16 +173,6 @@ namespace Engine
 		void setCacaoEnabled(bool enabled) noexcept { m_cacaoEnabled = enabled; }
 		/** @brief Validates and updates CACAO settings; invalid settings leave the current values unchanged. */
 		bool setCacaoSettings(const CacaoSettings& settings);
-		/** @brief Returns the requested CACAO settings. Call between render frames. */
-		const CacaoSettings& getCacaoSettings() const noexcept { return m_cacaoSettings; }
-
-		/** @brief 直近のPostEffect記録統計。Render threadまたはフレーム完了後に読むこと。 */
-		const PostProcessStatistics& getPostProcessStatistics() const noexcept
-		{
-			return m_postProcess.statistics();
-		}
-		/** @brief Returns the last submitted Camera PostEffect snapshot. */
-		const PostProcessCameraSnapshot& getCameraPostProcessSnapshot() const noexcept { return m_cameraPostProcess; }
 
 		/** @brief Deferred/Forward経路を選択する。無効化時はFSR 3も無効化する。 */
 		void setDeferredRenderingEnabled(bool enabled) noexcept
@@ -278,9 +181,6 @@ namespace Engine
 			if (!enabled)
 				setFsr3UpscalingEnabled(false);
 		}
-
-		/** @brief 検証表示を選択する。不正値はログとfalse。フレーム間で呼ぶこと。 */
-		bool setDeferredDebugView(DeferredDebugView view);
 
 	private:
 

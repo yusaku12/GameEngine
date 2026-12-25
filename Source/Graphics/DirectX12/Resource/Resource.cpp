@@ -31,7 +31,6 @@ namespace Engine
 		}
 
 		m_description = config.description;
-		m_initialState = config.initialState;
 		m_currentState = config.initialState;
 		return true;
 	}
@@ -42,7 +41,6 @@ namespace Engine
 
 		m_resource = &resource;
 		m_description = resource.GetDesc();
-		m_initialState = initialState;
 		m_currentState = initialState;
 		return true;
 	}
@@ -51,7 +49,6 @@ namespace Engine
 	{
 		m_resource.Reset();
 		m_description = {};
-		m_initialState = D3D12_RESOURCE_STATE_COMMON;
 		m_currentState = D3D12_RESOURCE_STATE_COMMON;
 	}
 

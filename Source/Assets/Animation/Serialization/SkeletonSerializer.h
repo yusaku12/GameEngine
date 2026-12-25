@@ -12,14 +12,6 @@ namespace Engine::Serialization
 	public:
 
 		/**
-		 * @brief SkeletonAssetを指定パスへ保存する
-		 * @param path 保存先のファイルパス
-		 * @param skeleton 保存するSkeletonAsset
-		 * @return 保存に成功した場合はtrue
-		 */
-		bool save(const std::filesystem::path& path, const SkeletonAsset& skeleton) const;
-
-		/**
 		 * @brief 指定パスからSkeletonAssetを読み込む
 		 * @param path 読み込むファイルパス
 		 * @param skeleton 読み込んだSkeletonAssetの出力先

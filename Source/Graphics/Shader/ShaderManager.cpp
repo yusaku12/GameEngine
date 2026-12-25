@@ -270,13 +270,6 @@ namespace Engine
 		return dependencies;
 	}
 
-	ShaderStatus ShaderManager::getStatus(const ShaderID id) const
-	{
-		std::scoped_lock lock(m_mutex);
-		const auto entry = m_entries.find(id);
-		return entry == m_entries.end() ? ShaderStatus::Unloaded : entry->second.status;
-	}
-
 	ShaderDetails ShaderManager::getShaderDetails(const ShaderID id) const
 	{
 		std::scoped_lock lock(m_mutex);

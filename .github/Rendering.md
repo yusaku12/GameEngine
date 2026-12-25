@@ -36,7 +36,6 @@ Rendering Systemは以下を担当する。
 
 `DX12Renderer`は、既存`JobSystem`を使用してModelのCommand Listを並列記録する。
 `Parallel Model Recording`はRenderer Statisticsウィンドウで切り替え可能。
-APIでは`setParallelModelRecordingEnabled`をフレーム開始前に設定する。
 無効時も同一の準備済みDrawを使用して同期記録する。
 
 CPU側の処理:

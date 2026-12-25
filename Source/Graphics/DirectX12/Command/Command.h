@@ -63,18 +63,6 @@ namespace Engine
 		bool markSubmitted(std::uint64_t fenceValue);
 
 		/**
-		 * @brief 現在の Command List 状態を取得する
-		 * @return Command List 状態
-		 */
-		DX12CommandListState getState() const noexcept { return m_state; }
-
-		/**
-		 * @brief Allocator を再利用可能にする Fence 値を取得する
-		 * @return 最後に提出した Fence 値。未提出時は 0
-		 */
-		std::uint64_t getLastSubmittedFenceValue() const noexcept { return m_lastSubmittedFenceValue; }
-
-		/**
 		 * @brief 実行可能な Close 済み Command List を取得する
 		 * @return 非所有の Command List 参照。記録中または未初期化時は nullptr
 		 */

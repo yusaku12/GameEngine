@@ -2,6 +2,7 @@
 #include "Assets\AssetSourceTracker.h"
 #include "Core\Containers\String.h"
 #include "Core\Logging\Logger.h"
+#include "Core\System\WindowsHandle.h"
 #include "Generated\FlatBuffers\AssetSource_generated.h"
 #include <bcrypt.h>
 
@@ -11,11 +12,7 @@ namespace Engine::Detail
 {
 	namespace
 	{
-		struct FileCloser
-		{
-			void operator()(void* value) const noexcept { CloseHandle(value); }
-		};
-		using FileHandle = std::unique_ptr<void, FileCloser>;
+		using FileHandle = UniqueWindowsHandle;
 		struct AlgorithmCloser
 		{
 			void operator()(void* value) const noexcept { BCryptCloseAlgorithmProvider(value, 0); }

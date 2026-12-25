@@ -61,11 +61,6 @@ namespace Engine
 			m_mainCamera = replacement != m_cameras.end()
 				? *replacement : (m_cameras.empty() ? nullptr : m_cameras.front());
 		}
-		if (m_editorCamera == camera)
-		{
-			m_editorCamera = nullptr;
-			m_editorCameraActive = false;
-		}
 	}
 
 	bool CameraManager::setMainCamera(CameraComponent* camera) noexcept
@@ -78,20 +73,8 @@ namespace Engine
 		return true;
 	}
 
-	bool CameraManager::setEditorCamera(CameraComponent* camera) noexcept
-	{
-		if (camera != nullptr && !contains(camera))
-			return false;
-		m_editorCamera = camera;
-		if (camera == nullptr)
-			m_editorCameraActive = false;
-		return true;
-	}
-
 	CameraComponent* CameraManager::getActiveCamera() const noexcept
 	{
-		if (m_editorCameraActive && isUsableCamera(m_editorCamera))
-			return m_editorCamera;
 		if (isUsableCamera(m_mainCamera))
 			return m_mainCamera;
 
@@ -114,8 +97,6 @@ namespace Engine
 	{
 		m_cameras.clear();
 		m_mainCamera = nullptr;
-		m_editorCamera = nullptr;
-		m_editorCameraActive = false;
 	}
 
 	bool CameraManager::contains(const CameraComponent* camera) const noexcept

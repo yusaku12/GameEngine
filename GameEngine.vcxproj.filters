@@ -348,9 +348,6 @@
     <ClCompile Include="Source\Assets\Animation\AnimationAssetManager.cpp">
       <Filter>Source\Assets\Animation</Filter>
     </ClCompile>
-    <ClCompile Include="Source\Assets\Animation\AnimatorControllerAsset.cpp">
-      <Filter>Source\Assets\Animation</Filter>
-    </ClCompile>
     <ClCompile Include="Source\Assets\StateMachine\StateMachineAsset.cpp">
       <Filter>Source\Assets\StateMachine</Filter>
     </ClCompile>
@@ -692,9 +689,6 @@
     </ClCompile>
     <ClCompile Include="Source\Graphics\DirectX12\Device\Device.cpp">
       <Filter>Source\Graphics\DirectX12\Device</Filter>
-    </ClCompile>
-    <ClCompile Include="Source\Graphics\DirectX12\Diagnostics\FrameCapture.cpp">
-      <Filter>Source\Graphics\DirectX12\Diagnostics</Filter>
     </ClCompile>
     <ClCompile Include="Source\Graphics\DirectX12\Diagnostics\GpuProfiler.cpp">
       <Filter>Source\Graphics\DirectX12\Diagnostics</Filter>
@@ -1340,6 +1334,9 @@
     <ClInclude Include="Source\Core\System\Window.h">
       <Filter>Source\Core\System</Filter>
     </ClInclude>
+    <ClInclude Include="Source\Core\System\WindowsHandle.h">
+      <Filter>Source\Core\System</Filter>
+    </ClInclude>
     <ClInclude Include="Source\Core\Threading\ConcurrentQueue.h">
       <Filter>Source\Core\Threading</Filter>
     </ClInclude>
@@ -1450,9 +1447,6 @@
     </ClInclude>
     <ClInclude Include="Source\Graphics\DirectX12\Device\Device.h">
       <Filter>Source\Graphics\DirectX12\Device</Filter>
-    </ClInclude>
-    <ClInclude Include="Source\Graphics\DirectX12\Diagnostics\FrameCapture.h">
-      <Filter>Source\Graphics\DirectX12\Diagnostics</Filter>
     </ClInclude>
     <ClInclude Include="Source\Graphics\DirectX12\Diagnostics\GpuProfiler.h">
       <Filter>Source\Graphics\DirectX12\Diagnostics</Filter>
@@ -1655,7 +1649,6 @@
     <ClInclude Include="Source\UI\RuntimeUI.h">
       <Filter>Source\UI</Filter>
     </ClInclude>
-    <ClInclude Include="Source\Components\Camera\PlayerCamera.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Assets\Shaders\ColorOutput.hlsli">

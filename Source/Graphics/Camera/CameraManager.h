@@ -49,25 +49,6 @@ namespace Engine
 		CameraComponent* getMainCamera() const noexcept { return m_mainCamera; }
 
 		/**
-		 * @brief Editor Cameraを設定する。
-		 * @param camera 登録済みCamera、またはnullptr。
-		 * @return 設定できた場合はtrue。
-		 */
-		bool setEditorCamera(CameraComponent* camera) noexcept;
-
-		/**
-		 * @brief Editor Cameraを取得する。
-		 * @return Editor Camera。未設定の場合はnullptr。
-		 */
-		CameraComponent* getEditorCamera() const noexcept { return m_editorCamera; }
-
-		/**
-		 * @brief Editor Cameraの使用状態を設定する。
-		 * @param enabled Editor CameraをActiveにする場合はtrue。
-		 */
-		void setEditorCameraActive(bool enabled) noexcept { m_editorCameraActive = enabled; }
-
-		/**
 		 * @brief 現在描画に使用するCameraを取得する。
 		 * @return 有効なActive Camera。存在しない場合はnullptr。
 		 */
@@ -105,9 +86,7 @@ namespace Engine
 
 		std::vector<CameraComponent*> m_cameras;   //!< 登録済みCameraの非所有ポインタ配列
 		CameraComponent* m_mainCamera = nullptr;   //!< Main Cameraの非所有ポインタ
-		CameraComponent* m_editorCamera = nullptr; //!< Editor Cameraの非所有ポインタ
 		std::uint32_t m_renderTargetWidth = 1;     //!< Render Targetの幅
 		std::uint32_t m_renderTargetHeight = 1;    //!< Render Targetの高さ
-		bool m_editorCameraActive = false;         //!< Editor Cameraの使用状態
 	};
 } // namespace Engine

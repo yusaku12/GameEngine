@@ -739,68 +739,6 @@ namespace Engine
 		entry.texture.reset();
 	}
 
-	void TextureManager::clear() noexcept
-	{
-		if (m_directFence != nullptr)
-		{
-			const std::uint64_t fenceValue = m_directFence->getLastSignaledValue();
-			if (fenceValue != 0 && !m_directFence->isComplete(fenceValue)
-				&& !m_directFence->waitOnCpu(fenceValue))
-			{
-				LOG_ERROR("[TextureManager] GPU完了を確認できないためClearを中止します");
-				return;
-			}
-		}
-
-		for (TextureEntry& entry : m_textures)
-		{
-			if (!entry.texture)
-				continue;
-
-			const TextureResourceInfo* const info = entry.texture->getResourceInfo();
-			const std::uint32_t srvIndex = info != nullptr ? info->srvIndex : TextureHandle::INVALID_INDEX;
-			if (!entry.texture->finalize())
-			{
-				LOG_ERROR("[TextureManager] GPU完了を確認できないためClearを中止します");
-				return;
-			}
-			if (srvIndex != TextureHandle::INVALID_INDEX
-				&& !m_descriptorHeaps->resourceHeap().release(srvIndex))
-			{
-				LOG_ERROR("[TextureManager] Texture SRV Descriptor を解放できないためClearを中止します");
-				return;
-			}
-		}
-		m_textures.clear();
-		m_pathToHandle.clear();
-		m_defaultWhite = TextureHandle::Invalid();
-		m_defaultBlack = TextureHandle::Invalid();
-		m_defaultNormal = TextureHandle::Invalid();
-		m_defaultMetallicRoughness = TextureHandle::Invalid();
-		m_defaultError = TextureHandle::Invalid();
-	}
-
-	bool TextureManager::exists(const std::filesystem::path& path) const noexcept
-	{
-		if (path.empty())
-			return false;
-		std::error_code error;
-		const auto normalizedPath = std::filesystem::weakly_canonical(path, error);
-		if (error)
-			return false;
-		const auto [begin, end] = m_pathToHandle.equal_range(normalizedPath);
-		return std::any_of(begin, end, [this](const auto& entry)
-			{
-				return get(entry.second.handle) != nullptr;
-			});
-	}
-
-	uint32_t TextureManager::getLoadedTextureCount() const noexcept
-	{
-		return static_cast<uint32_t>(std::count_if(m_textures.begin(), m_textures.end(),
-			[](const TextureEntry& entry) { return entry.texture != nullptr; }));
-	}
-
 	std::uint32_t TextureManager::getSRVIndex(const TextureHandle handle) const noexcept
 	{
 		const Texture* texture = get(handle);

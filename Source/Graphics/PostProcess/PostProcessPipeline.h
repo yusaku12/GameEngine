@@ -37,25 +37,6 @@ namespace Engine
 	static_assert(POST_PROCESS_BLOOM_ENTRIES.size() == static_cast<std::size_t>(PostProcessBloom::Count));
 	using PostProcessBloomShaders = std::array<std::shared_ptr<const DX12Shader>, POST_PROCESS_BLOOM_ENTRIES.size()>;
 
-	/**
-	 * @brief Color入力1枚・出力1枚のFullscreenパス定義。
-	 * @details ShaderはPostProcess.hlsliのdirect-indexing Root Signature契約に従い、
-	 * sourceDescriptorIndex・secondaryDescriptorIndex・tertiaryDescriptorIndexから共有Resource Heapを参照する。
-	 * 線形Clamp/Point Clamp SamplerはsamplerDescriptorIndex・pointSamplerDescriptorIndexから
-	 * 共有Sampler Heapを参照する。
-	 * 出力はlinear RGBA16F。
-	 * Shaderの共有Snapshotは所有し、GPU PSOはPipelineが単独所有する。
-	 */
-	struct PostProcessPassDescription
-	{
-		std::string name; //!< Diagnostic pass name.
-		PostProcessStage stage = PostProcessStage::BeforeToneMapping; //!< Linear input/output domain.
-		std::shared_ptr<const DX12Shader> pixelShader; //!< Immutable bytecode snapshot.
-		std::array<float, 16> parameters{}; //!< b1に渡す16個の32-bit値。
-		std::uint32_t resolutionDivisor = 1; //!< Render Target寸法の縮小率。1以上16以下。
-		bool enabled = true; //!< Disabled passes do not draw or acquire targets.
-	};
-
 	/** @brief OCIO GPU LUT texture dimensionality. */
 	enum class PostProcessOcioTextureDimension
 	{
@@ -95,17 +76,6 @@ namespace Engine
 		float contribution = 1.0f; //!< Blending strength in [0,1].
 	};
 
-	/** @brief 直近の記録に対する統計。無効パスのDraw/Dispatch/Target取得は含めない。 */
-	struct PostProcessStatistics
-	{
-		std::uint32_t effectPasses = 0; //!< Recorded optional color passes.
-		std::uint32_t drawCalls = 0; //!< Optional passes and required output conversion.
-		std::uint32_t dispatchCalls = 0; //!< Compute dispatches.
-		std::size_t temporaryTargets = 0; //!< Pool textures, including GPU-pending entries.
-		std::uint32_t bloomLevels = 0; //!< Recorded levels of the bounded Bloom pyramid.
-		std::uint32_t filmGrainFrameIndex = 0; //!< Temporal grain seed used for the last recording.
-	};
-
 	/**
 	 * @brief HDR/LDRのCompute・Fullscreenパス列と必須の表示変換を実行する。
 	 * @details 空の列はTone Mapping+sRGB変換を融合し、追加Textureを確保しない。
@@ -130,16 +100,6 @@ namespace Engine
 			std::shared_ptr<const DX12Shader> lightShafts,
 			std::shared_ptr<const DX12Shader> lightShaftsFallback,
 			std::shared_ptr<const DX12Shader> autoExposure);
-		/** @brief パス列をSnapshotとして設定する。失敗時は既存列を保持する。GPU完了を待つ。 */
-		bool configure(std::span<const PostProcessPassDescription> descriptions);
-		/**
-		 * @brief OCIO ShaderとLUTを設定する。nullptrは設定解除。
-		 * @details 設定値はコピーされ、最初の描画時にLUTをUploadする。
-		 * 失敗時は既存の設定を保持する。置換・解除時はGPU完了を待つ。
-		 * @param description コンパイル済みShaderとLUT。nullptrなら解除。
-		 * @return 設定または解除に成功した場合はtrue。
-		 */
-		bool configureOcio(const PostProcessOcioDescription* description);
 		/**
 		 * @brief Records FidelityFX DoF at native render resolution before an optional upscaler.
 		 * @details The returned image remains borrowed until record() completes. Must be followed
@@ -166,19 +126,10 @@ namespace Engine
 			const PostProcessImage* motionVectors = nullptr);
 		/** @brief 記録した全パスのPSO/一時画像へ提出Fenceを関連付ける。 */
 		bool markSubmitted(std::uint64_t fenceValue);
-		/** @brief Resize時に一時画像を解放する。パス定義とPSOは保持する。 */
+		/** @brief Resize時に一時画像を解放する。PSOは保持する。 */
 		bool releaseTargets();
-		/** @brief 新しいフレームの統計をクリアする。Forward/debug迂回はDraw/Dispatch数0として報告する。 */
-		void resetStatistics() noexcept { m_statistics = {}; }
-		/** @brief 直近の記録統計。 */
-		const PostProcessStatistics& statistics() const noexcept { return m_statistics; }
 
 	private:
-		struct Pass
-		{
-			PostProcessPassDescription description;
-			DX12GraphicsPipeline pipeline;
-		};
 		struct CustomPass
 		{
 			std::shared_ptr<const DX12Shader> shader;
@@ -213,7 +164,7 @@ namespace Engine
 		};
 		bool createOcioPipeline(DX12GraphicsPipeline& pipeline, const DX12Shader& vertex,
 			const OcioPass& pass);
-		bool configureOcioPass(const PostProcessOcioDescription* description,
+		bool configureOcioPass(const PostProcessOcioDescription& description,
 			std::unique_ptr<OcioPass>& destination, bool lutOnly = false);
 		bool uploadOcioTextures(DX12CommandList& commandList, OcioPass& pass);
 		DX12GraphicsPipeline* getCustomPipeline(const std::shared_ptr<const DX12Shader>& shader);
@@ -222,8 +173,6 @@ namespace Engine
 			bool directResourceHeapIndexing = false);
 		bool createComputePipeline(DX12ComputePipeline& pipeline, const DX12Shader& shader,
 			bool directResourceHeapIndexing = false);
-		bool createPasses(std::span<const PostProcessPassDescription> descriptions,
-			const DX12Shader& vertex, std::vector<std::unique_ptr<Pass>>& destination);
 		bool draw(DX12CommandList& commandList, const DX12GraphicsPipeline& pipeline,
 			const PostProcessImage& input, const PostProcessImage& output,
 			const D3D12_VIEWPORT& sourceViewport, const D3D12_VIEWPORT& targetViewport,
@@ -291,14 +240,11 @@ namespace Engine
 		DX12ComputePipeline m_lightShafts;
 		DX12ComputePipeline m_autoExposure;
 		DX12GraphicsPipeline m_lightShaftsFallback;
-		std::vector<std::unique_ptr<Pass>> m_passes;
 		std::unordered_map<const DX12Shader*, std::unique_ptr<CustomPass>> m_customPipelines;
 		std::unique_ptr<OcioPass> m_acesLuts;
-		std::unique_ptr<OcioPass> m_ocio;
 		std::unique_ptr<OcioPass> m_cameraOcio;
 		std::shared_ptr<const PostProcessOcioDescription> m_cameraOcioSnapshot;
 		std::uint64_t m_lastFenceValue = 0;
 		bool m_recorded = false;
-		PostProcessStatistics m_statistics;
 	};
 }

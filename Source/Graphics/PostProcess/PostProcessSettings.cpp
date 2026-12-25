@@ -88,17 +88,4 @@ namespace Engine
 		}
 		return true;
 	}
-
-	PostProcessSettings resolvePostProcessSettings(const PostProcessSettings* profile,
-		const PostProcessSettings& cameraOverrides) noexcept
-	{
-		PostProcessCameraSnapshot resolved;
-		for (const auto* layer : { profile, &cameraOverrides })
-		{
-			if (layer == nullptr)
-				continue;
-			blendPostProcessLayer(resolved, *layer, 1);
-		}
-		return resolved.settings;
-	}
 }

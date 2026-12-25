@@ -65,12 +65,6 @@ namespace Engine
 		bool transition(DX12CommandList& commandList, D3D12_RESOURCE_STATES state, UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
 
 		/**
-		 * @brief Resource の作成時状態を取得する
-		 * @return 作成時状態
-		 */
-		D3D12_RESOURCE_STATES getInitialState() const noexcept { return m_initialState; }
-
-		/**
 		 * @brief 追跡中の現在 Resource State を取得する
 		 * @return 現在の Resource State
 		 */
@@ -92,7 +86,6 @@ namespace Engine
 
 		Microsoft::WRL::ComPtr<ID3D12Resource> m_resource;                  //!< DirectX 12 Resource
 		D3D12_RESOURCE_DESC m_description{};                                //!< Format、Size、Usage を含む Resource 設定
-		D3D12_RESOURCE_STATES m_initialState = D3D12_RESOURCE_STATE_COMMON; //!< 作成時 Resource State
 		D3D12_RESOURCE_STATES m_currentState = D3D12_RESOURCE_STATE_COMMON; //!< 追跡中の現在 Resource State
 	};
 

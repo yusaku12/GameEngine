@@ -91,15 +91,6 @@ namespace Engine
 			return {};
 		}
 		const auto snapshot = std::make_shared<const PostProcessProfile>(std::move(profile));
-		for (std::size_t index = 0; index < m_entries.size(); ++index)
-		{
-			if (!m_entries[index].profile)
-			{
-				const bool dirty = path.empty();
-				m_entries[index] = { snapshot, std::move(path), m_nextGeneration++, dirty };
-				return { static_cast<std::uint32_t>(index), m_entries[index].generation };
-			}
-		}
 		const auto index = static_cast<std::uint32_t>(m_entries.size());
 		const bool dirty = path.empty();
 		m_entries.push_back({ snapshot, std::move(path), m_nextGeneration++, dirty });
@@ -243,15 +234,6 @@ namespace Engine
 		return entry ? entry->path : std::filesystem::path{};
 	}
 
-	PostProcessProfileHandle PostProcessProfileManager::findByGuid(const ObjectGUID guid) const
-	{
-		const std::scoped_lock lock(m_mutex);
-		for (std::size_t index = 0; index < m_entries.size(); ++index)
-			if (m_entries[index].profile && m_entries[index].profile->guid == guid)
-				return { static_cast<std::uint32_t>(index), m_entries[index].generation };
-		return {};
-	}
-
 	bool PostProcessProfileManager::isDirty(const PostProcessProfileHandle handle) const
 	{
 		const std::scoped_lock lock(m_mutex);
@@ -267,20 +249,6 @@ namespace Engine
 			if (m_entries[index].profile)
 				handles.push_back({ static_cast<std::uint32_t>(index), m_entries[index].generation });
 		return handles;
-	}
-
-	bool PostProcessProfileManager::unload(const PostProcessProfileHandle handle)
-	{
-		const std::scoped_lock lock(m_mutex);
-		auto* const entry = findEntry(handle);
-		if (entry == nullptr)
-		{
-			LOG_ERROR("[PostProcess] Cannot unload an invalid Profile handle.");
-			return false;
-		}
-		entry->profile.reset();
-		entry->path.clear();
-		return true;
 	}
 
 	void PostProcessProfileManager::clear()

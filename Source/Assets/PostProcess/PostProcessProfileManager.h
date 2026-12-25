@@ -36,12 +36,8 @@ namespace Engine
 		std::filesystem::path getPath(PostProcessProfileHandle handle) const;
 		/** @brief Whether the current snapshot has unsaved edits (including an in-memory asset). */
 		bool isDirty(PostProcessProfileHandle handle) const;
-		/** @brief Gets a loaded handle by asset identity; not found returns invalid. */
-		PostProcessProfileHandle findByGuid(ObjectGUID guid) const;
 		/** @brief Gets all currently registered handles for Inspector selection. */
 		std::vector<PostProcessProfileHandle> getAllHandles() const;
-		/** @brief Removes a registered handle; retained immutable snapshots remain alive. */
-		bool unload(PostProcessProfileHandle handle);
 		/** @brief Clears registrations without resetting generations. Destroy camera references first. */
 		void clear();
 

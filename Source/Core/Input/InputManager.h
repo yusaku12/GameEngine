@@ -17,16 +17,6 @@ namespace Engine
 	};
 
 	/**
-	 * @brief 入力バッファの状態を表す列挙型。
-	 */
-	enum class BufferedState
-	{
-		None,
-		Buffered,  //!< バッファリングされている
-		Consumed   //!< バッファリングが消費された
-	};
-
-	/**
 	 * @brief ゲームパッドのボタンを表す列挙型。
 	 */
 	enum class GamepadButton : uint32_t

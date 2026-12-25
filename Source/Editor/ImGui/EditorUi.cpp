@@ -281,23 +281,6 @@ namespace Engine
 			return "Unknown";
 		}
 
-		bool supportsSafeTextureReimport(const std::filesystem::path& path)
-		{
-			std::wstring extension = path.extension().wstring();
-			std::transform(extension.begin(), extension.end(), extension.begin(),
-				[](const wchar_t value) { return static_cast<wchar_t>(std::towlower(value)); });
-			static constexpr std::array<std::wstring_view, 11> supported{
-				L".png", L".jpg", L".jpeg", L".bmp", L".gif", L".tif", L".tiff",
-				L".ico", L".wdp", L".jxr", L".dds"
-			};
-			return std::find(supported.begin(), supported.end(), extension) != supported.end();
-		}
-
-		bool supportsSafeAudioReimport(const std::filesystem::path& path)
-		{
-			return _wcsicmp(path.extension().c_str(), L".wav") == 0;
-		}
-
 		/**
 		 * @brief GameObjectの階層構造を再帰的に検索し、名前が一致するかを判定する。
 		 * @param object 検索対象のGameObject
@@ -1711,8 +1694,8 @@ namespace Engine
 									"Reimport is disabled because the asset has additional hard links.");
 							const bool canReimport = guid.isValid()
 								&& (selectedType == BrowserAssetType::Image
-									? supportsSafeTextureReimport(selected->path)
-									: supportsSafeAudioReimport(selected->path))
+									? Editor::AssetActions::supportsTextureReimport(selected->path)
+									: Editor::AssetActions::supportsAudioReimport(selected->path))
 								&& !GameSession::instance().isPlaying()
 								&& !m_assetBrowserSourceStatus.destinationHasOtherLinks
 								&& m_assetBrowserSourceStatus.source != AssetSourceFileState::Missing;

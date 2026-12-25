@@ -11,7 +11,6 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="Source\Components\Camera\PlayerCamera.h" />
     <ClInclude Include="Source\Terrain\Data\Heightmap.h" />
     <ClInclude Include="Source\Terrain\Generation\TerrainNoise.h" />
     <ClInclude Include="Source\Terrain\Material\TerrainMaterial.h" />
@@ -71,7 +70,6 @@
     <ClInclude Include="Generated\FlatBuffers\AudioComponent_generated.h" />
     <ClInclude Include="Source\Core\System\GameSession.h" />
     <ClInclude Include="Source\Core\System\StartupOptions.h" />
-    <ClInclude Include="Source\Graphics\DirectX12\Diagnostics\FrameCapture.h" />
     <ClInclude Include="Source\Graphics\PostProcess\PostProcessPipeline.h" />
     <ClInclude Include="Source\Graphics\PostProcess\Aces2Luts.h" />
     <ClInclude Include="Source\Graphics\PostProcess\PostProcessTargetPool.h" />
@@ -269,6 +267,7 @@
     <ClInclude Include="Source\Core\Time\HighResolutionTimer.h" />
     <ClInclude Include="Source\Core\Time\TimeManager.h" />
     <ClInclude Include="Source\Core\System\Window.h" />
+    <ClInclude Include="Source\Core\System\WindowsHandle.h" />
     <ClInclude Include="Source\Core\System\Dialog.h" />
     <ClInclude Include="Source\Editor\ImGui\EditorUi.h" />
     <ClInclude Include="Source\Editor\Effects\ParticleCompositeEditor.h" />
@@ -328,11 +327,9 @@
     <ClCompile Include="Source\Graphics\UI\RuntimeUIRenderer.cpp" />
     <ClCompile Include="Source\Components\Audio\AudioSourceComponent.cpp" />
     <ClCompile Include="Source\Core\System\StartupOptions.cpp" />
-    <ClCompile Include="Source\Graphics\DirectX12\Diagnostics\FrameCapture.cpp" />
     <ClCompile Include="Source\Graphics\PostProcess\PostProcessPipeline.cpp" />
     <ClCompile Include="Source\Graphics\PostProcess\PostProcessTargetPool.cpp" />
     <ClCompile Include="Source\Core\Scene\SceneClone.cpp" />
-    <ClCompile Include="Source\Assets\Animation\AnimatorControllerAsset.cpp" />
     <ClCompile Include="Source\Assets\StateMachine\StateMachineAsset.cpp" />
     <ClCompile Include="Source\Assets\StateMachine\StateMachineAssetManager.cpp" />
     <ClCompile Include="Source\Assets\StateMachine\Serialization\StateMachineAssetSerializer.cpp" />

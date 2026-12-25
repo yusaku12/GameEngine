@@ -36,7 +36,6 @@ namespace Engine::Serialization
 			bool indicesCompressed = false;
 		};
 
-		Vec2 toFlat(const Vector2& value) { return Vec2(value.x, value.y); }
 		Vec3 toFlat(const Vector3& value) { return Vec3(value.x, value.y, value.z); }
 		Vec4 toFlat(const Vector4& value) { return Vec4(value.x, value.y, value.z, value.w); }
 		AssetGuid toFlat(const AssetGUID& value) { return AssetGuid(value.high, value.low); }
@@ -236,19 +235,6 @@ namespace Engine::Serialization
 			const AssetGuid materialGuid = toFlat(slot.defaultMaterialGuid);
 			return CreateModelMaterialSlot(builder, builder.CreateString(slot.name), &materialGuid,
 				builder.CreateString(slot.defaultMaterialPath.generic_string()));
-		}
-
-		flatbuffers::Offset<ModelVertex> createVertex(flatbuffers::FlatBufferBuilder& builder, const Engine::ModelVertex& vertex)
-		{
-			const Vec3 position = toFlat(vertex.position);
-			const Vec3 normal = toFlat(vertex.normal);
-			const Vec3 tangent = toFlat(vertex.tangent);
-			const Vec3 bitangent = toFlat(vertex.bitangent);
-			const Vec2 texCoord = toFlat(vertex.texCoord);
-			const Vec4 color = toFlat(vertex.color);
-			const Vec4 weights = toFlat(vertex.boneWeights);
-			return CreateModelVertex(builder, &position, &normal, &tangent, &bitangent, &texCoord, &color,
-				builder.CreateVector(vertex.boneIndices.data(), vertex.boneIndices.size()), &weights);
 		}
 
 		bool encodeVertexData(const std::vector<Engine::ModelVertex>& vertices,

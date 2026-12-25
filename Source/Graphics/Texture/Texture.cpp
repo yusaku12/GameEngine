@@ -187,29 +187,6 @@ namespace Engine
 		return m_state == TextureState::Ready ? &m_info : nullptr;
 	}
 
-	uint64_t Texture::getGPUMemorySize() const noexcept
-	{
-		if (m_gpuResource == nullptr)
-			return 0;
-
-		const auto resourceDesc = m_gpuResource->GetDesc();
-		DirectX::TexMetadata metadata{};
-		metadata.width = m_info.width;
-		metadata.height = m_info.height;
-		metadata.arraySize = resourceDesc.DepthOrArraySize;
-		metadata.mipLevels = m_info.mipLevels;
-		metadata.format = m_info.format;
-		metadata.dimension = DirectX::TEX_DIMENSION_TEXTURE2D;
-		std::uint64_t totalSize = 0;
-		const HRESULT result = TextureImageUtils::dataSize(metadata, totalSize);
-		if (FAILED(result))
-		{
-			LOG_ERROR("[Texture] サイズ計算に失敗しました (0x{:08X})", static_cast<unsigned int>(result));
-			return 0;
-		}
-		return totalSize;
-	}
-
 	DirectX::ScratchImage Texture::loadImageFromFile(const std::filesystem::path& path)
 	{
 		DirectX::ScratchImage scratchImage;

@@ -8,16 +8,13 @@
 #include "Core\CoreDefines.h"
 #include "Core\Logging\Logger.h"
 #include "Core\Math\MathTypes.h"
+#include "Core\System\WindowsHandle.h"
 
 namespace Engine
 {
 	namespace
 	{
-		struct FileHandleDeleter
-		{
-			void operator()(void* handle) const noexcept { CloseHandle(handle); }
-		};
-		using FileHandle = std::unique_ptr<void, FileHandleDeleter>;
+		using FileHandle = UniqueWindowsHandle;
 
 		struct TextureReferencePair
 		{
@@ -345,17 +342,6 @@ namespace Engine
 		entry.hasFileIdentity = false;
 		entry.managedFile = false;
 		entry.generation = 0;
-	}
-
-	void MaterialManager::clear() noexcept
-	{
-		const std::scoped_lock lock(m_mutex);
-		m_entries.clear();
-		m_pathCache.clear();
-		m_guidCache.clear();
-		m_defaultMaterial = MaterialHandle::Invalid();
-		m_errorMaterial = MaterialHandle::Invalid();
-		initializeBuiltIns();
 	}
 
 	std::filesystem::path MaterialManager::normalizePath(const std::filesystem::path& path)

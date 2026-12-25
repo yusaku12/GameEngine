@@ -17,6 +17,7 @@
 #include "Core\Serialization\FlatBufferReader.h"
 #include "Core\Serialization\AssetReferencePaths.h"
 #include "Core\Serialization\SerializationVersions.h"
+#include "Core\System\WindowsHandle.h"
 #include "Generated\FlatBuffers\Scene_generated.h"
 #include "Generated\FlatBuffers\ModelRendererComponent_generated.h"
 #include "Generated\FlatBuffers\Material_generated.h"
@@ -237,7 +238,7 @@ namespace Engine::Editor
 					+ std::to_string(GetLastError()) + ").", issues);
 				return;
 			}
-			const std::unique_ptr<void, decltype(&CloseHandle)> file(rawFile, &CloseHandle);
+			const UniqueWindowsHandle file(rawFile);
 			BY_HANDLE_FILE_INFORMATION information{};
 			if (!GetFileInformationByHandle(file.get(), &information)
 				|| (information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)

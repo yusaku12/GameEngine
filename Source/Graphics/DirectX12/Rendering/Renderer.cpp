@@ -1010,7 +1010,6 @@ namespace Engine
 			&& m_cameraClearMode != CameraClearMode::Nothing;
 		m_deferredPassRecorded = false;
 		m_postProcessRecorded = false;
-		m_postProcess.resetStatistics();
 		const bool clearsColor = m_cameraClearMode == CameraClearMode::SolidColor
 			|| m_cameraClearMode == CameraClearMode::Skybox;
 		const bool requestedFsr3 = m_fsr3UpscalingEnabled && m_deferredRenderingEnabled
@@ -2347,18 +2346,6 @@ namespace Engine
 		native->SetGraphicsRootConstantBufferView(1, m_deferredConstantsBuffers[frameIndex].getGpuVirtualAddress());
 		native->DrawInstanced(3, 1, 0, 0);
 		return m_depthBuffer.transition(commandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-	}
-
-	bool DX12Renderer::setDeferredDebugView(const DeferredDebugView view)
-	{
-		const int value = static_cast<int>(view);
-		if (value < 0 || value > static_cast<int>(DeferredDebugView::Cacao))
-		{
-			LOG_ERROR("[Renderer] Invalid Deferred debug view {}.", value);
-			return false;
-		}
-		m_deferredDebugView = value;
-		return true;
 	}
 
 	bool DX12Renderer::setCacaoSettings(const CacaoSettings& settings)

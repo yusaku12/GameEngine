@@ -33,10 +33,7 @@ namespace Engine
 		/** @brief Returns a lifetime-independent immutable asset snapshot or null for a stale handle. */
 		std::shared_ptr<const PostProcessEffectAsset> get(PostProcessEffectHandle handle) const;
 		std::filesystem::path getPath(PostProcessEffectHandle handle) const;
-		PostProcessEffectHandle findByGuid(ObjectGUID guid) const;
 		std::vector<PostProcessEffectHandle> getAllHandles() const;
-		bool unload(PostProcessEffectHandle handle);
-		void clear();
 		/** @brief Logs each stale generation-checked reference once per manager lifetime. */
 		void reportStaleHandleOnce(PostProcessEffectHandle handle) const;
 
@@ -46,7 +43,6 @@ namespace Engine
 			std::shared_ptr<const PostProcessEffectAsset> asset;
 			std::filesystem::path path;
 			std::uint32_t generation = 0;
-			bool dirty = false;
 		};
 		PostProcessEffectAssetManager() = default;
 		static std::filesystem::path normalizePath(const std::filesystem::path& path);

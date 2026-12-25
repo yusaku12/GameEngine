@@ -51,12 +51,6 @@ namespace Engine
 		void finalize();
 
 		/**
-		 * @brief 初期化済みかを取得する
-		 * @return 初期化済みの場合は true
-		 */
-		bool isInitialized() const noexcept { return m_device != nullptr; }
-
-		/**
 		 * @brief DirectX 12 デバイスを取得する
 		 * @return 非所有のデバイス参照。未初期化時は nullptr
 		 */
@@ -67,12 +61,6 @@ namespace Engine
 		 * @return 非所有の Factory 参照。未初期化時は nullptr
 		 */
 		IDXGIFactory6* getFactory() const noexcept { return m_factory.Get(); }
-
-		/**
-		 * @brief 選択したアダプターを取得する
-		 * @return 非所有のアダプター参照。未初期化時は nullptr
-		 */
-		IDXGIAdapter4* getAdapter() const noexcept { return m_adapter.Get(); }
 
 		/**
 		 * @brief 取得済みのデバイス機能を取得する

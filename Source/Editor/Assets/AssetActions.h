@@ -14,6 +14,10 @@ namespace Engine::Editor::AssetActions
 	bool acceptAssetDrop(std::filesystem::path& path);
 	/** @brief Decodes a payload inside an already-open ImGui drag target. */
 	bool decodeAssetDropPayload(const ImGuiPayload* payload, std::filesystem::path& path);
+	/** @brief Returns whether a texture path has an extension accepted by reimportTextureSource. */
+	bool supportsTextureReimport(const std::filesystem::path& path);
+	/** @brief Returns whether an audio path has an extension accepted by reimportAudioSource. */
+	bool supportsAudioReimport(const std::filesystem::path& path);
 	/** @brief Reimports a changed, source-linked texture after validating the staged file. */
 	bool reimportTextureSource(const AssetGUID& guid);
 	/** @brief Reimports a changed, source-linked WAV and refreshes its cached clip. */

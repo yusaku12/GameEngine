@@ -49,11 +49,6 @@ namespace Engine
 		return true;
 	}
 
-	void DX12Shader::finalize()
-	{
-		m_bytecode.clear();
-	}
-
 	bool DX12Shader::loadBytecode(const std::span<const std::uint8_t> bytecode)
 	{
 		if (bytecode.empty())

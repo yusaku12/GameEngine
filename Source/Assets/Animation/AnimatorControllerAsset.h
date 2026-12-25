@@ -117,10 +117,4 @@ namespace Engine
 		std::vector<AnimatorTransition> transitions; //!< アセットの遷移定義
 		std::filesystem::path sourcePath;            //!< アセットのソースファイルパス
 	};
-
-	/**
-	 * @brief 名前から再現可能なstable IDを生成する。0は返さない。
-	 * @param name 名前
-	 */
-	AnimatorStateID makeAnimatorID(std::string_view name) noexcept;
 }

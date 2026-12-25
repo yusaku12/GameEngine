@@ -167,11 +167,4 @@ namespace Engine
 		types.clear();
 		return false;
 	}
-
-	void ComponentRegistry::clear() noexcept
-	{
-		m_types.clear();
-		m_ids.clear();
-		m_nextId = 1;
-	}
 } // namespace Engine

@@ -116,14 +116,6 @@ namespace Engine
 		 */
 		bool recordSource(const AssetGUID& guid, const std::filesystem::path& source);
 		/**
-		 * @brief Updates an existing local source record after its source and asset match.
-		 * @details Intended for validated editor reimports; the source record is replaced atomically.
-		 * @param guid Managed asset identifier.
-		 * @param source Source file path.
-		 * @return True when the matching source record was updated.
-		 */
-		bool updateSource(const AssetGUID& guid, const std::filesystem::path& source);
-		/**
 		 * @brief Checks whether the local source or managed file changed since source registration.
 		 * @param guid Managed asset identifier.
 		 * @param status Receives the comparison result.
@@ -136,7 +128,6 @@ namespace Engine
 
 	private:
 		AssetGUID registerPathImpl(const std::filesystem::path& path, const AssetGUID& existingGuid);
-		bool writeSourceRecord(const AssetGUID& guid, const std::filesystem::path& source, bool replaceExisting);
 		bool load();
 		bool readRegistry();
 		bool save(const std::unordered_map<AssetGUID, std::filesystem::path, ObjectGUIDHash>& entries) const;

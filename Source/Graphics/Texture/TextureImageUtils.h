@@ -104,35 +104,4 @@ namespace Engine::TextureImageUtils
 		image = std::move(processed);
 		return result;
 	}
-
-	/**
-	 * @brief テクスチャ画像のデータサイズを取得する
-	 * @param metadata テクスチャメタデータ
-	 * @param size データサイズの格納先
-	 * @return S_OK: 成功、E_INVALIDARG: 引数不正、その他: DirectXTex のエラーコード
-	 */
-	inline HRESULT dataSize(const DirectX::TexMetadata& metadata, std::uint64_t& size) noexcept
-	{
-		size = 0;
-		if (metadata.width == 0 || metadata.height == 0 || metadata.mipLevels == 0
-			|| metadata.arraySize == 0 || metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D)
-			return E_INVALIDARG;
-		size_t width = metadata.width;
-		size_t height = metadata.height;
-		for (size_t mip = 0; mip < metadata.mipLevels; ++mip)
-		{
-			size_t rowPitch = 0;
-			size_t slicePitch = 0;
-			const HRESULT result = DirectX::ComputePitch(metadata.format, width, height, rowPitch, slicePitch);
-			if (FAILED(result))
-				return result;
-			constexpr auto maximum = (std::numeric_limits<std::uint64_t>::max)();
-			if (slicePitch > (maximum - size) / metadata.arraySize)
-				return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
-			size += static_cast<std::uint64_t>(slicePitch) * metadata.arraySize;
-			width = std::max<size_t>(1, width / 2);
-			height = std::max<size_t>(1, height / 2);
-		}
-		return S_OK;
-	}
 }

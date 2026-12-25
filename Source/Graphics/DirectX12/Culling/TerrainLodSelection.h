@@ -60,10 +60,6 @@ namespace Engine
 		};
 		/** @brief Returns the GPU stream range for an item without reading its visible count. */
 		DrawRange drawRange(std::size_t itemIndex) const noexcept;
-		/** @brief Non-owning compact argument buffer in INDIRECT_ARGUMENT state after record. */
-		ID3D12Resource* arguments() const noexcept { return m_output.get(); }
-		/** @brief Non-owning GPU counter buffer; count offsets are given by drawRange. */
-		ID3D12Resource* counts() const noexcept { return m_counts.get(); }
 	private:
 		struct View
 		{

@@ -124,13 +124,6 @@ namespace Engine
 		std::shared_ptr<const DX12Shader> get(ShaderID id) const;
 
 		/**
-		 * @brief 指定した Shader の現在のステータスを取得する
-		 * @param id 対象の ShaderID
-		 * @return ShaderStatus
-		 */
-		ShaderStatus getStatus(ShaderID id) const;
-
-		/**
 		 * @brief GUI 表示用の Shader 詳細情報を取得する
 		 * @param id 対象の ShaderID
 		 * @return ShaderDetails 構造体

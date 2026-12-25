@@ -43,12 +43,6 @@ namespace Engine
 		 */
 		bool consumeOverflow();
 
-		/**
-		 * @brief 現在ファイル監視が実行中かどうかを取得する
-		 * @return 実行中の場合は true
-		 */
-		bool isWatching() const noexcept { return m_running; }
-
 	private:
 
 		/**
